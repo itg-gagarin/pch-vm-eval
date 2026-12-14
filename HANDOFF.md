@@ -1,39 +1,44 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 14 Dec 2026 · Branch: claude/modest-fermi-m1dfua · Step: 0 (setup) and 2 (Spec) · Slice: 0, project setup
+Written: 14 Dec 2026 · Branch: claude/modest-fermi-m1dfua · Step: 4-5 (build and test) · Slice: 1, login (dummy), roles, audit trail
 
 ## Where we are
-The starter kit and all filled-in documents (BRIEF, SPEC, PLAN, DECISIONS, TEST) are in this repository. An empty app skeleton runs: `npm run dev` shows a home screen that checks the API and the database. No business screens or tables exist yet. The Vercel project `pch-vm-eval` (team `gagarin`) and the Neon project `integra-pch-vm` (Singapore, branches `main` and `dev`) exist. The first preview link works (behind Vercel login) and the Neon `dev` branch has migration 0001. Production is not deployed yet.
+Slice 1 is built and in pull request 1. On the preview link you sign in with a dummy user (one per role, no password). The menu shows only the screens your role may open. The Admin adds users, changes roles and removes or restores users. Every change appears in the Audit trail with before and after. The plan was approved by the owner on 14 Dec 2026.
 
 ## Done this session
-- Copied the technical playbook (CLAUDE.md, HOW-WE-WORK, docs, `/handoff` command, session-start hook) into the repository.
-- Built the skeleton: screens (React + TypeScript + Vite), API folder with `GET /api/health`, database migration runner with a first migration (shared `updated_at` trigger), 8 automatic tests, CI on GitHub Actions.
-- Checked it runs: type check, tests, build, migrations (twice, second run changed nothing), dev server and home screen all OK on a local PostgreSQL 16.
-- Created the Vercel project (linked to the GitHub repository, Node 22) and the Neon project through Vercel. Vercel Preview and Development use the Neon `dev` branch; Production has no database setting yet.
-- Every Vercel build now runs the migrations first (`npm run vercel-build`).
-- README now explains how to run it. SPEC has 7 new open questions (Q-13 to Q-19). DECISIONS has the skeleton decision, the public-repository exception and one pending item (health endpoint).
+- Setup: starter kit, skeleton, CI, Vercel project `pch-vm-eval` (team `gagarin`), Neon project `integra-pch-vm` (Singapore; branch `dev` for preview, `main` for production), `main` branch, production builds only from `main`.
+- Slice 1 (F-10; REQ-022):
+  - users and roles: one role per user, from SPEC section 1;
+  - add-only audit trail, refused by the database if anyone tries to change or delete it;
+  - dummy login, refused in Vercel production;
+  - role check on every API (users, audit, uploads);
+  - screens: sign-in, home, users and roles, audit trail, and an upload placeholder (evaluators only).
+- 49 automatic tests pass. A browser walkthrough on a local copy passed 9 of 9 checks (buyer refused on upload; evaluator sees own audit; Admin edits users; last Admin protected; before / after shown).
+- Vercel Preview and Development have `AUTH_PROVIDER=dev` and their own `AUTH_SECRET`. Production has neither.
 
 ## Not finished
-- Production: `main` exists and is Vercel's production branch, but nothing is published yet and production has no `DATABASE_URL`. The account owner sets it (CLAUDE.md section 5), pointing at Neon branch `main`.
-- Not yet checked at runtime: `GET /api/health` on the preview. Open the preview link (needs a Vercel login in team `gagarin`): the home screen should say "API: up" and "Database: up, 1 migration(s) applied".
+- Slice 1 checks in `docs/TEST.md` need a person to tick them on the preview link.
+- "Viewers see only locked runs": the rule is built and tested, but runs only exist from slice 4. Check again then.
+- Production: no `DATABASE_URL`, no login. The account owner sets production settings (CLAUDE.md section 5).
 
 ## Next steps (in order)
-1. DX lead: note the Vercel Hobby plan and the Neon setup (`docs/DECISIONS.md`), and the decision to keep the repository public (`docs/DECISIONS.md`).
-2. Owner (Chandra LIE / Kelvin JORGI): answer OPEN-1 to OPEN-4 and Q-01 to Q-19 in `docs/SPEC.md`.
-3. DX lead: confirm level 3, the Vercel plan, n8n (OPEN-8), and the health endpoint exception.
-4. Open the preview link and confirm the home screen; review and merge pull request 1 (two reviewers, Level 3).
-5. Owner approves `docs/PLAN.md`; then build slice 1 (login, roles, audit). Login provider (Q-02) is needed first.
+1. Owner or key user: open the preview link, sign in as each role, tick the slice 1 rows in `docs/TEST.md`.
+2. Review pull request 1 (Level 3: a second Claude Code session plus the named reviewer), then merge.
+3. Owner: answer Q-02 (company login) and Q-17 (audit deletion); answer OPEN-1 to OPEN-4 and Q-01 to Q-19 before the engine slices.
+4. Build slice 2 (uploads with preview).
 
 ## Decisions made
-- Skeleton stack and libraries; Neon through Vercel; migrations run on each Vercel build (see `docs/DECISIONS.md`, 14 Dec 2026).
+- Dummy login until Q-02; add-only audit trail (pending Q-17); one role per user; signed session cookie (all in `docs/DECISIONS.md`, 14 Dec 2026).
 
 ## Open questions for the owner
-- All of SPEC "Open questions". The most urgent new ones: Q-13 (lines never delivered are never penalised), Q-14 (price median window changes results), Q-17 (nobody should delete audit entries).
-- Whether 21 Dec 2026 holds (PLAN risks).
+- Q-02 company login; Q-17 audit deletion; Q-16 whether Admin edits scoring settings.
+- All other SPEC open questions; whether 21 Dec 2026 holds (PLAN risks).
 
 ## Watch out
+- The dummy login must be gone before go-live. It is refused in production, but the real login has to exist first.
+- Vercel Hobby allows about 12 API functions (needs verification); slice 1 uses 5. See PLAN risks.
 - The repository is public by the owner's decision: never commit the Excel prototype, SAP or NCF exports, or any real data file.
 - The Vercel token for this cloud environment is a network secret in the "itg" environment settings, not in any file.
-- Vercel build log shows two TypeScript messages ("Cannot find type definition file for 'node' / 'vite/client'") while it converts `api/` to JavaScript. The build and the function still complete; clean this up in slice 1 if it persists.
+- Vercel's build log shows two harmless TypeScript messages about type definitions while it converts `api/`.
 - Tests wipe the database in TEST_DATABASE_URL. Never point it at real data.
 
 ## Uncommitted work

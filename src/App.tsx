@@ -1,64 +1,96 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { api } from "./api";
+import { ROLE_LABELS, type Role } from "../api/_lib/permissions";
+import { canOpen, screensFor } from "./screens";
+import { LoginScreen, type LoginInfo } from "./screens/LoginScreen";
+import { HomeScreen } from "./screens/HomeScreen";
+import { UsersScreen } from "./screens/UsersScreen";
+import { AuditScreen } from "./screens/AuditScreen";
+import { UploadScreen } from "./screens/UploadScreen";
 
-// Placeholder home screen until slice 1 (login, roles, audit) is built.
-// It only shows whether the API and the database answer.
+export interface User {
+  id: number;
+  email: string;
+  name: string;
+  role: Role;
+}
 
-type Health =
-  | { state: "loading" }
-  | { state: "error"; message: string }
-  | {
-      state: "done";
-      ok: boolean;
-      database: { status: "up"; migrationsApplied: number } | { status: "down"; reason: string };
-    };
+type AuthState = { state: "loading" } | { state: "error"; message: string } | { state: "ready"; user: User | null; login: LoginInfo };
+
+/** The screen to show comes from the address after "#", e.g. #/users. */
+function useRoute(): string {
+  const read = () => window.location.hash.replace(/^#\/?/, "") || "home";
+  const [route, setRoute] = useState(read);
+  useEffect(() => {
+    const onChange = () => setRoute(read());
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, []);
+  return route;
+}
 
 export function App() {
-  const [health, setHealth] = useState<Health>({ state: "loading" });
+  const [auth, setAuth] = useState<AuthState>({ state: "loading" });
+  const route = useRoute();
 
-  useEffect(() => {
-    fetch("/api/health")
-      .then(async (r) => {
-        const body = await r.json();
-        setHealth({ state: "done", ok: body.ok, database: body.database });
-      })
-      .catch(() => setHealth({ state: "error", message: "The API did not answer." }));
+  const refresh = useCallback(() => {
+    api<{ user: User | null; login: LoginInfo }>("/api/auth")
+      .then((r) => setAuth({ state: "ready", user: r.user, login: r.login }))
+      .catch((e: Error) => setAuth({ state: "error", message: e.message }));
   }, []);
+  useEffect(refresh, [refresh]);
+
+  if (auth.state === "loading") return <main><p>Loading…</p></main>;
+  if (auth.state === "error") return <main><p className="bad">The app could not start: {auth.message}</p></main>;
+  if (!auth.user) return <LoginScreen login={auth.login} onSignedIn={refresh} />;
+
+  const user = auth.user;
+  const signOut = async () => {
+    await api("/api/auth", { method: "DELETE" });
+    window.location.hash = "";
+    refresh();
+  };
 
   return (
-    <main>
-      <h1>Supplier Evaluation</h1>
-      <p className="sub">VMS Release 1 · PCH-VM · development build</p>
-
-      <section>
-        <h2>System status</h2>
-        {health.state === "loading" && <p>Checking…</p>}
-        {health.state === "error" && <p className="bad">{health.message}</p>}
-        {health.state === "done" && (
-          <ul>
-            <li>
-              API: <span className="good">up</span>
-            </li>
-            <li>
-              Database:{" "}
-              {health.database.status === "up" ? (
-                <span className="good">
-                  up, {health.database.migrationsApplied} migration(s) applied
-                </span>
-              ) : (
-                <span className="bad">down ({health.database.reason})</span>
-              )}
-            </li>
-          </ul>
+    <div className="layout">
+      <header>
+        <strong>Supplier Evaluation</strong>
+        <nav>
+          {screensFor(user.role).map((s) => (
+            <a key={s.id} href={`#/${s.id}`} className={route === s.id ? "active" : ""}>
+              {s.title}
+            </a>
+          ))}
+        </nav>
+        <span className="who">
+          {user.name} · {ROLE_LABELS[user.role]}
+          {auth.login.provider === "dev" && <span className="tag">dummy login</span>}
+          <button className="link" onClick={signOut}>Sign out</button>
+        </span>
+      </header>
+      <main>
+        {!canOpen(user.role, route) ? (
+          <NoAccess />
+        ) : route === "users" ? (
+          <UsersScreen me={user} />
+        ) : route === "audit" ? (
+          <AuditScreen />
+        ) : route === "upload" ? (
+          <UploadScreen />
+        ) : (
+          <HomeScreen user={user} />
         )}
-      </section>
+      </main>
+    </div>
+  );
+}
 
-      <section>
-        <h2>What comes next</h2>
-        <p>
-          No screens are built yet. Slice 1 (login, roles and audit trail) starts once the owner
-          approves <code>docs/PLAN.md</code>.
-        </p>
-      </section>
-    </main>
+function NoAccess() {
+  return (
+    <section>
+      <h2>No access</h2>
+      <p>Your role cannot open this screen. Ask the Admin (PMO) if you need access.</p>
+      <p><a href="#/home">Back to Home</a></p>
+    </section>
   );
 }

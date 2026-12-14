@@ -1,13 +1,13 @@
 # Plan: Supplier Evaluation (VMS Release 1)
-Draft extracted from PRD v0.3 and FD v0.3 on 14 Dec 2026, for Claude Code to check against `CLAUDE.md` and `docs/SPEC.md` · Approved by: [owner] on [date]
+Draft extracted from PRD v0.3 and FD v0.3 on 14 Dec 2026, for Claude Code to check against `CLAUDE.md` and `docs/SPEC.md` · Approved by: Chandra LIE (owner) on 14 Dec 2026, as relayed in the build session
 
-Not approved yet. Step 3 of `HOW-WE-WORK.md` still applies: Claude Code reviews this draft, then the owner approves it.
+Approved by the owner on 14 Dec 2026. The cut line and the questions below are still open.
 
 ## Slices (each one a user can try within a day or two)
 | # | Slice | Screens | Tables | Done-when checks covered | Status |
 |---|---|---|---|---|---|
 | 0 | Project setup (HOW-WE-WORK step 0, local part): skeleton, migration runner, health check, tests, CI. Accounts (GitHub private repo, Vercel, Neon) still to do by the builder | Placeholder home | schema_migrations | (none) | done locally, 14 Dec 2026 |
-| 1 | Login, roles and audit trail (F-10; REQ-022) | Login, users and roles, audit | users, roles, audit_log | SPEC 5, slice 1 | planned |
+| 1 | Login, roles and audit trail (F-10; REQ-022) | Login, users and roles, audit | app_user (role is a column), audit_log | SPEC 5, slice 1 | built, in review (pull request 1); dummy login until Q-02 is answered |
 | 2 | Uploads with preview: supplier, PO lines, GRPO, lead times, holidays; NCF export fallback (F-01; REQ-001 to REQ-004, REQ-006) | Upload and preview, upload log | supplier, item, po_line, grpo_receipt, lead_time, holiday, ncf, ncf_item, upload_batch | slice 2 | planned |
 | 3 | Settings, formula variants, vendor-group Show / Score switches, flag rules (F-02, F-03 switches, F-11; REQ-007, REQ-009, REQ-023) | Settings, flag rules | setting_set, formula_variant, vendor_group_setting, flag_rule | slice 3 | planned |
 | 4 | Scope with AND / OR comparison and out-of-scope list (F-03; REQ-008) | Run (scope part), out-of-scope list | score_run, supplier_score (scope fields) | slice 4 | planned |
@@ -33,6 +33,8 @@ Not approved yet. Step 3 of `HOW-WE-WORK.md` still applies: Claude Code reviews 
 - **Vercel plan terms.** [Medium confidence; needs verification] Vercel's free (Hobby) plan is meant for personal, non-commercial use. The FD notes "terms to verify". The DX lead records the plan choice in `docs/DECISIONS.md` (CLAUDE.md section 3).
 - **n8n.** Not in the standard stack: needs a decision record and DX lead approval before slice 10 (CLAUDE.md section 10).
 - **No production owner after handover.** The FD lists no IT owner after 5 Feb 2027; the hosting accounts belong to the builder (CLAUDE.md section 4).
+
+- **Vercel Hobby function limit.** [Medium confidence; needs verification] Hobby allows about 12 API functions per deployment. Each file in `api/` is one function (5 after slice 1). Group endpoints per screen area (one file with GET / POST / PATCH) and switch to a single router file before the count nears the limit.
 
 ## Questions for the owner
 - Approve the cut line (feeds after go-live)?

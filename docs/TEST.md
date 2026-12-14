@@ -5,9 +5,9 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 
 | Slice | Check (from SPEC.md) | Result (pass/fail) | Tested by | Date | Notes |
 |---|---|---|---|---|---|
-| 1 | A buyer cannot open the upload screen or call the upload API | | | | |
-| 1 | A buyer or management viewer sees only locked runs | | | | |
-| 1 | Every save writes an audit entry with user, time, before and after | | | | |
+| 1 | A buyer cannot open the upload screen or call the upload API | | | | Automatic tests pass (uploads, screens). Upload screen itself is a placeholder until slice 2 |
+| 1 | A buyer or management viewer sees only locked runs | | | | Rule built and tested; runs appear in slice 4, check again then |
+| 1 | Every save writes an audit entry with user, time, before and after | | | | Automatic test passes (users). Try on preview: Admin changes a role, then Audit trail → Before / after |
 | 2 | A file with a missing column is rejected in the preview, with the column named | | | | WOZ S2 (17 Dec, planned) |
 | 2 | Rows with an unknown vendor code or a bad date are listed and not saved | | | | |
 | 2 | Loading the same PO file twice changes nothing | | | | |

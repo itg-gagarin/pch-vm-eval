@@ -9,6 +9,7 @@ Claude Code keeps this file current.
 - **Production builds only come from `main`:** the Vercel project's "Ignored Build Step" skips any production build from another branch
 - **Database changes on deploy:** every Vercel build runs the migrations first (`npm run vercel-build`) against that environment's `DATABASE_URL`, and skips them when none is set
 - **How to run it on your computer:** see below.
+- **Sign-in:** dummy login (made-up users, one per role) on preview and local copies only; the company login (SPEC Q-02) replaces it before go-live
 - **Scheduled jobs (planned):** NCF platform sync daily; Delivery Google Sheet sync on change; SAP pull monthly (via n8n, pending approval); long scoring runs as background jobs. All on GitHub Actions.
 - **Secrets it needs:** see `.env.example` (names only)
 - **Last session:** see `HANDOFF.md`
@@ -25,6 +26,10 @@ export DATABASE_URL=postgres://postgres:postgres@localhost:5432/pchvm_dev
 ```
 
 ```bash
+export AUTH_PROVIDER=dev AUTH_SECRET="$(openssl rand -base64 48)"
+```
+
+```bash
 npm run db:migrate
 ```
 
@@ -32,7 +37,7 @@ npm run db:migrate
 npm run dev
 ```
 
-Open http://localhost:5173. The home screen shows whether the API and the database answer. `npm run dev` serves both the screens (`src/`) and the API functions (`api/`) the way Vercel will.
+Open http://localhost:5173 and sign in with a dummy user (one per role). Admin manages users under "Users and roles"; every change appears in "Audit trail". `npm run dev` serves both the screens (`src/`) and the API functions (`api/`) the way Vercel will.
 
 Checks, the same ones the CI runs on every pull request:
 

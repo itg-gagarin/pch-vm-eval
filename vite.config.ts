@@ -16,7 +16,9 @@ function vercelApiDev(): Plugin {
     configureServer(server: ViteDevServer) {
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
         const url = new URL(req.url ?? "/", "http://localhost");
-        if (!url.pathname.startsWith("/api/")) return next();
+        // Endpoint addresses never have a file extension. Addresses that do (for example
+        // /api/_lib/permissions.ts, which the screens import) are source files: let Vite serve them.
+        if (!url.pathname.startsWith("/api/") || /\.[a-z0-9]+$/i.test(url.pathname)) return next();
 
         const name = url.pathname.slice("/api/".length).replace(/\/$/, "");
         const file = path.join(server.config.root, "api", `${name}.ts`);

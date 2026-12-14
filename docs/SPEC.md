@@ -288,7 +288,7 @@ From the FD (status as written in FD v0.3):
 
 Added during extraction:
 - **Q-01 Grade bands:** the PRD and FD name grade bands A-E but give no cut-offs. Copy the default values from the BRD / Excel prototype Parameters tab into section 3.8.
-- **Q-02 Company login:** which provider (Google Workspace, Microsoft Entra ID, other)?
+- **Q-02 Company login:** which provider (Google Workspace, Microsoft Entra ID, other)? *Interim (14 Dec 2026): a dummy development login is used until this is answered; it is refused in production (DECISIONS).*
 - **Q-03 People:** builder, reviewer(s), PMO Manager, DX lead and the handover owner are not named.
 - **Q-04 MIS direction:** PRD 9.1 says Supplier Evaluation → MIS (locked results); FD section 6 says MIS → Supplier Evaluation (master and transaction data). Which one?
 - **Q-05 Currency:** PO lines carry a currency. How are non-IDR lines converted for the Rp 50,000,000 scope test, PO value and the PCH report? Is Price compared only within one currency?
