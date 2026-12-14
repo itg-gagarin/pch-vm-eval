@@ -1,5 +1,5 @@
 # Runs on every pull request and every push: type check, tests (with a throwaway
-# PostgreSQL 16 database), migrations, and a production build.
+# PostgreSQL 18 database, the same major version as Neon), migrations, and a production build.
 # No secrets are used: the database lives only inside this job.
 name: CI
 
@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: pchvm_test
