@@ -59,4 +59,4 @@ Tests that need a database are skipped when `TEST_DATABASE_URL` is not set. The 
 | `db/migrations/` | Database structure, one numbered SQL file per change (`npm run db:migrate`) |
 | `scripts/` | Command-line jobs (migrations now; feeds and long runs later, run by GitHub Actions) |
 | `tests/` | Automatic tests (`npm test`) |
-| `docs/` | BRIEF, SPEC, PLAN, DECISIONS, TEST |
+| `docs/` | BRIEF, SPEC, PLAN, DECISIONS, TEST, ERD (database design, with diagram) |

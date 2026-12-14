@@ -211,7 +211,7 @@ Built from the FD WOZ results (section 9) and the PRD acceptance criteria. Slice
 Use made-up examples only. Claude Code adds `id`, `created_at`, `updated_at`, `created_by`, `updated_by` and `deleted_at` to every table. Types below are proposals; confirm against the upload templates. No field holds personal data except user records (name, email) in the login and audit tables.
 
 ### Tables
-From FD 5.1.
+From FD 5.1. **The database design is now `docs/ERD.md`** (draft v1, 14 Dec 2026), built in migration `0003_core_schema.sql`. Where this table and the ERD differ, the ERD wins: for example `upload_batch` and `sync_log` are one table, `import_batch`, and PO lines are split into `purchase_order` and `po_line`.
 
 | Table | Field | Meaning | Type | Required | Example | Personal data? |
 |---|---|---|---|---|---|---|

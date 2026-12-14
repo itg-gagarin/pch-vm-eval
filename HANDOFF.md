@@ -1,8 +1,8 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 14 Dec 2026 · Branch: claude/modest-fermi-m1dfua · Step: 4-5 (build and test) · Slice: 1, login (dummy), roles, audit trail
+Written: 14 Dec 2026 · Branch: claude/modest-fermi-m1dfua · Step: 4-5 (build and test) · Slice: 1 and 0b (database schema)
 
 ## Where we are
-Slice 1 is built and in pull request 1. On the preview link you sign in with a dummy user (one per role, no password). The menu shows only the screens your role may open. The Admin adds users, changes roles and removes or restores users. Every change appears in the Audit trail with before and after. The plan was approved by the owner on 14 Dec 2026.
+Slice 1 is built and in pull request 1. On the preview link you sign in with a dummy user (one per role, no password). The menu shows only the screens your role may open. The Admin adds users, changes roles and removes or restores users. Every change appears in the Audit trail with before and after. The plan was approved by the owner on 14 Dec 2026. The full database from `docs/ERD.md` (migration 0003) is in place on Neon `dev`; no screen uses the new tables yet.
 
 ## Done this session
 - Setup: starter kit, skeleton, CI, Vercel project `pch-vm-eval` (team `gagarin`), Neon project `integra-pch-vm` (Singapore; branch `dev` for preview, `main` for production), `main` branch, production builds only from `main`.
@@ -13,6 +13,7 @@ Slice 1 is built and in pull request 1. On the preview link you sign in with a d
   - role check on every API (users, audit, uploads);
   - screens: sign-in, home, users and roles, audit trail, and an upload placeholder (evaluators only).
 - 49 automatic tests pass. A browser walkthrough on a local copy passed 9 of 9 checks (buyer refused on upload; evaluator sees own audit; Admin edits users; last Admin protected; before / after shown).
+- Database from `docs/ERD.md`: 27 new tables with unique keys, allowed values, an index on every link, locked-run protection and insert-only import errors; 15 tests. Access tables kept as slice 1 built them (differences listed in DECISIONS).
 - Vercel Preview and Development have `AUTH_PROVIDER=dev` and their own `AUTH_SECRET`. Production has neither.
 
 ## Not finished
@@ -24,7 +25,8 @@ Slice 1 is built and in pull request 1. On the preview link you sign in with a d
 1. Owner or key user: open the preview link, sign in as each role, tick the slice 1 rows in `docs/TEST.md`.
 2. Review pull request 1 (Level 3: a second Claude Code session plus the named reviewer), then merge.
 3. Owner: answer Q-02 (company login) and Q-17 (audit deletion); answer OPEN-1 to OPEN-4 and Q-01 to Q-19 before the engine slices.
-4. Build slice 2 (uploads with preview).
+4. Owner: decide the access-table differences from the ERD and the SAP-amounts copy (DECISIONS, pending).
+5. Build slice 2 (uploads with preview) on the new tables.
 
 ## Decisions made
 - Dummy login until Q-02; add-only audit trail (pending Q-17); one role per user; signed session cookie (all in `docs/DECISIONS.md`, 14 Dec 2026).
