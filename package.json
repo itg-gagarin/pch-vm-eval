@@ -5,7 +5,7 @@
   "description": "Supplier Evaluation (VMS Release 1), project PCH-VM. See README.md and docs/SPEC.md.",
   "type": "module",
   "engines": {
-    "node": ">=22.12"
+    "node": "22.x"
   },
   "scripts": {
     "dev": "vite",
