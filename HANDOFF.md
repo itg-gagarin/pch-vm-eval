@@ -11,7 +11,7 @@ The starter kit and all filled-in documents (BRIEF, SPEC, PLAN, DECISIONS, TEST)
 - README now explains how to run it. SPEC has 7 new open questions (Q-13 to Q-19). DECISIONS has the skeleton decision, the public-repository exception and one pending item (health endpoint).
 
 ## Not finished
-- HOW-WE-WORK step 0, account part: private GitHub repository, Vercel project, Neon project (Singapore), DATABASE_URL in Vercel. Only the builder can do this.
+- HOW-WE-WORK step 0, account part: Vercel project, Neon project (Singapore), DATABASE_URL in Vercel. Only the builder can do this.
 - Not yet tested on Vercel: whether Vercel runs `api/health.ts` exactly as written. Check on the first preview link.
 
 ## Next steps (in order)
