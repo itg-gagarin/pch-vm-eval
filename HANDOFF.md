@@ -13,7 +13,7 @@ The starter kit and all filled-in documents (BRIEF, SPEC, PLAN, DECISIONS, TEST)
 - README now explains how to run it. SPEC has 7 new open questions (Q-13 to Q-19). DECISIONS has the skeleton decision, the public-repository exception and one pending item (health endpoint).
 
 ## Not finished
-- **Vercel production branch is wrong:** Vercel set it to `claude/modest-fermi-m1dfua` because `main` does not exist on GitHub yet. Until `main` exists and is set as the production branch, a push to that branch publishes to production. Do not push it before then.
+- **Vercel production branch is wrong:** Vercel set it to `claude/modest-fermi-m1dfua` because `main` does not exist on GitHub yet. Until `main` exists and is set as the production branch, Vercel treats pushes to that branch as production. A Vercel "Ignored Build Step" rule now skips every production build that is not from `main`, so those pushes deploy nothing (no preview link either) until `main` exists.
 - Neon `dev` branch is not migrated yet: this cloud container cannot reach the database, so the first preview build will do it.
 - Production `DATABASE_URL` in Vercel: the account owner sets it (CLAUDE.md section 5), pointing at Neon branch `main`.
 - Not yet tested on Vercel: whether Vercel runs `api/health.ts` exactly as written. Check on the first preview link.
@@ -38,7 +38,7 @@ The starter kit and all filled-in documents (BRIEF, SPEC, PLAN, DECISIONS, TEST)
 - Tests wipe the database in TEST_DATABASE_URL. Never point it at real data.
 
 ## Uncommitted work
-- none (committed locally; not pushed, see "Not finished")
+- none
 
 ## Links
 - Preview: none yet · Pull request: none yet

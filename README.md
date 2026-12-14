@@ -6,6 +6,7 @@ Claude Code keeps this file current.
 - **Level:** 3 (proposed) · **Owner:** Chandra LIE (Head of Purchasing) · **Key user:** Kelvin JORGI · **Reviewer:** [not named yet]
 - **Hosted in the accounts of:** GitHub user `itg-gagarin` (repository `pch-vm-eval`, public: see DECISIONS); Vercel team `gagarin` (project `pch-vm-eval`, Hobby plan); Neon organization "Vercel: gagarin", created and billed through Vercel. Builder not named yet
 - **Live at:** [not deployed yet; go-live planned 21 Dec 2026] · **Database:** Neon project `integra-pch-vm` (Singapore, PostgreSQL 18). Branch `main` = production (empty, no app connected yet); branch `dev` = Vercel Preview and Development
+- **Production builds only come from `main`:** the Vercel project's "Ignored Build Step" skips any production build from another branch
 - **Database changes on deploy:** every Vercel build runs the migrations first (`npm run vercel-build`) against that environment's `DATABASE_URL`, and skips them when none is set
 - **How to run it on your computer:** see below.
 - **Scheduled jobs (planned):** NCF platform sync daily; Delivery Google Sheet sync on change; SAP pull monthly (via n8n, pending approval); long scoring runs as background jobs. All on GitHub Actions.
