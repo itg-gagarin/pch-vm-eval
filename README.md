@@ -1,0 +1,55 @@
+# Supplier Evaluation (VMS Release 1)
+Claude Code keeps this file current.
+
+- **What it does:** loads supplier, PO, GRPO, lead-time and NCF data, scores every in-scope supplier on Delivery, Quality, Price and Responsiveness every 6 months, and produces a locked, traceable grade A-E and the PCH report.
+- **Project:** PCH-VM (OpenProject 7506) · PRD and FD v0.3, 14 Dec 2026
+- **Level:** 3 (proposed) · **Owner:** Chandra LIE (Head of Purchasing) · **Key user:** Kelvin JORGI · **Reviewer:** [not named yet]
+- **Hosted in the accounts of:** [builder not named yet] (GitHub repository, Vercel project, Neon project)
+- **Live at:** [not deployed yet; go-live planned 21 Dec 2026] · **Database:** Neon project [name], Singapore region
+- **How to run it on your computer:** see below.
+- **Scheduled jobs (planned):** NCF platform sync daily; Delivery Google Sheet sync on change; SAP pull monthly (via n8n, pending approval); long scoring runs as background jobs. All on GitHub Actions.
+- **Secrets it needs:** see `.env.example` (names only)
+- **Last session:** see `HANDOFF.md`
+
+## Run it on your computer
+Needs Node.js 22 (see `.nvmrc`) and PostgreSQL 16, or a Neon test branch (never production).
+
+```bash
+npm ci
+```
+
+```bash
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/pchvm_dev
+```
+
+```bash
+npm run db:migrate
+```
+
+```bash
+npm run dev
+```
+
+Open http://localhost:5173. The home screen shows whether the API and the database answer. `npm run dev` serves both the screens (`src/`) and the API functions (`api/`) the way Vercel will.
+
+Checks, the same ones the CI runs on every pull request:
+
+```bash
+export TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/pchvm_test
+```
+
+```bash
+npm run check
+```
+
+Tests that need a database are skipped when `TEST_DATABASE_URL` is not set. The test database is wiped on every run, so never point it at data you want to keep.
+
+## Where things are
+| Folder | What is in it |
+|---|---|
+| `src/` | Screens (React + TypeScript, built by Vite) |
+| `api/` | API functions (Vercel Functions). Files starting with `_` are helpers, not endpoints |
+| `db/migrations/` | Database structure, one numbered SQL file per change (`npm run db:migrate`) |
+| `scripts/` | Command-line jobs (migrations now; feeds and long runs later, run by GitHub Actions) |
+| `tests/` | Automatic tests (`npm test`) |
+| `docs/` | BRIEF, SPEC, PLAN, DECISIONS, TEST |

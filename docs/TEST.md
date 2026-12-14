@@ -1,0 +1,45 @@
+# Test log: Supplier Evaluation (VMS Release 1)
+Test on the preview link, with made-up data only. Exception pending: the H1 2026 recompute checks use real SAP data (see `docs/DECISIONS.md`).
+
+Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" were confirmed by users in the FD section 9 demos (Dec 2026).
+
+| Slice | Check (from SPEC.md) | Result (pass/fail) | Tested by | Date | Notes |
+|---|---|---|---|---|---|
+| 1 | A buyer cannot open the upload screen or call the upload API | | | | |
+| 1 | A buyer or management viewer sees only locked runs | | | | |
+| 1 | Every save writes an audit entry with user, time, before and after | | | | |
+| 2 | A file with a missing column is rejected in the preview, with the column named | | | | WOZ S2 (17 Dec, planned) |
+| 2 | Rows with an unknown vendor code or a bad date are listed and not saved | | | | |
+| 2 | Loading the same PO file twice changes nothing | | | | |
+| 2 | Every upload appears in the upload log | | | | |
+| 3 | Changing draft settings does not change a locked run | | | | WOZ S2 (17 Dec, planned) |
+| 3 | Score off for a vendor group removes it from scoring; Show keeps it in lists | | | | WOZ: accepted with changes |
+| 3 | A "listed supplier" flag rule marks that supplier's lines | | | | WOZ S2 (17 Dec, planned) |
+| 4 | H1 2026, all groups: AND = 119 suppliers (73.1%); OR = 254 (97.6%) | | | | WOZ: accepted with changes |
+| 4 | The comparison lists the suppliers only OR adds | | | | |
+| 4 | Every out-of-scope supplier has a reason | | | | |
+| 5 | ASIATECH: line with no GRPO not counted; Delivery = 13 of 14 = 92.9 | | | | WOZ: accepted with changes |
+| 5 | 94% of qty by the due date fails; 95% passes | | | | |
+| 5 | A 16-day lead-time estimate is rounded up to 21 | | | | |
+| 6 | ASIATECH Quality = 50 | | | | WOZ: accepted |
+| 6 | KOHLER (on GRPO, no NCF): Quality 100, Responsiveness 100 | | | | WOZ: accepted |
+| 6 | No GRPO in period: Quality and Responsiveness n/a | | | | |
+| 6 | A VOID NCF changes nothing | | | | |
+| 7 | Exactly +20% from the median is standard; 20.01% goes to the review list | | | | WOZ: accepted with changes |
+| 7 | Same-month lines never use each other as the base | | | | WOZ: accepted with changes |
+| 7 | Item with 5 standard purchases not scored; 6 scored | | | | |
+| 8 | Total with Responsiveness n/a uses the other weights only | | | | |
+| 8 | A locked run cannot be edited; a re-run creates version 2 | | | | |
+| 8 | Div. Head sees every exclusion and reason before approving | | | | |
+| 8 | Jan-Jun 2027 trial round: grade E shows "improvement letter" | | | | |
+| 9 | ASIATECH on the PCH report: Local; top item glue 392 NS D2 at 49% | | | | WOZ: accepted with changes |
+| 9 | Each score drills down to its PO, GRPO and NCF lines | | | | |
+| 9 | Scorecard downloads as PDF; PCH report exports to Excel | | | | |
+| 10 | Daily NCF sync loads new NCFs; a second run changes nothing | | | | |
+| 10 | A change in the Delivery Google Sheet appears after the next sync | | | | |
+| 10 | n8n batch without a valid API key is refused; a valid one lands in the upload tables | | | | |
+| 10 | Every sync appears in the sync log | | | | |
+| 11 | H1 2026 recompute: 0 mismatches against the Excel prototype | | | | PRD deliverable 2 |
+| 11 | Database restore test passes | | | | Level 3 |
+
+UAT exit (FD section 14): no open Critical or High defect, pass rate at least 95%, Medium only with an approved workaround.

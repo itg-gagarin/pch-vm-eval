@@ -1,0 +1,17 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# Local environment files: never commit real values (CLAUDE.md section 5).
+# Only .env.example (names, no values) is tracked.
+.env
+.env.*
+!.env.example
+
+# Vercel CLI link folder
+.vercel/
+
+# Editors and OS
+.DS_Store
+*.log

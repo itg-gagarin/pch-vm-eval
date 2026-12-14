@@ -1,0 +1,310 @@
+# Spec: Supplier Evaluation (VMS Release 1)
+Owner: Chandra LIE · Version: 1 (draft, extracted from PRD v0.3 and FD v0.3) · Date: 14 Dec 2026
+
+Requirement IDs (REQ-xxx) are from the PRD section 6. Function IDs (F-xx) are from the FD section 2. Open items OPEN-1 to OPEN-9 are from the FD section 4. Questions added during this extraction are numbered Q-01 onwards in "Open questions".
+
+## 1. Users and roles
+From FD 5.2 (draft in Explore, final in Realize). C = create, R = read, U = update, D = delete, A = approve.
+
+| Role | Who | Can see | Can edit / approve |
+|---|---|---|---|
+| Purchasing evaluator | Kelvin JORGI and the Purchasing evaluators | Data, settings, runs (all states), review lists, flags, reports, own audit entries | Uploads and syncs (C R U); settings and formulas in draft (C R U); scoring runs (C R); review and flags (C R U); runs in draft, notes (C R U) |
+| Purchasing Div. Head | Chandra LIE | Everything the evaluator sees, incl. every exclusion | Approves settings, flags and runs (A); approves and locks runs |
+| Purchasing viewer (buyers) | Buyers | Settings (R), scoring (R), review and flags (R), reports of **locked runs only** | Nothing |
+| Management viewer | Management | Data (R), settings (R), scoring (R), review and flags (R), reports of **locked runs only** | Nothing |
+| Admin (PMO) | PMO | Data (R), all runs (R), reports | Settings and formulas (C R U); users, roles and audit (C R U D) |
+
+Notes:
+- Buyers have no access to F-01 (data load and feeds); management has read access. Users and audit (F-10): evaluator reads own entries; Div. Head reads; buyers and management none.
+- Login is the company login (provider to confirm, Q-02). Role check on every screen and every API call (REQ-022). No supplier login.
+
+## 2. Steps, in ITG's own words
+TO-BE flow from FD section 3.
+1. **Data preparation.** The evaluator uploads SAP data (supplier, PO lines with PO status, GRPO receipts), the holiday list and, until the sync works, the Delivery spreadsheet. Every file is shown as a preview with its row errors before it is saved. NCF records come from the NCF platform API every day. Later, SAP and MIS data come in by read-only feed instead of the monthly upload.
+2. **Scoring run.** The evaluator opens the period (Jan-Jun or Jul-Dec), checks the settings, flips the AND / OR scope switch to compare, and runs a draft: scope, 4 scores, total, grade.
+3. **Review.** The evaluator works through the non-standard price list and the flags, excludes invalid lines with a reason, adds notes, and submits the run.
+4. **Approve, lock and report.** The Purchasing Div. Head sees every exclusion, approves and locks the run. The PCH report and scorecards are downloaded, and Purchasing takes the action that goes with each grade.
+
+## 3. Rules
+
+### 3.1 Data load, preview and feeds (F-01; REQ-001 to REQ-006)
+- Uploads: Supplier, PO lines (with PO status), GRPO receipts, Delivery spreadsheet (lead times), holidays. NCF export upload only as a fallback when the API is late.
+- Every file is shown as a **preview with row errors** before saving: missing columns, unknown codes, bad dates.
+- Saved rows go in as **one batch**. Loading the same rows again changes nothing (upsert by key).
+- Key of a PO line = PO no. + line no. Keep the SAP DocEntry when a feed provides it.
+- Every upload and every sync is logged (source, rows, errors, user, time).
+- Feeds are read-only and write into the **same tables** as the uploads:
+  - NCF platform: API, daily.
+  - Delivery spreadsheet (Google Sheet): automatic sync, lead time per supplier and item.
+  - SAP B1 (Service Layer, through n8n, see DECISIONS) and MIS: replace the monthly upload once connected.
+- Codes (vendor, item) come from SAP. Never create local codes.
+
+### 3.2 Settings, parameters and formulas (F-02; REQ-007)
+- Period: Jan-Jun or Jul-Dec.
+- Every metric is a setting Purchasing can edit: weights (default 35/35/20/10), grade bands, points, score bands (quality table, response days), thresholds, tolerance, price settings, working-day calendar.
+- Formulas are **chosen from a list of variants built into the system** (for example Price conversion: points ÷ (2 × lines), or within-allowance = 100). A new variant is added by the builder after a change request and then becomes selectable. No free-text formula editor (OPEN-9).
+- Settings are **copied into each run** and cannot change after the run is locked.
+- Setting changes are in the audit trail.
+
+### 3.3 Scope and vendor groups (F-03; REQ-008, REQ-009)
+- Two tests: (a) PO value in the period ≥ Rp 50,000,000; (b) GRPO receipt lines in the period ≥ 10.
+- Each test can be switched on or off; the two are combined with AND or OR.
+- The AND / OR switch on the run screen shows both results side by side: suppliers, PO value covered, grade counts, and the suppliers only OR adds. The rule chosen at approval is saved with the run.
+- Out-of-scope suppliers are listed with the reason.
+- Vendor groups: each of the 9 groups has two switches, **Show** (appears in lists and reports) and **Score** (gets a score). Default: all on, including V. Local Timber and V. Import Timber.
+- Reference, H1 2026, all groups: AND = 119 suppliers, 73.1% of PO value; OR = 254 suppliers, 97.6%.
+
+### 3.4 Delivery score (F-04; REQ-010)
+- Score = PO lines on time and complete ÷ PO lines due in the period × 100.
+- A line counts only when it has **at least one GRPO and its PO is Closed** in SAP. Other lines are listed as "not counted yet".
+- Due date = the later of (a) the PO line delivery date (PR required date) and (b) PO date + lead time.
+- Lead time: from the Delivery spreadsheet. If none: estimate from past receipts = median per supplier + item where there are 3 or more POs, otherwise per supplier, **rounded up** to 7 / 14 / 21 / 30 / 45 / 60 / 90 / 120 / 150 days.
+- On time and complete = good qty received by the due date ≥ 95% of qty ordered. No tolerance days.
+- Example: ASIATECH H1 2026 = 13 of 14 = 92.9, if both POs are Closed.
+
+### 3.5 Quality score (F-05; REQ-011)
+- Per item code: reject % = rejected qty ÷ received qty. Rejected = NCF returned qty. Received = GRPO qty + NCF rejected qty.
+- Supplier rate = Σ(item reject % × POs of the item) ÷ Σ POs.
+- Score table (default, editable): ≤0.5% → 100; ≤1% → 90; ≤2% → 80; ≤5% → 70; ≤10% → 60; ≤20% → 50; ≤30% → 30; >30% → 0.
+- Goods on GRPO in the period and no NCF → 100. No GRPO → n/a.
+- VOID NCFs are ignored.
+- Control (OPEN-5, agreed): a default flag rule "SAP return with no NCF" (see 3.10).
+- Example: ASIATECH low-temp glue 450 of 1,900 rejected (23.7%); weighted rate 15.2% → 50.
+
+### 3.6 Responsiveness score (F-06; REQ-012)
+- Per NCF sent in the period: working days from sent date to a complete reply (cause, fix, prevention).
+- Points (default, editable): 0-2 days → 3; over 2-4 → 2; over 4-7 → 1; over 7 or no reply → 0.
+- An NCF without a reply at period end scores 0 once 7 working days have passed; otherwise it is not scored in this run.
+- Score = points ÷ (3 × NCFs scored) × 100.
+- Goods on GRPO and no NCF → 100. No GRPO → n/a.
+- Working-day calendar is a setting (Mon-Fri or Mon-Sat, plus holidays). Default still to choose (OPEN-2).
+
+### 3.7 Price score and non-standard review (F-07; REQ-013, REQ-014, REQ-015)
+- Item key = item code + UoM. Unit price = line total ÷ qty.
+- **Non-standard:** unit price more than 20% above or more than 20% below the item median (all suppliers, all loaded months). Exactly ±20% is standard. Non-standard lines go to the review list; the evaluator flags each one before it is excluded.
+- A "real price change" flag on a non-standard line: the line is scored against the base like any line (OPEN-6, agreed).
+- An item is scored only if it has **more than 5 standard purchases** in the period (all suppliers together).
+- Base price = average unit price of the item, all suppliers, in the **nearest earlier month** with standard lines, up to 6 months back. Lines of the same day or the same month are never a base for each other.
+- Allowance = 0.5% × months back.
+- Points per line: above the allowance → 0; from 0% to the allowance → 1; cheaper than the base → 2.
+- Score = points ÷ (2 × lines scored) × 100 (formula variant selectable, 3.2). Default variant must be chosen before the first run (OPEN-1).
+- Reference: H1 2026 has 1,411 non-standard lines; Price average 41.3; 84 of 119 in-scope suppliers below 60.
+
+### 3.8 Total and grade (F-08; REQ-016)
+- Total = Σ(score × weight) ÷ Σ(weights of the scores that have data). A score of n/a gives its weight to the others pro rata.
+- Grade A-E from the grade bands (setting). Band cut-offs: see Q-01.
+- Proposal under OPEN-3: grade only when Delivery has data; otherwise "not enough data". Not yet decided.
+
+### 3.9 Run, review, approve and lock (F-08; REQ-017, REQ-018, REQ-021)
+- The evaluator runs drafts, adds notes and excludes invalid lines with a reason. The Purchasing Div. Head sees every exclusion.
+- A locked run never changes. A re-run creates a new version.
+- Action by grade (Pedoman Rev 07):
+  - A / B: keep and improve.
+  - C: written warning + corrective action, target B.
+  - D: written warning + corrective action, target C.
+  - E: removal.
+- Trial round Jan-Jun 2027: grade E gets an improvement letter only (trial flag setting).
+
+### 3.10 Flag rules (F-11; REQ-023)
+- The evaluator creates flag rules in Settings with: name; what to flag (supplier, item, vendor group, PO line); condition; action.
+- Condition types (to confirm in WOZ S2): listed suppliers, listed items, price change over x%, Delivery or Quality below x, no NCF but SAP return.
+- Action: either only mark the line, or also hold it from scoring until reviewed.
+- Flags show on the review list, scorecard and PCH report. Each flag can be cleared with a note.
+- Flag rules are saved with the run like other settings.
+- Default rule at go-live: "SAP return with no NCF" (OPEN-5).
+
+### 3.11 Reports (F-09; REQ-019, REQ-020)
+- **Supplier scorecard:** drill-down from each score to the PO, GRPO and NCF lines behind it; the previous period; the action for the grade; PDF download.
+- **PCH report:** rank, supplier, vendor code, vendor group, country type, largest-value item in the period (code, name, PO value, share of the supplier's PO value), PO value, receipts, 4 scores, total, grade, action. Filters; Excel export.
+  - Country type = Import when the vendor group name contains "Import", otherwise Local.
+- Also at go-live: non-standard price review list (screen, Excel), out-of-scope and data issue list (screen, Excel). Other reports can be added later.
+
+### 3.12 Users and audit trail (F-10; REQ-022)
+- Company login; role check on every screen and API.
+- Audit trail of uploads, syncs, setting changes, flags, exclusions and approvals: who, when, before and after. Kept with each run.
+
+### 3.13 Non-functional (FD section 7)
+- Business hours availability; daily database backup with point-in-time restore; each locked run also exported to the project folder.
+- Volume per period: about 15,000 PO lines, 18,000 receipts, 400 NCFs, 570 suppliers.
+- Upload preview under 30 seconds; a full run under 2 minutes. Long runs go to a background job (GitHub Actions).
+- Secrets only in hosting settings; feeds read-only; SAP stays read-only.
+- English labels as in the scoring rules; Rupiah and dates in Indonesian format; laptop browser. Bahasa labels if PCH asks.
+- Locked results kept at least 5 years (to confirm).
+
+## 4. Screens
+From FD section 10 (Vercel preview screens) and the PRD section 8 reports.
+
+| Screen | Who uses it | What it shows | What they can do |
+|---|---|---|---|
+| Upload and preview | Evaluator | File preview with row errors; upload and sync log | Upload Supplier, PO lines, GRPO, lead times, holidays (NCF export as fallback); save a clean batch |
+| Settings | Evaluator (draft), Div. Head (approve), Admin | Period, weights, bands, points, thresholds, tolerance, price settings, calendar, formula variants, vendor-group Show / Score switches | Edit and save settings; choose formula variants |
+| Flag rules | Evaluator, Div. Head | List of flag rules and their conditions | Create, edit and switch off flag rules |
+| Run | Evaluator, Div. Head | Scope result, AND / OR comparison side by side, 4 scores, total, grade per supplier; run state and version | Run a draft; flip AND / OR; submit; approve and lock (Div. Head) |
+| Review and flags | Evaluator, Div. Head | Non-standard price list, flagged lines, exclusions with reasons | Flag lines; exclude with reason; clear a flag with a note; add notes |
+| Out-of-scope and data issues | Evaluator | Suppliers not scored and why; "not counted yet" lines; upload errors | Read; Excel export |
+| Supplier scorecard | All roles (viewers: locked runs only) | 4 scores with drill-down, total, grade, action, previous period | Download PDF |
+| PCH report | All roles (viewers: locked runs only) | Ranking with all PCH columns | Filter; Excel export |
+| Users and audit | Admin (full), Div. Head (read), evaluator (own) | Users, roles, audit trail | Manage users and roles (Admin) |
+
+## 5. Done when (yes / no checks per slice)
+Built from the FD WOZ results (section 9) and the PRD acceptance criteria. Slice numbers refer to `docs/PLAN.md`.
+
+**Slice 1: Login, roles, audit**
+- [ ] A buyer cannot open the upload screen or call the upload API.
+- [ ] A buyer or management viewer sees only locked runs.
+- [ ] Every save writes an audit entry with user, time, before and after.
+
+**Slice 2: Uploads with preview**
+- [ ] A file with a missing column is rejected in the preview, with the column named.
+- [ ] Rows with an unknown vendor code or a bad date are listed in the preview and not saved.
+- [ ] Loading the same PO file twice leaves the row count and values unchanged.
+- [ ] Every upload appears in the upload log.
+
+**Slice 3: Settings, vendor groups, flag rules**
+- [ ] Changing a weight or band in draft settings does not change a locked run.
+- [ ] Switching Score off for a vendor group removes its suppliers from scoring but keeps them in lists while Show is on.
+- [ ] A flag rule "listed supplier" marks that supplier's lines on the review list.
+
+**Slice 4: Scope and AND / OR**
+- [ ] On H1 2026 data, all groups: AND = 119 suppliers (73.1% of PO value); OR = 254 suppliers (97.6%).
+- [ ] The comparison lists the suppliers only OR adds.
+- [ ] Every out-of-scope supplier has a reason.
+
+**Slice 5: Delivery**
+- [ ] ASIATECH H1 2026: the line with no GRPO is "not counted yet"; Delivery = 13 of 14 = 92.9 (both POs Closed).
+- [ ] A line with 94% of qty by the due date is not on time and complete; 95% is.
+- [ ] A lead-time estimate of 16 days is rounded up to 21.
+
+**Slice 6: Quality and Responsiveness**
+- [ ] ASIATECH Quality = 50 (glue 450 of 1,900 rejected, weighted rate 15.2%).
+- [ ] KOHLER (goods on GRPO, no NCF): Quality 100, Responsiveness 100.
+- [ ] A supplier with no GRPO in the period shows n/a for both.
+- [ ] A VOID NCF changes nothing.
+
+**Slice 7: Price and non-standard review**
+- [ ] A line exactly 20% above the item median is standard; 20.01% is non-standard and on the review list.
+- [ ] Two lines of the same item in the same month never use each other as the base.
+- [ ] An item with 5 standard purchases in the period is not scored; with 6 it is.
+
+**Slice 8: Total, grade, run, lock**
+- [ ] A supplier with Responsiveness n/a has its total computed over the other weights only.
+- [ ] A locked run cannot be edited by any role; a re-run creates version 2.
+- [ ] The Div. Head sees every exclusion and its reason before approving.
+- [ ] In the Jan-Jun 2027 trial round, grade E shows "improvement letter".
+
+**Slice 9: Reports**
+- [ ] ASIATECH on the PCH report: country type Local; top item glue 392 NS D2 at 49% of its PO value.
+- [ ] Each score on the scorecard drills down to its PO, GRPO and NCF lines.
+- [ ] The scorecard downloads as PDF; the PCH report exports to Excel.
+
+**Slice 10: Read-only feeds**
+- [ ] The daily NCF sync loads new NCFs, and running it twice changes nothing.
+- [ ] A change in the Delivery Google Sheet appears in lead_time after the next sync.
+- [ ] A SAP batch sent by n8n without a valid API key is refused; a valid one lands in the same tables as the upload.
+- [ ] Every sync appears in the sync log with rows and errors.
+
+**Slice 11: Migration and recompute**
+- [ ] H1 2026 recompute: 0 mismatches against the Excel prototype.
+- [ ] Database restore test passes (Level 3).
+
+## 6. Data
+Use made-up examples only. Claude Code adds `id`, `created_at`, `updated_at`, `created_by`, `updated_by` and `deleted_at` to every table. Types below are proposals; confirm against the upload templates. No field holds personal data except user records (name, email) in the login and audit tables.
+
+### Tables
+From FD 5.1.
+
+| Table | Field | Meaning | Type | Required | Example | Personal data? |
+|---|---|---|---|---|---|---|
+| supplier | vendor_code | Vendor code from SAP | text | yes | V-0001 | no |
+| | name | Supplier name | text | yes | PT Contoh Lem | no |
+| | vendor_group | One of the 9 SAP vendor groups | text | yes | V. Local Material | no |
+| | country_type | Import if vendor_group contains "Import", else Local (derived) | text | yes | Local | no |
+| item | item_code | Item code from SAP | text | yes | ITM-1001 | no |
+| | description | Item name | text | yes | Glue low temp | no |
+| | uom | Unit of measure | text | yes | KG | no |
+| | item_group | SAP item group | text | no | Glue | no |
+| po_line | po_no, line_no | Key of a PO line | text, integer | yes | 260000001, 0 | no |
+| | po_date | PO date | date | yes | 2026-02-03 | no |
+| | po_status | Open / Closed (header or line: OPEN-4) | text | yes | Closed | no |
+| | vendor_code, item_code | Links to supplier and item | text | yes | V-0001, ITM-1001 | no |
+| | qty | Qty ordered | numeric | yes | 100 | no |
+| | line_total | Line value | numeric | yes | 12,500,000 | no |
+| | currency | Currency | text | yes | IDR | no |
+| | required_date | PO line delivery / PR required date | date | no | 2026-02-20 | no |
+| | sap_doc_entry | SAP DocEntry, when a feed provides it | integer | no | 4521 | no |
+| grpo_receipt | grpo_no, grpo_date | GRPO document and date | text, date | yes | 270000010, 2026-02-18 | no |
+| | po_no, line_no | PO line received | text, integer | yes | 260000001, 0 | no |
+| | qty, returned_qty | Qty received and returned | numeric | yes | 95, 0 | no |
+| lead_time | vendor_code, item_code | Supplier, and item (optional) | text | vendor yes, item no | V-0001, ITM-1001 | no |
+| | lead_time_days, valid_from | Agreed lead time and start date | integer, date | yes | 21, 2026-01-01 | no |
+| ncf | ncf_no, status | NCF number and status (VOID ignored) | text | yes | DUMMY-001/I/2027, CLOSED | no |
+| | vendor_code, po_no | Supplier and PO | text | yes | V-0001, 260000001 | no |
+| | sent_at, responded_at | Sent and reply dates | timestamp | sent yes | 2027-01-10 | no |
+| | reply_complete | Reply has cause, fix and prevention | boolean | yes | true | no |
+| ncf_item | item_code, qty_received, qty_defect, qty_return | Items on the NCF | text, numeric | yes | ITM-1001, 1900, 450, 450 | no |
+| vendor_group_setting | vendor_group, show, score | Show / Score switches | text, boolean | yes | V. Import Timber, true, true | no |
+| holiday | date, name | Non-working days | date, text | yes | 2027-01-01, New Year | no |
+| setting_set | period, parameters (JSONB), chosen variants | Settings of a period; copied into each run | text, jsonb | yes | 2027-H1 | no |
+| formula_variant | code, name, description | Built-in formula variants | text | yes | PRICE_POINTS_DIV_2 | no |
+| flag_rule | name, target, condition (JSONB), action | Flag rules | text, jsonb | yes | SAP return no NCF | no |
+| score_run | period, version, status, approved_by, locked_at, settings snapshot (JSONB) | One scoring run | text, integer, jsonb | yes | 2027-H1 v1 Draft | approved_by = user |
+| supplier_score | run, vendor_code, 4 scores, total, grade, action | Result per supplier | numeric, text | yes | 92.9, 50, n/a, 100, 64.8, D | no |
+| line_result | run, source line, counted / excluded, reason, points | Line behind each score (drill-down) | text, numeric | yes | counted | no |
+| flag | run, line, rule, note, cleared_by | Flags raised in a run | text | yes | | cleared_by = user |
+| upload_batch | source, rows, errors, user, time | Upload log | text, integer, jsonb | yes | PO lines, 15,250 rows | user |
+| sync_log | source, rows, errors, time | Feed log | text, integer, jsonb | yes | NCF API, 12 rows | no |
+| audit_log | action, before, after, user, time | Audit trail | text, jsonb | yes | setting change | user |
+
+### Where data comes from
+| Data | Source |
+|---|---|
+| Supplier, item, PO lines, GRPO receipts | SAP B1 (read-only): upload at go-live, later Service Layer via n8n into this app's API |
+| NCF and NCF items | NCF platform API (read-only, daily); NCF export upload as fallback |
+| Agreed lead times | Delivery spreadsheet (Google Sheet, Purchasing): sync, or upload until the sync works |
+| Holidays, vendor-group switches, settings, formula variants, flag rules | This app (Settings) |
+| Runs, scores, flags, logs | This app |
+| MIS data | MIS, later release (direction to confirm, Q-04) |
+
+Opening data (PRD 9.2): PO lines and GRPO receipts from 6 months before the first scored period (price base and lead-time estimate need history): Jan-Dec 2026 for the dry run, then monthly. NCF records from the NCF platform go-live.
+
+### Statuses
+| Status | Meaning | Who moves it to the next status |
+|---|---|---|
+| Draft | Run computed; evaluator can re-run, flag, exclude and add notes | Evaluator submits |
+| Submitted | Waiting for the Div. Head | Div. Head approves (or sends back: Q-09) |
+| Approved and locked | Never changes; viewers can see it; re-run makes a new version | Nobody (a new version starts as Draft) |
+
+## Open questions
+From the FD (status as written in FD v0.3):
+- **OPEN-1 (Price formula default):** points ÷ (2 × lines) gives 50 to a supplier whose prices never change. PCH chooses the default variant before the first run. **Not decided.**
+- **OPEN-2 (Working days):** Mon-Fri or Mon-Sat. Answer: make it a selectable setting. **Default still to choose.**
+- **OPEN-3 (OR rule, Price-only grades):** under OR, a supplier with PO value but no GRPO is graded on Price alone (NAPIER PINE Rp 4.4 bn → 33.3 = E; 19 suppliers in H1 2026). Proposal: grade only when Delivery has data. **No answer.**
+- **OPEN-4 (PO status):** document or line "Closed"? Answer: all SAP columns will be imported. **Still need: which status counts.**
+- **OPEN-5 (no NCF = 100):** answered: default flag rule "SAP return with no NCF".
+- **OPEN-6 ("real price change" flag):** answered: scored against the base like any line.
+- **OPEN-7 (Delivery spreadsheet):** answered: Google Sheet. **Still need:** file owner, column list, and how this app gets read access.
+- **OPEN-8 (SAP and MIS feeds):** answered: n8n queries SAP and sends the data to this app with an API key. **Needs a decision record and DX lead approval** (n8n is not in the standard stack), and n8n must call this app's API, not write to the database directly (CLAUDE.md sections 3, 6, 10).
+- **OPEN-9 (editable formulas):** answered: selectable formula variants.
+
+Added during extraction:
+- **Q-01 Grade bands:** the PRD and FD name grade bands A-E but give no cut-offs. Copy the default values from the BRD / Excel prototype Parameters tab into section 3.8.
+- **Q-02 Company login:** which provider (Google Workspace, Microsoft Entra ID, other)?
+- **Q-03 People:** builder, reviewer(s), PMO Manager, DX lead and the handover owner are not named.
+- **Q-04 MIS direction:** PRD 9.1 says Supplier Evaluation → MIS (locked results); FD section 6 says MIS → Supplier Evaluation (master and transaction data). Which one?
+- **Q-05 Currency:** PO lines carry a currency. How are non-IDR lines converted for the Rp 50,000,000 scope test, PO value and the PCH report? Is Price compared only within one currency?
+- **Q-06 Period date basis:** which date puts a line in the period for each test: PO date for PO value, GRPO date for receipt lines, due date for Delivery, PO date for Price?
+- **Q-07 Lead-time estimate above 150 days:** what if the median is over 150 days: keep the actual value or cap at 150?
+- **Q-08 "POs of the item" in Quality:** count of distinct POs of that supplier and item in the period?
+- **Q-09 Send back:** can the Div. Head return a Submitted run to Draft, or only approve?
+- **Q-10 reply_complete:** does the NCF platform API actually record whether a reply is complete? (The Dec 2026 prototype review found completeness was not recorded.)
+- **Q-11 Test data:** the acceptance checks use real H1 2026 SAP data (supplier names and values). The playbook says previews use made-up data. Decide whether real business data may be loaded on a Neon test branch, or use a masked copy. See DECISIONS.
+- **Q-12 Retention:** 5 years of locked runs (to confirm) against Neon's free 1 GB storage. See PLAN risks.
+
+Added during the setup review (14 Dec 2026, CLAUDE.md section 8 step 1):
+- **Q-13 Lines never delivered:** a Delivery line counts only with at least one GRPO and a Closed PO (3.4). A line far past its due date with no GRPO stays "not counted yet" forever, so a supplier that never delivers is not penalised on Delivery (and under OPEN-3 may get no grade at all). Should an overdue line with no GRPO count as late after a set number of days, or at period end?
+- **Q-14 Price median window:** the non-standard test uses the median over "all loaded months" (3.7). The review list then depends on how much history was loaded when the run started, so a re-run after loading more months can classify lines differently, and the H1 2026 recompute only matches Excel if the same months are loaded. Fix the window (for example the period plus the 6 months before)?
+- **Q-15 Lead-time days:** is "PO date + lead time" (3.4) in calendar days or working days? Which `lead_time` row applies when several exist: the latest `valid_from` on or before the PO date?
+- **Q-16 Approving settings and flags:** the role table says the Div. Head approves settings and flags, but no settings status (draft / approved) or flow is described, and Admin can also create and update settings. Do settings need their own approval, or is approving the run (which copies the settings) enough? Should Admin edit scoring settings at all?
+- **Q-17 Deleting audit entries:** the role table gives Admin D (delete) on audit. A Level 3 app needs an unbroken history of who changed what. Proposal: nobody deletes audit entries; Admin only manages users and roles.
+- **Q-18 Example in the Data section:** the `supplier_score` example "92.9, 50, n/a, 100, 64.8, D" does not add up. With default weights 35/35/20/10, the total is 75.0 if Price is n/a, or 77.8 if Responsiveness is n/a. Do not build a test from it; replace it with a worked example once Q-01 gives the grade bands.
+- **Q-19 Which NCFs belong to a period:** for Quality and Responsiveness, is an NCF in the period by its sent date, or by the GRPO date of the goods it covers? (Extends Q-06.)
