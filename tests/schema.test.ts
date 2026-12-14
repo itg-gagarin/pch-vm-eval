@@ -31,8 +31,7 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
                      values ('head' || floor(random()*1e9) || '@example.test', 'Head', 'div_head', $1, $1) returning id`, [by])).rows[0].id;
   }
   async function run(periodCode: string, version = 1) {
-    const p = (await q(`insert into period (code, start_date, end_date, created_by, updated_by)
-                        values ($1, '2027-01-01', '2027-06-30', $2, $2)
+    const p = (await q(`insert into period (code, created_by, updated_by) values ($1, $2, $2)
                         on conflict (code) where deleted_at is null do update set code = excluded.code returning id`, [periodCode, by])).rows[0].id;
     const s = (await q(`insert into setting_set (period_id, created_by, updated_by) values ($1, $2, $2) returning id`, [p, by])).rows[0].id;
     return (await q(`insert into score_run (period_id, version, setting_set_id, settings_snapshot, scope_rule, created_by, updated_by)
@@ -102,7 +101,7 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
     const r = await run("2027-H1", 1);
     await expect(q("update score_run set status = 'archived' where id = $1", [r.id])).rejects.toThrow(/check constraint/);
     await expect(q("update score_run set scope_rule = 'XOR' where id = $1", [r.id])).rejects.toThrow(/check constraint/);
-    await expect(q(`insert into period (code, start_date, end_date, created_by, updated_by) values ('2027-Q1', '2027-01-01', '2027-03-31', $1, $1)`, [by])).rejects.toThrow(/check constraint/);
+    await expect(q(`insert into period (code, created_by, updated_by) values ('2027-Q1', $1, $1)`, [by])).rejects.toThrow(/check constraint/);
   });
 
   it("scores are between 0 and 100; null means n/a (ERD rule 6)", async () => {
@@ -120,8 +119,8 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
     const s = await supplier("V-0200");
     const ss = (await q(`insert into supplier_score (score_run_id, supplier_id, in_scope_and, in_scope_or, in_scope, created_by, updated_by)
                          values ($1, $2, true, true, true, $3, $3) returning id`, [r.id, s.id, by])).rows[0].id;
-    await expect(q(`insert into line_result (supplier_score_id, metric, status, created_by, updated_by)
-                    values ($1, 'delivery', 'counted', $2, $2)`, [ss, by])).rejects.toThrow(/check constraint/);
+    await expect(q(`insert into line_result (supplier_score_id, score_run_id, metric, status, created_by, updated_by)
+                    values ($1, $2, 'delivery', 'counted', $3, $3)`, [ss, r.id, by])).rejects.toThrow(/check constraint/);
   });
 
   it("a chosen formula variant must belong to the same metric", async () => {
@@ -187,4 +186,97 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
     await q(`insert into audit_log (user_email, action, entity, run_id, created_by, updated_by) values ($1, 'run.create', 'score_run', $2, $1, $1)`, [by, r.id]);
     await expect(q(`insert into audit_log (user_email, action, entity, run_id, created_by, updated_by) values ($1, 'x', 'score_run', 999999, $1, $1)`, [by])).rejects.toThrow(/foreign key/);
   });
+  // ---------- docs/ERD.md "Changes in v1.1" ----------
+
+  async function scoreWithLine(periodCode: string, version: number, vendorCode: string) {
+    const r = await run(periodCode, version);
+    const s = await supplier(vendorCode);
+    const ss = (await q(`insert into supplier_score (score_run_id, supplier_id, in_scope_and, in_scope_or, in_scope, created_by, updated_by)
+                         values ($1, $2, true, true, true, $3, $3) returning id`, [r.id, s.id, by])).rows[0].id;
+    const g = await vendorGroup();
+    void g;
+    const it = (await q(`insert into item (item_code, description, created_by, updated_by) values ($1, 'Glue low temp', $2, $2) returning id`,
+                        [`ITM-${vendorCode}`, by])).rows[0].id;
+    const line = (await q(`insert into line_result (supplier_score_id, score_run_id, metric, item_id, status, created_by, updated_by)
+                           values ($1, $2, 'quality', $3, 'counted', $4, $4) returning id`, [ss, r.id, it, by])).rows[0].id;
+    return { run: r, ss, line, item: it };
+  }
+
+  it("period dates come from the code: H1 = Jan-Jun, H2 = Jul-Dec", async () => {
+    await run("2029-H1");
+    await run("2029-H2");
+    const r = await q(`select code, start_date::text s, end_date::text e from period where code like '2029-%' order by code`);
+    expect(r.rows).toEqual([
+      { code: "2029-H1", s: "2029-01-01", e: "2029-06-30" },
+      { code: "2029-H2", s: "2029-07-01", e: "2029-12-31" },
+    ]);
+    await expect(q(`insert into period (code, start_date, created_by, updated_by) values ('2030-H1', '2030-02-01', $1, $1)`, [by])).rejects.toThrow(/non-DEFAULT value/);
+  });
+
+  it("a line result's run must be the run of its supplier score", async () => {
+    const a = await scoreWithLine("2030-H1", 1, "V-0500");
+    const other = await run("2030-H1", 2);
+    await expect(q(`insert into line_result (supplier_score_id, score_run_id, metric, item_id, status, created_by, updated_by)
+                    values ($1, $2, 'quality', $3, 'counted', $4, $4)`, [a.ss, other.id, a.item, by])).rejects.toThrow(/foreign key/);
+  });
+
+  it("a flag cannot point at a line or supplier score of another run", async () => {
+    const a = await scoreWithLine("2030-H2", 1, "V-0600");
+    const b = await run("2030-H2", 2);
+    const flag = (runId: number, col: string, id: number) => q(
+      `insert into flag (score_run_id, ${col}, flag_type, created_by, updated_by) values ($1, $2, 'non_standard_review', $3, $3)`, [runId, id, by]);
+    await expect(flag(b.id, "line_result_id", a.line)).rejects.toThrow(/belongs to another run/);
+    await expect(flag(b.id, "supplier_score_id", a.ss)).rejects.toThrow(/belongs to another run/);
+    await expect(flag(a.run.id, "line_result_id", a.line)).resolves.toBeTruthy();
+  });
+
+  it("lines of a locked run cannot change, be added or be excluded", async () => {
+    const a = await scoreWithLine("2031-H1", 1, "V-0700");
+    const u = await user();
+    await q(`update score_run set status = 'submitted', submitted_by = $2, submitted_at = now() where id = $1`, [a.run.id, u]);
+    await q(`update score_run set status = 'locked', approved_by = $2, locked_at = now() where id = $1`, [a.run.id, u]);
+    const locked = /is locked and cannot change/;
+    await expect(q("update line_result set points = 2 where id = $1", [a.line])).rejects.toThrow(locked);
+    await expect(q(`insert into line_result (supplier_score_id, score_run_id, metric, item_id, status, created_by, updated_by)
+                    values ($1, $2, 'quality', $3, 'counted', $4, $4)`, [a.ss, a.run.id, a.item, by])).rejects.toThrow(locked);
+    await expect(q(`insert into line_exclusion (line_result_id, reason, excluded_by, created_by, updated_by)
+                    values ($1, 'Wrong PO', $2, $3, $3)`, [a.line, u, by])).rejects.toThrow(locked);
+  });
+
+  it("returned quantity cannot exceed received quantity; import row counts add up", async () => {
+    await expect(q(`insert into import_batch (channel, data_type, rows_total, rows_ok, rows_error, created_by, updated_by)
+                    values ('upload', 'po', 10, 8, 3, $1, $1)`, [by])).rejects.toThrow(/import_batch_rows_add_up/);
+    const s = await supplier("V-0800");
+    const it = (await q(`insert into item (item_code, description, created_by, updated_by) values ('ITM-RET', 'Item', $1, $1) returning id`, [by])).rows[0].id;
+    const po = (await q(`insert into purchase_order (po_no, po_date, supplier_id, currency, doc_status, created_by, updated_by)
+                         values ('260000001', '2027-02-03', $1, 'IDR', 'Closed', $2, $2) returning id`, [s.id, by])).rows[0].id;
+    const pl = (await q(`insert into po_line (purchase_order_id, line_no, item_id, qty, uom, line_total, created_by, updated_by)
+                         values ($1, 0, $2, 100, 'KG', 12500000, $3, $3) returning id`, [po, it, by])).rows[0].id;
+    const g = (await q(`insert into grpo (grpo_no, grpo_date, supplier_id, created_by, updated_by)
+                        values ('270000010', '2027-02-18', $1, $2, $2) returning id`, [s.id, by])).rows[0].id;
+    await expect(q(`insert into grpo_line (grpo_id, line_no, po_line_id, qty, returned_qty, created_by, updated_by)
+                    values ($1, 0, $2, 95, 96, $3, $3)`, [g, pl, by])).rejects.toThrow(/grpo_line_returned_le_qty/);
+  });
+
+  it("lead-time estimates: one per run, supplier and item; rounded value never below the median", async () => {
+    const r = await run("2031-H2", 1);
+    const s = await supplier("V-0900");
+    const est = (rounded: number) => q(`insert into lead_time_estimate (score_run_id, supplier_id, po_count, median_days, rounded_days, created_by, updated_by)
+                                        values ($1, $2, 4, 16, $3, $4, $4)`, [r.id, s.id, rounded, by]);
+    await expect(est(14)).rejects.toThrow(/lead_time_estimate_rounded_up/);
+    await expect(est(21)).resolves.toBeTruthy();
+    await expect(est(21)).rejects.toThrow(/duplicate key/);
+  });
+
+  it("the review list query uses its index (run, metric, status)", async () => {
+    await q("set enable_seqscan = off");
+    try {
+      const plan = (await q(`explain select id from line_result where score_run_id = 1 and metric = 'price' and status = 'non_standard'`))
+        .rows.map((x) => x["QUERY PLAN"]).join("\n");
+      expect(plan).toMatch(/line_result_run_metric_status_idx/);
+    } finally {
+      await q("set enable_seqscan = on");
+    }
+  });
 });
+

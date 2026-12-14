@@ -7,7 +7,7 @@ Approved by the owner on 14 Dec 2026. The cut line and the questions below are s
 | # | Slice | Screens | Tables | Done-when checks covered | Status |
 |---|---|---|---|---|---|
 | 0 | Project setup (HOW-WE-WORK step 0, local part): skeleton, migration runner, health check, tests, CI. Accounts (GitHub private repo, Vercel, Neon) still to do by the builder | Placeholder home | schema_migrations | (none) | done locally, 14 Dec 2026 |
-| 0b | Database schema from `docs/ERD.md` (all tables, keys, lock and insert-only rules), built ahead of the slices at the owner's request | (none) | all ERD tables | ERD "Rules the database enforces" | built, in review (pull request 1); Neon `dev` only |
+| 0b | Database schema from `docs/ERD.md` v1.1 (all tables, keys, lock and insert-only rules; optimizations in migration 0004), built ahead of the slices at the owner's request | (none) | all ERD tables | ERD "Rules the database enforces" | built, in review (pull request 1); Neon `dev` only |
 | 1 | Login, roles and audit trail (F-10; REQ-022) | Login, users and roles, audit | app_user (role is a column), audit_log | SPEC 5, slice 1 | built, in review (pull request 1); dummy login until Q-02 is answered |
 | 2 | Uploads with preview: supplier, PO lines, GRPO, lead times, holidays; NCF export fallback (F-01; REQ-001 to REQ-004, REQ-006) | Upload and preview, upload log | supplier, item, po_line, grpo_receipt, lead_time, holiday, ncf, ncf_item, upload_batch | slice 2 | planned |
 | 3 | Settings, formula variants, vendor-group Show / Score switches, flag rules (F-02, F-03 switches, F-11; REQ-007, REQ-009, REQ-023) | Settings, flag rules | setting_set, formula_variant, vendor_group_setting, flag_rule | slice 3 | planned |

@@ -1,5 +1,5 @@
 # ERD: Supplier Evaluation (VMS Release 1)
-Version: 1 (draft) · Date: 14 Dec 2026 · Built from `docs/SPEC.md` (sections 3 and 6) and FD v0.3 section 5.1
+Version: 1.1 (draft) · Date: 14 Dec 2026 · Built from `docs/SPEC.md` (sections 3 and 6) and FD v0.3 section 5.1 · Built in migrations `0003_core_schema.sql` and `0004_schema_optimizations.sql`; changes from v1 are listed in "Changes in v1.1" at the end
 
 This is the database design for the app's own Neon project. Claude Code turns it into migration files; the database is never changed by hand (CLAUDE.md section 6). GitHub shows the diagram below as a picture.
 
@@ -31,6 +31,7 @@ erDiagram
     score_run ||--o{ supplier_score : ""
     supplier ||--o{ supplier_score : ""
     supplier_score ||--o{ line_result : "drill-down"
+    score_run ||--o{ line_result : "same run"
     po_line |o--o{ line_result : ""
     ncf |o--o{ line_result : ""
     line_result ||--o| line_exclusion : ""
@@ -85,6 +86,7 @@ erDiagram
     item |o--o{ supplier_score : "largest-value item"
     score_run ||--o{ lead_time_estimate : "estimates used"
     supplier_score ||--o{ line_result : "explained by"
+    score_run ||--o{ line_result : "same run (lock, purge)"
     po_line |o--o{ line_result : ""
     grpo_line |o--o{ line_result : ""
     ncf |o--o{ line_result : ""
@@ -222,8 +224,8 @@ erDiagram
     }
     period {
         text code UK "2027-H1"
-        date start_date
-        date end_date
+        date start_date "from code"
+        date end_date "from code"
         boolean trial_round "E gets improvement letter only"
     }
     setting_set {
@@ -302,6 +304,7 @@ erDiagram
     }
     line_result {
         bigint supplier_score_id FK
+        bigint score_run_id FK "same run as its supplier score"
         text metric "delivery, quality, price, responsiveness"
         bigint po_line_id FK
         bigint grpo_line_id FK
@@ -356,8 +359,8 @@ erDiagram
 | Scoring | score_run, supplier_score, lead_time_estimate, line_result, line_exclusion, flag, run_note, data_issue | The scoring engine and the review screens |
 
 ## Rules the database enforces
-1. **Unique keys** (partial, `WHERE deleted_at IS NULL`): supplier.vendor_code, item.item_code, purchase_order.po_no, po_line (purchase_order_id, line_no), grpo.grpo_no, grpo_line (grpo_id, line_no), ncf.ncf_no, ncf.source_id, period.code, score_run (period_id, version), supplier_score (score_run_id, supplier_id), setting_variant (setting_set_id, metric), formula_variant.code, holiday.day. Imports upsert on these keys, so loading the same rows twice changes nothing (SPEC 3.1).
-2. **Every foreign key has an index.**
+1. **Unique keys** (partial, `WHERE deleted_at IS NULL`): lead_time (supplier, item, valid_from), lead_time_estimate (run, supplier, item), supplier.vendor_code, item.item_code, purchase_order.po_no, po_line (purchase_order_id, line_no), grpo.grpo_no, grpo_line (grpo_id, line_no), ncf.ncf_no, ncf.source_id, period.code, score_run (period_id, version), supplier_score (score_run_id, supplier_id), setting_variant (setting_set_id, metric), formula_variant.code, holiday.day. Imports upsert on these keys, so loading the same rows twice changes nothing (SPEC 3.1).
+2. **Every foreign key has an index** (a test checks it). Optional links on `line_result` use partial indexes (only rows where the link is set).
 3. **Locked runs never change:** a trigger rejects any update or delete on score_run, supplier_score, line_result, line_exclusion, flag and run_note once the run's status is `locked` (SPEC 3.9).
 4. **A line result points at what it explains:** CHECK that at least one of po_line_id, grpo_line_id, ncf_id, item_id is set. Delivery and Price rows use po_line_id; Quality rows use item_id (item rate) or ncf_id; Responsiveness rows use ncf_id.
 5. **Allowed values** (status, metric, channel, grade, scope_rule) are CHECK constraints, not free text.
@@ -375,3 +378,26 @@ erDiagram
 
 ## Size check (Neon free plan: 1 GB)
 [Medium confidence, estimate from FD volumes] Per period: about 15,000 PO lines, 18,000 GRPO lines, 400 NCFs, 570 suppliers, so source data is a few tens of MB per year. The largest table is `line_result`: roughly 35,000 to 50,000 rows per run version. At about 300 bytes a row with indexes, that is around 15 MB per version. Ten versions a year over five years is about 750 MB, close to the limit. Keep only the locked version's line results long term: after a lock, export the draft versions' line results to the project folder and remove them from the database. Soft delete would keep the rows, so this purge is a deliberate exception to note in `docs/DECISIONS.md` if it is needed. Check the real size after the Jul-Dec 2026 dry run.
+
+## Changes in v1.1 (14 Dec 2026, migration 0004)
+Reviewed against the volumes in SPEC 3.13 (per period about 15,000 PO lines, 18,000 receipts, 400 NCFs; up to about 50,000 line results per run) and the Neon free plan (1 GB).
+
+| Change | Why |
+|---|---|
+| `line_result.score_run_id` added, linked together with `supplier_score_id` to `supplier_score (id, score_run_id)` | The locked-run guard no longer runs a join for each of up to 50,000 inserted lines; draft versions can be found and cleared by run (size check below); the review list gets one fitting index |
+| `line_result` indexes: (supplier_score_id, metric) for drill-down, (score_run_id, metric, status) for the review list; partial indexes on the four optional links | Measured on 50,000 sample lines: the four link indexes take 1.6 MB instead of 2.4 MB per run version |
+| A flag must belong to the same run as the line or supplier score it points at (trigger) | Stops a flag in version 2 pointing at a line of version 1 |
+| `period.start_date` and `end_date` are computed from the code (2027-H1 = 1 Jan to 30 Jun; H2 = 1 Jul to 31 Dec) | A code and dates that disagree are no longer possible |
+| Checks: GRPO returned qty ≤ received qty; import rows ok + error ≤ total; lead-time estimate rounded ≥ median; one estimate per run, supplier and item | Catches bad loads and engine bugs in the database |
+| Indexes shaped to the engine: purchase_order (supplier, po_date) and (po_date); grpo (supplier, grpo_date) and (grpo_date); ncf (supplier, sent_at); po_line (item, uom) | Scope, Delivery, Responsiveness and Price read by supplier and date, and by item + UoM; each replaces a one-column index |
+| Every update to a lock-protected row also checks the run it moves away from | A row cannot be moved out of a locked run |
+
+Not changed, on purpose:
+- Status and type columns stay as readable text with allowed-value checks, not number codes. Number codes would save a little space but make the data harder to read for the team.
+- Access tables (app_user, audit_log) stay as slice 1 built them until the owner decides (see `docs/DECISIONS.md`): one role per user, role codes `buyer` / `management`, audit columns `entity`, `user_id` / `user_email`, `created_at`.
+- `created_by` / `updated_by` are text (email or `system:<job>`), not a link to app_user, because feeds save data with no user behind them.
+
+Open, for the owner:
+- Can a period have more than one locked version (re-run after lock), and which one is official? Today the database allows several locked versions per period.
+- Can a period have more than one approved setting set? Today it can (see SPEC Q-16).
+
