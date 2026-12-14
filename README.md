@@ -4,8 +4,9 @@ Claude Code keeps this file current.
 - **What it does:** loads supplier, PO, GRPO, lead-time and NCF data, scores every in-scope supplier on Delivery, Quality, Price and Responsiveness every 6 months, and produces a locked, traceable grade A-E and the PCH report.
 - **Project:** PCH-VM (OpenProject 7506) · PRD and FD v0.3, 14 Dec 2026
 - **Level:** 3 (proposed) · **Owner:** Chandra LIE (Head of Purchasing) · **Key user:** Kelvin JORGI · **Reviewer:** [not named yet]
-- **Hosted in the accounts of:** [builder not named yet] (GitHub repository, Vercel project, Neon project)
-- **Live at:** [not deployed yet; go-live planned 21 Dec 2026] · **Database:** Neon project [name], Singapore region
+- **Hosted in the accounts of:** GitHub user `itg-gagarin` (repository `pch-vm-eval`, public: see DECISIONS); Vercel team `gagarin` (project `pch-vm-eval`, Hobby plan); Neon organization "Vercel: gagarin", created and billed through Vercel. Builder not named yet
+- **Live at:** [not deployed yet; go-live planned 21 Dec 2026] · **Database:** Neon project `integra-pch-vm` (Singapore, PostgreSQL 18). Branch `main` = production (empty, no app connected yet); branch `dev` = Vercel Preview and Development
+- **Database changes on deploy:** every Vercel build runs the migrations first (`npm run vercel-build`) against that environment's `DATABASE_URL`, and skips them when none is set
 - **How to run it on your computer:** see below.
 - **Scheduled jobs (planned):** NCF platform sync daily; Delivery Google Sheet sync on change; SAP pull monthly (via n8n, pending approval); long scoring runs as background jobs. All on GitHub Actions.
 - **Secrets it needs:** see `.env.example` (names only)
