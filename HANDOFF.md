@@ -15,7 +15,6 @@ The starter kit and all filled-in documents (BRIEF, SPEC, PLAN, DECISIONS, TEST)
 ## Not finished
 - Production: `main` exists and is Vercel's production branch, but nothing is published yet and production has no `DATABASE_URL`. The account owner sets it (CLAUDE.md section 5), pointing at Neon branch `main`.
 - Not yet checked at runtime: `GET /api/health` on the preview. Open the preview link (needs a Vercel login in team `gagarin`): the home screen should say "API: up" and "Database: up, 1 migration(s) applied".
-- Not yet tested on Vercel: whether Vercel runs `api/health.ts` exactly as written. Check on the first preview link.
 
 ## Next steps (in order)
 1. DX lead: note the Vercel Hobby plan and the Neon setup (`docs/DECISIONS.md`), and the decision to keep the repository public (`docs/DECISIONS.md`).
