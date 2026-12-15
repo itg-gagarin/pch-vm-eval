@@ -33,4 +33,15 @@ describe("GET /api/health", () => {
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.json()).toMatchObject({ ok: true, database: { status: "up" } });
   });
+
+  it.skipIf(!TEST_DATABASE_URL)("uses DATABASE_URL_DATABASE_URL (Vercel's name for a connected Neon store) when DATABASE_URL is missing", async () => {
+    delete process.env.DATABASE_URL;
+    process.env.DATABASE_URL_DATABASE_URL = TEST_DATABASE_URL;
+    try {
+      const res = await GET();
+      expect(res.status).toBe(200);
+    } finally {
+      delete process.env.DATABASE_URL_DATABASE_URL;
+    }
+  });
 });

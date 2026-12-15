@@ -6,9 +6,18 @@ import pg from "pg";
 
 let pool: pg.Pool | undefined;
 
+/**
+ * The database connection string. DATABASE_URL first; otherwise DATABASE_URL_DATABASE_URL,
+ * the name Vercel gives it when the Neon store is connected under the prefix "DATABASE_URL"
+ * (production, 15 Dec 2026). Both come from Vercel settings, never from code.
+ */
+export function databaseUrl(): string | undefined {
+  return process.env.DATABASE_URL || process.env.DATABASE_URL_DATABASE_URL || undefined;
+}
+
 /** Returns the shared connection pool, creating it on first use. */
 export function getPool(): pg.Pool {
-  const url = process.env.DATABASE_URL;
+  const url = databaseUrl();
   if (!url) {
     throw new Error(
       "DATABASE_URL is not set. Locally, export it in your shell (see README). In Vercel, add it under Project > Settings > Environment Variables.",
@@ -44,7 +53,7 @@ export type DatabaseStatus =
  * Never returns the connection string or the raw driver error, which can contain host names.
  */
 export async function checkDatabase(): Promise<DatabaseStatus> {
-  if (!process.env.DATABASE_URL) return { status: "down", reason: "DATABASE_URL is not set" };
+  if (!databaseUrl()) return { status: "down", reason: "DATABASE_URL is not set" };
   try {
     const db = getPool();
     await db.query("select 1");

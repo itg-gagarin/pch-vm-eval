@@ -9,8 +9,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { migrate } from "../db/migrate.js";
+import { databaseUrl } from "../api/_lib/db.js";
 
-const url = process.env.DATABASE_URL;
+// DATABASE_URL, or DATABASE_URL_DATABASE_URL as Vercel names it for a connected Neon store.
+const url = databaseUrl();
 if (!url) {
   if (process.argv.includes("--if-configured")) {
     console.log("DATABASE_URL is not set for this environment: migrations skipped.");
