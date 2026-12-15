@@ -162,7 +162,7 @@ export function App() {
         <div className="flex flex-col gap-3 pt-4">
           <div className="px-2">{dummy}</div>
           <div className="rounded-xl border bg-card p-1">{account}</div>
-          <div className="px-2 text-xs text-muted-foreground">Made-up data only while testing.</div>
+          <div className="px-2 text-xs text-muted-foreground">Showcase data: supplier names, codes and item names are masked.</div>
         </div>
       </aside>
 
