@@ -1,8 +1,8 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 15 Dec 2026, 02:30 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 3, settings and flag rules
+Written: 15 Dec 2026, 03:30 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 4, scope with AND / OR
 
 ## Where we are
-Slices 1, 2 and 3 are built and live on production (dummy login until 21 Dec 2026); none is reviewed yet. In the new "Settings" screen, the evaluator creates a period and works on its draft settings:
+Slices 1 to 4 are built and live on production (dummy login until 21 Dec 2026); none is reviewed yet. New in slice 4: "Runs and scope" (evaluator runs; Div. Head and Admin read) shows the suppliers in scope under AND and under OR side by side, the suppliers only OR adds, the out-of-scope list with a reason per supplier (downloadable for Excel), and data issues. In the new "Settings" screen, the evaluator creates a period and works on its draft settings:
 - weights, grades, scoring tables, scope, price and calendar;
 - the formula for each score;
 - vendor-group Show / Score switches;
@@ -18,36 +18,41 @@ The Div. Head approves the draft. Approved settings are read-only, and "New draf
   - flag rules: listed suppliers / items / vendor groups, price change, Delivery or Quality below x, SAP return with no NCF. "Preview matches" counts the PO lines a listed rule catches and names codes that are not loaded yet;
   - every change goes to the audit trail with before and after;
   - snapshot function for runs (slice 4 uses it).
-- Tests: 118 automatic tests pass. A local browser walkthrough passed 18 of 18 checks (evaluator edits, Div. Head approves, buyer reads only, audit).
+- Slice 4 (F-03; REQ-008): migration 0007; each run is a new version per period using the latest approved settings (copied into the run); AND / OR can be flipped on a draft run only; viewers see locked runs only; non-IDR POs are listed as data issues (Q-05).
+- Tests: 134 automatic tests pass. Local browser checks: slice 3 18/18, slice 4 11/11 (300 made-up suppliers).
+- Earlier: 118 automatic tests after slice 3. A local browser walkthrough passed 18 of 18 checks (evaluator edits, Div. Head approves, buyer reads only, audit).
 
 ## Not finished
-- Slice 3 "done when" checks only take full effect once runs exist (slices 4, 7, 8); see `docs/TEST.md` notes.
+- Slice 3 "done when" checks only take full effect once scores and locking exist (slices 7, 8); see `docs/TEST.md` notes.
+- Slice 4 reference (H1 2026: AND 119 / 73.1%, OR 254 / 97.6%) cannot be checked without the real data (Q-11).
 - No person has tried slices 1 to 3 on the live link yet.
 
 ## Next steps (in order)
-1. Owner or Kelvin: on https://pch-vm-eval-gagarin.vercel.app sign in as evaluator, open Settings, create 2027-H1, fill grade bands, working week and Price formula with the agreed values, then approve as Div. Head. Tick slice 3 rows in `docs/TEST.md`.
-2. Owner: answer Q-01 (grade bands), OPEN-1 (Price formula), OPEN-2 (working week), Q-26 to Q-29; then Q-20 to Q-25.
+1. Owner or Kelvin: on https://pch-vm-eval-gagarin.vercel.app sign in as evaluator, open Settings, create 2027-H1, fill grade bands, working week and Price formula with the agreed values, then approve as Div. Head. Load made-up files (Upload), then Runs and scope → Run. Tick slice 3 and 4 rows in `docs/TEST.md`.
+2. Owner: answer Q-01 (grade bands), OPEN-1 (Price formula), OPEN-2 (working week), Q-26 to Q-32, Q-05 (currency), Q-06 (period dates); then Q-20 to Q-25.
 3. Reviewers: review the commits on `main` (pull request 1 shows "merged" without review).
 4. Account owner: delete the old Neon project `integra-pch-vm`; decide on Neon's automatic preview branches.
-5. Build slice 4: scope with AND / OR comparison and out-of-scope list (uses `buildSnapshot` in `api/_lib/settings/store.ts`).
+5. Build slice 5: Delivery score with lead-time estimate (adds line results to the run in `api/runs.ts`; check run time, may need a background job).
 
 ## Decisions made (all in `docs/DECISIONS.md`, 15 Dec 2026)
 - Settings approval flow: one draft per period; the Div. Head approves; approved settings are locked (pending owner, Q-26).
 - Undecided values stay empty and block approval; no guessed defaults.
 - Formulas come only from migrations; Price is not pre-selected (OPEN-1).
 - Flag rules store master-data codes as text; unknown codes are accepted with a warning.
+- Scope: PO date / GRPO date, cancelled POs out, IDR only (others listed as data issues); each run a new version (pending owner).
 
 ## Open questions for the owner
 - Q-26: the approval flow, and whether Admin should edit settings.
 - Q-27: flag rule details (target per condition, price base, which score).
 - Q-28: Show off with Score on.
 - Q-29: default points and tables to match the Excel prototype.
+- Q-30 draft re-runs; Q-31 coverage base and default AND; Q-32 out-of-scope list as Run tabs, CSV download.
 - Still open: Q-01, OPEN-1, OPEN-2, Q-02 (company login), Q-17, Q-20 to Q-25, and whether 21 Dec 2026 holds.
 
 ## Watch out
 - Production runs unreviewed code with a dummy login: anyone with the link can sign in as Admin. Made-up data only. Every push of this branch to `main` publishes to production.
 - The repository is public: never commit the Excel prototype, SAP or NCF exports, or any real data file.
-- Vercel Hobby allows about 12 API functions (needs verification); the app uses 6.
+- Vercel Hobby allows about 12 API functions (needs verification); the app uses 7.
 - Tests wipe the database in TEST_DATABASE_URL.
 
 ## Uncommitted work
