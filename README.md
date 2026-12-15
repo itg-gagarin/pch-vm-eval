@@ -1,7 +1,7 @@
 # Supplier Evaluation (VMS Release 1)
 Claude Code keeps this file current.
 
-- **What it does:** loads supplier, PO, GRPO, lead-time and NCF data, scores every in-scope supplier on Delivery, Quality, Price and Responsiveness every 6 months, and produces a locked, traceable grade A-E and the PCH report.
+- **What it does:** loads supplier, PO, GRPO and lead-time data by upload and NCF data from the NCF platform API, scores every in-scope supplier on Delivery, Quality, Price and Responsiveness every 6 months, and produces a locked, traceable grade A-E and the PCH report.
 - **Project:** PCH-VM (OpenProject 7506) · PRD and FD v0.3, 14 Dec 2026
 - **Level:** 3 (proposed) · **Owner:** Chandra LIE (Head of Purchasing) · **Key user:** Kelvin JORGI · **Reviewer:** [not named yet]
 - **Hosted in the accounts of:** GitHub user `itg-gagarin` (repository `pch-vm-eval`, public: see DECISIONS); Vercel team `gagarin` (project `pch-vm-eval`, Hobby plan); Neon organization "Vercel: gagarin", created and billed through Vercel. Builder not named yet

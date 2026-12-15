@@ -34,7 +34,7 @@ The Div. Head approves the draft. Approved settings are read-only, and "New draf
 2. Owner: answer Q-01 (grade bands), OPEN-1 (Price formula), OPEN-2 (working week), Q-26 to Q-33, Q-05 (currency), Q-06 (period dates); then Q-20 to Q-25.
 3. Reviewers: review the commits on `main` (pull request 1 shows "merged" without review).
 4. Account owner: delete the old Neon project `integra-pch-vm`; decide on Neon's automatic preview branches.
-5. Build slice 6: Quality and Responsiveness from NCF (needs NCF data: no NCF upload exists yet, the export fallback moved to slice 10; decide how test NCFs get in, e.g. bring the NCF upload forward).
+5. Build slice 6: Quality and Responsiveness, plus the NCF platform API sync (no NCF upload, user 15 Dec 2026). The sync needs the API details (Q-34); the scoring can be built and tested on made-up NCF rows first.
 
 ## Decisions made (all in `docs/DECISIONS.md`, 15 Dec 2026)
 - Settings approval flow: one draft per period; the Div. Head approves; approved settings are locked (pending owner, Q-26).
@@ -49,6 +49,7 @@ The Div. Head approves the draft. Approved settings are read-only, and "New draf
 - Q-27: flag rule details (target per condition, price base, which score).
 - Q-28: Show off with Score on.
 - Q-29: default points and tables to match the Excel prototype.
+- Q-34 NCF platform API details (documentation or a sample response, address, sign-in, paging, status values).
 - Q-33 Delivery details.
 - Q-30 draft re-runs; Q-31 coverage base and default AND; Q-32 out-of-scope list as Run tabs, CSV download.
 - Still open: Q-01, OPEN-1, OPEN-2, Q-02 (company login), Q-17, Q-20 to Q-25, and whether 21 Dec 2026 holds.

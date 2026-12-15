@@ -28,7 +28,7 @@ TO-BE flow from FD section 3.
 ## 3. Rules
 
 ### 3.1 Data load, preview and feeds (F-01; REQ-001 to REQ-006)
-- Uploads: Supplier, PO lines (with PO status), GRPO receipts, Delivery spreadsheet (lead times), holidays. NCF export upload only as a fallback when the API is late.
+- Uploads: Supplier, PO lines (with PO status), GRPO receipts, Delivery spreadsheet (lead times), holidays. **No NCF upload:** NCF records come only from the NCF platform API (confirmed by the user, 15 Dec 2026).
 - Every file is shown as a **preview with row errors** before saving: missing columns, unknown codes, bad dates.
 - Saved rows go in as **one batch**. Loading the same rows again changes nothing (upsert by key).
 - Key of a PO line = PO no. + line no. Keep the SAP DocEntry when a feed provides it.
@@ -136,7 +136,7 @@ From FD section 10 (Vercel preview screens) and the PRD section 8 reports.
 
 | Screen | Who uses it | What it shows | What they can do |
 |---|---|---|---|
-| Upload and preview | Evaluator | File preview with row errors; upload and sync log | Upload Supplier, PO lines, GRPO, lead times, holidays (NCF export as fallback); save a clean batch |
+| Upload and preview | Evaluator | File preview with row errors; upload and sync log | Upload Supplier, PO lines, GRPO, lead times, holidays; save a clean batch |
 | Settings | Evaluator (draft), Div. Head (approve), Admin | Period, weights, bands, points, thresholds, tolerance, price settings, calendar, formula variants, vendor-group Show / Score switches | Edit and save settings; choose formula variants |
 | Flag rules | Evaluator, Div. Head | List of flag rules and their conditions | Create, edit and switch off flag rules |
 | Run | Evaluator, Div. Head | Scope result, AND / OR comparison side by side, 4 scores, total, grade per supplier; run state and version | Run a draft; flip AND / OR; submit; approve and lock (Div. Head) |
@@ -259,7 +259,7 @@ From FD 5.1. **The database design is now `docs/ERD.md`** (draft v1, 14 Dec 2026
 | Data | Source |
 |---|---|
 | Supplier, item, PO lines, GRPO receipts | SAP B1 (read-only): upload at go-live, later Service Layer via n8n into this app's API |
-| NCF and NCF items | NCF platform API (read-only, daily); NCF export upload as fallback |
+| NCF and NCF items | NCF platform API (read-only, daily). No file upload |
 | Agreed lead times | Delivery spreadsheet (Google Sheet, Purchasing): sync, or upload until the sync works |
 | Holidays, vendor-group switches, settings, formula variants, flag rules | This app (Settings) |
 | Runs, scores, flags, logs | This app |
@@ -323,4 +323,5 @@ Added while building slice 3 (15 Dec 2026):
 - **Q-31 Coverage % and default rule:** "PO value covered" is measured against the IDR PO value of all suppliers in vendor groups with Score on. A new run starts with AND. Is that the base and default the Excel prototype uses (73.1% / 97.6% reference)?
 - **Q-32 Out-of-scope screen:** SPEC section 4 has a separate "Out-of-scope and data issues" screen for the evaluator. It is built as tabs of the Run screen, which the Div. Head and Admin can also open. Is that fine? The download is a CSV file that opens in Excel, not an .xlsx file.
 - **Q-33 Delivery details (interim, slice 5):** (a) good qty = received minus returned, on receipts dated on or before the due date + tolerance; (b) "Closed" = PO header status (OPEN-4); (c) a line is in the period by its due date (Q-06); (d) lead-time estimate = median days from PO date to the line's first receipt, over receipts before the period starts; (e) with no agreed lead time and no receipt history, the required date alone is the due date, and with neither the line is "not counted yet" and a data issue. Do these match the Excel prototype?
+- **Q-34 NCF platform API (blocks slice 6 on real data):** needed from the NCF platform team: the API documentation or one sample response (made-up or masked), the base address, how this app signs in (API key or token; the key goes into Vercel settings, never into code or chat), how to ask for NCFs changed since a date, paging, the full list of status values, and whether a reply's completeness is recorded (Q-10). Also: which field holds the SAP vendor code, item code and PO number, so NCFs can be matched to suppliers, items and PO lines.
 - **Q-29 Responsiveness "no reply":** the defaults are 3 / 2 / 1 points for a reply within 2 / 4 / 7 working days, 0 otherwise, and no reply counts as 0 after 7 days. Kelvin to confirm these match the Excel prototype Parameters tab, together with the quality table and price points (Q-01 asks the same for grade bands).
