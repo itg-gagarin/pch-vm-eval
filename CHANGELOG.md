@@ -10,6 +10,10 @@ Write each entry in plain words, describing what users will notice.
 - A step bar on the run shows where it stands and who acts next; greyed-out buttons say why.
 - The menu shows only what your role can use. On the showcase, "Switch role" in the account menu lets you try each role.
 - Switching AND / OR is now instant, and pages load faster (the server now runs in Singapore, next to the database).
+- Quality and Responsiveness now have scores: the dummy NCFs from the Excel are loaded (masked) the way the NCF platform will send them.
+- A reply marked incomplete scores 0 points straight away, as in the Excel.
+- Pages open faster: each screen loads only when you first open it, and the Dashboard needs one request.
+- When you look at a run as Admin (or any role that cannot act), an "Act as Evaluator / Div. Head" button lets you try the next step without signing out.
 - Data shown is a masked copy of the H1 2026 Excel data: supplier names and codes are not real.
 
 ## [version], [date]

@@ -6,7 +6,7 @@
 // Slice 8: the evaluator submits; the Div. Head approves and locks, or sends back with a note.
 // Each supplier opens its own page (#/runs/<run>/supplier/<supplier>).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Ban, Check, ChevronRight, Download, Flag, Loader2, Lock, MessageSquarePlus, Play, RotateCcw, Send, TriangleAlert, Undo2 } from "lucide-react";
+import { Ban, Check, ChevronRight, Download, Flag, Loader2, Lock, MessageSquarePlus, Play, RotateCcw, Send, TriangleAlert, Undo2, UserRoundCog } from "lucide-react";
 import { api } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
 import { Message, PageHeader, num, when } from "@/components/page";
@@ -58,7 +58,7 @@ function saveCsv(fileName: string, header: string[], rows: (string | number)[][]
 // The tab chosen last, so coming back from a supplier page lands on the same list.
 let lastTab = "in";
 
-export function RunScreen({ role, initialRunId = null }: { role: Role; initialRunId?: number | null }) {
+export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; initialRunId?: number | null; actAs?: (role: Role) => void }) {
   const mayRun = can(role, "runs.create");
   const [ruleBusy, setRuleBusy] = useState<Rule | null>(null);
   const [review, setReview] = useState<ReviewLists | null>(null);
@@ -242,7 +242,7 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
 
       {detail && (
         <>
-          <Workflow detail={detail} role={role} onDone={reload} onError={setError} />
+          <Workflow detail={detail} role={role} onDone={reload} onError={setError} actAs={actAs} />
 
           <div className="grid gap-4 lg:grid-cols-2">
             {(["AND", "OR"] as const).map((r) => {
@@ -565,7 +565,9 @@ function GradeCounts({ rows }: { rows: SupplierRow[] }) {
 }
 
 /** Where the run stands, who acts next, and that person's buttons (SPEC 3.9). */
-function Workflow({ detail, role, onDone, onError }: { detail: RunDetail; role: Role; onDone: (m?: string) => Promise<void>; onError: (m: string) => void }) {
+function Workflow({ detail, role, onDone, onError, actAs }: {
+  detail: RunDetail; role: Role; onDone: (m?: string) => Promise<void>; onError: (m: string) => void; actAs?: (role: Role) => void;
+}) {
   const { run, review } = detail;
   const [busy, setBusy] = useState(false);
   const [sendBack, setSendBack] = useState(false);
@@ -607,8 +609,18 @@ function Workflow({ detail, role, onDone, onError }: { detail: RunDetail; role: 
             <Button variant="outline" className="bg-card" onClick={() => setSendBack(true)}><RotateCcw /> Send back…</Button>
           </div>
         )}
-        {run.status === "draft" && !isEvaluator && <Why>Only the evaluator can review and submit a draft.</Why>}
-        {run.status === "submitted" && !isHead && <Why>Only the Div. Head can approve, lock or send back.</Why>}
+        {run.status === "draft" && !isEvaluator && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Why>Only the evaluator can review and submit a draft.</Why>
+            {actAs && <Button variant="outline" size="sm" className="bg-card" onClick={() => actAs("evaluator")}><UserRoundCog /> Act as Evaluator (showcase)</Button>}
+          </div>
+        )}
+        {run.status === "submitted" && !isHead && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Why>Only the Div. Head can approve, lock or send back.</Why>
+            {actAs && <Button variant="outline" size="sm" className="bg-card" onClick={() => actAs("div_head")}><UserRoundCog /> Act as Div. Head (showcase)</Button>}
+          </div>
+        )}
       </CardContent>
       <ReasonDialog open={sendBack} onOpenChange={setSendBack} title="Send back to the evaluator" confirm="Send back"
         description="The run goes back to draft. The note is kept with the run and in the audit trail."

@@ -658,12 +658,18 @@ async function dashboard(user: CurrentUser) {
         .map((x) => ({ supplierId: x.supplierId, vendorCode: x.vendorCode, name: x.name, groupName: x.groupName, poValue: x.poValue, total: x.total, grade: x.grade, action: x.action, delivery: x.delivery, price: x.price })),
     };
   };
-  const now = await summary(latest);
   // The previous period's latest visible run, for the change in average total and grades.
   const prevRun = runs.find((r) => r.period < latest.period);
-  const prev = prevRun ? await summary(prevRun) : null;
+  // In parallel: the latest run, the previous one, and the review counts for the step bar (so the
+  // Dashboard needs one request, not a second one for the whole run).
+  const [now, prev, review] = await Promise.all([
+    summary(latest),
+    prevRun ? summary(prevRun) : Promise.resolve(null),
+    can(user.role, "runs.read_all") ? reviewCounts(Number(latest.id)) : Promise.resolve(null),
+  ]);
   return {
     ...now,
+    review,
     worst: now.ranked.slice(0, 8),
     best: now.ranked.slice(-8).reverse(),
     ranked: undefined,

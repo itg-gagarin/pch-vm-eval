@@ -25,8 +25,8 @@ interface Dash {
   byGroup: { code: string; name: string; suppliers: number; avgTotal: number | null }[];
   worst: Ranked[]; best: Ranked[];
   previous: { run: { period: string; version: number }; avgTotal: number | null; grades: Record<string, number>; inScope: number } | null;
+  review?: ReviewCounts | null;
 }
-interface RunDetailLite { review: ReviewCounts }
 
 const METRIC_LABEL = { delivery: "Delivery", quality: "Quality", price: "Price", responsiveness: "Responsiveness" } as const;
 
@@ -38,7 +38,7 @@ export function DashboardScreen({ user }: { user: User }) {
   useEffect(() => {
     api<Dash>("/api/runs?dashboard=1").then((x) => {
       setD(x);
-      if (x.run && openRuns) api<RunDetailLite>(`/api/runs?run=${x.run.id}`).then((r) => setReview(r.review)).catch(() => undefined);
+      if (openRuns) setReview(x.review ?? null);
     }).catch((e) => setError(e.message));
   }, [openRuns]);
 

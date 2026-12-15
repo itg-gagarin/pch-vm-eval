@@ -15,6 +15,7 @@
 //   * "POs of the item" = distinct POs behind the item's GRPO lines dated in the period (at least 1);
 //   * GRPO qty = gross received qty of GRPO lines dated in the period;
 //   * a reply counts as complete unless the NCF platform says it is not (reply_complete = false);
+//     a reply marked not complete scores 0 at once, like the Excel prototype;
 //   * NCF records arrive only from the NCF platform API (no upload). While no NCF has ever been
 //     loaded, both scores are n/a "NCF data not loaded yet", never a silent 100.
 import type pg from "pg";
@@ -73,12 +74,17 @@ export function replyPoints(n: NcfReply, periodEnd: string, r: Parameters["respo
     const row = r.points.find((p) => days <= p.upToDays);
     return { status: "counted", points: row ? row.points : r.slowOrNoReplyPoints, detail: { ...base, workingDays: days } };
   }
-  const elapsed = workingDays(n.sentDate, periodEnd, week, holidays);
-  const why = n.replyDate !== null ? "Reply not complete" : "No reply";
-  if (elapsed > r.noReplyZeroAfterDays) {
-    return { status: "counted", points: 0, detail: { ...base, workingDays: elapsed, reason: `${why} after ${elapsed} working days` } };
+  // A reply the NCF platform marks as not complete scores 0 at once, as the Excel prototype does
+  // (test oracle, docs/DECISIONS.md 15 Dec 2026): the supplier has answered, and the answer falls short.
+  if (n.replyDate !== null) {
+    const days = workingDays(n.sentDate, n.replyDate, week, holidays);
+    return { status: "counted", points: 0, detail: { ...base, workingDays: days, reason: "Reply not complete (cause, fix or prevention missing)" } };
   }
-  return { status: "not_counted_yet", points: null, detail: { ...base, workingDays: elapsed, reason: `${why} yet; only ${elapsed} working days by period end` } };
+  const elapsed = workingDays(n.sentDate, periodEnd, week, holidays);
+  if (elapsed > r.noReplyZeroAfterDays) {
+    return { status: "counted", points: 0, detail: { ...base, workingDays: elapsed, reason: `No reply after ${elapsed} working days` } };
+  }
+  return { status: "not_counted_yet", points: null, detail: { ...base, workingDays: elapsed, reason: `No reply yet; only ${elapsed} working days by period end` } };
 }
 
 // ---------- database ----------

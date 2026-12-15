@@ -5,6 +5,9 @@
 //   POST action=preview  check the file, try the save and undo it, keep the result in the log (data.upload)
 //   POST action=save     save the clean rows of a previewed file as one batch (data.upload)
 //   POST action=discard  close a preview without saving (data.upload)
+//   POST action=ncfSync  NCF records from the NCF platform, as JSON (data.upload for now; the daily
+//                        sync will use an API key once Q-34 is answered). Not a file upload: there is
+//                        no NCF upload screen (SPEC section 2). See api/_lib/ncf/sync.ts.
 //
 // One endpoint for all of this, to stay under the Vercel Hobby limit on functions (docs/PLAN.md).
 import { createHash } from "node:crypto";
@@ -17,6 +20,7 @@ import { MAX_FILE_CHARS, TEMPLATES, isDataType, type DataType } from "./_lib/upl
 import { checkFile, type CheckResult, type RowError } from "./_lib/uploads/validate.js";
 import { saveRows, type TableCounts } from "./_lib/uploads/save.js";
 import type { NumberFormat } from "./_lib/uploads/parse.js";
+import { MAX_NCF_RECORDS, checkNcfRecords, saveNcfRecords } from "./_lib/ncf/sync.js";
 
 /** How many row errors one answer carries; the rest are in the log (GET ?id=). */
 const ERRORS_SHOWN = 200;
@@ -57,7 +61,8 @@ export const POST = handle(async (request) => {
     case "preview": return preview(user, readFile(body));
     case "save": return save(user, readFile(body), readBatchId(body));
     case "discard": return discard(user, readBatchId(body));
-    default: throw new HttpError(400, 'Say what to do: action "preview", "save" or "discard".');
+    case "ncfSync": return ncfSync(user, body);
+    default: throw new HttpError(400, 'Say what to do: action "preview", "save", "discard" or "ncfSync".');
   }
 });
 
@@ -221,4 +226,38 @@ async function discard(user: CurrentUser, batchId: number) {
     await writeAudit(db, user, { action: "upload.discard", entity: "import_batch", entityId: batchId, before: { status: "preview" }, after: { status: "discarded" } });
   });
   return json({ batchId, status: "discarded" });
+}
+
+/**
+ * NCF records from the NCF platform, saved as one batch (channel ncf_api) with its row errors kept
+ * in the log. Records that pass are saved even if others are refused, as the sync must not stall on
+ * one bad NCF; every refusal is listed.
+ */
+async function ncfSync(user: CurrentUser, body: Record<string, unknown>) {
+  if (Array.isArray(body.records) && body.records.length > MAX_NCF_RECORDS) {
+    throw new HttpError(413, `Send at most ${MAX_NCF_RECORDS} NCFs per batch.`);
+  }
+  const source = typeof body.source === "string" && body.source.trim() ? body.source.trim().slice(0, 200) : "NCF platform";
+  const out = await inTransaction(async (db) => {
+    const check = checkNcfRecords(body.records);
+    const total = Array.isArray(body.records) ? body.records.length : 0;
+    const b = await db.query(
+      `insert into import_batch (channel, data_type, file_name, status, rows_total, created_by, updated_by)
+       values ('ncf_api', 'ncf', $1, 'saved', $2, $3, $3) returning id`,
+      [source, total, user.email],
+    );
+    const batchId = Number(b.rows[0].id);
+    const saved = await saveNcfRecords(db, check.records, batchId, user.email, check.voided);
+    const errors = [...check.errors, ...saved.errors].sort((a, z) => a.rowNo - z.rowNo);
+    await saveErrors(db, batchId, errors, user.email);
+    const rowsError = new Set(errors.map((e) => e.rowNo)).size;
+    const tables = { ncf: { new: saved.counts.new, changed: saved.counts.changed, unchanged: saved.counts.unchanged, void: saved.counts.void } };
+    await db.query(
+      `update import_batch set rows_ok = $2, rows_error = $3, status = $4, finished_at = now(), summary = $5 where id = $1`,
+      [batchId, total - rowsError, rowsError, total - rowsError > 0 || total === 0 ? "saved" : "failed", JSON.stringify({ tables, items: saved.counts.items })],
+    );
+    await writeAudit(db, user, { action: "ncf.sync", entity: "import_batch", entityId: batchId, after: { source, rowsTotal: total, rowsError, ...tables.ncf } });
+    return { batchId, rowsTotal: total, rowsOk: total - rowsError, rowsError, tables, errors: errors.slice(0, ERRORS_SHOWN), errorsTotal: errors.length };
+  });
+  return json(out);
 }

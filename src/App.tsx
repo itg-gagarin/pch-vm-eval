@@ -7,12 +7,6 @@ import { MENU_GROUPS, canOpen, screensFor } from "./screens";
 import { ROLE_JOB } from "@/components/workflow";
 import { LoginScreen, type LoginInfo } from "./screens/LoginScreen";
 import { DashboardScreen } from "./screens/DashboardScreen";
-import { MasterScreen } from "./screens/MasterScreen";
-import { UsersScreen } from "./screens/UsersScreen";
-import { AuditScreen } from "./screens/AuditScreen";
-import { UploadScreen } from "./screens/UploadScreen";
-import { SettingsScreen } from "./screens/SettingsScreen";
-import { RunScreen } from "./screens/RunScreen";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +16,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 // The supplier page carries the chart library; it loads only when a supplier page opens.
+// Screens load on first use, so the first page (Dashboard) downloads only what it needs.
 const SupplierScreen = lazy(() => import("./screens/SupplierScreen").then((m) => ({ default: m.SupplierScreen })));
+const RunScreen = lazy(() => import("./screens/RunScreen").then((m) => ({ default: m.RunScreen })));
+const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen })));
+const UploadScreen = lazy(() => import("./screens/UploadScreen").then((m) => ({ default: m.UploadScreen })));
+const MasterScreen = lazy(() => import("./screens/MasterScreen").then((m) => ({ default: m.MasterScreen })));
+const UsersScreen = lazy(() => import("./screens/UsersScreen").then((m) => ({ default: m.UsersScreen })));
+const AuditScreen = lazy(() => import("./screens/AuditScreen").then((m) => ({ default: m.AuditScreen })));
 
 export interface User {
   id: number;
@@ -92,11 +93,15 @@ export function App() {
     .filter((g) => g.items.length > 0);
   // Showcase only: sign in again as another dummy role, to see the app as that role sees it.
   const dummyUsers = auth.login.provider === "dev" ? auth.login.dummyUsers : [];
-  const switchRole = async (email: string) => {
+  const switchRole = async (email: string, stay = false) => {
     await api("/api/auth", { method: "POST", body: { email } });
-    window.location.hash = "#/home";
+    if (!stay) window.location.hash = "#/home";
     refresh();
   };
+  // Showcase only: act as the role whose turn it is, staying on the same page (used on the run).
+  const actAs = dummyUsers.length > 0
+    ? (role: Role) => { const d = dummyUsers.find((x) => x.role === role); if (d) void switchRole(d.email, true); }
+    : undefined;
 
   const account = (
     <DropdownMenu>
@@ -202,6 +207,7 @@ export function App() {
 
         <main className="flex-1 bg-panel md:rounded-2xl md:border">
           <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 md:px-8 md:py-8">
+            <Suspense fallback={<p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>}>
             {!canOpen(user.role, screenId) ? (
               <NoAccess />
             ) : screenId === "users" ? (
@@ -209,11 +215,9 @@ export function App() {
             ) : screenId === "audit" ? (
               <AuditScreen />
             ) : screenId === "runs" && runPart !== null && supplierPart !== null ? (
-              <Suspense fallback={<p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>}>
-                <SupplierScreen role={user.role} runId={runPart} supplierId={supplierPart} />
-              </Suspense>
+              <SupplierScreen role={user.role} runId={runPart} supplierId={supplierPart} />
             ) : screenId === "runs" ? (
-              <RunScreen role={user.role} initialRunId={runPart} />
+              <RunScreen key={user.role} role={user.role} initialRunId={runPart} actAs={actAs} />
             ) : screenId === "settings" ? (
               <SettingsScreen role={user.role} />
             ) : screenId === "upload" ? (
@@ -223,6 +227,7 @@ export function App() {
             ) : (
               <DashboardScreen user={user} />
             )}
+            </Suspense>
           </div>
         </main>
       </div>

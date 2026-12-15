@@ -47,9 +47,11 @@ describe("Quality and Responsiveness rules (pure)", () => {
     const open = (sent: string) => replyPoints({ ncfNo: "N", sentDate: sent, replyDate: null, replyComplete: null }, "2027-06-30", R, "mon-fri", none);
     expect(open("2027-06-01")).toMatchObject({ status: "counted", points: 0 });
     expect(open("2027-06-25")).toMatchObject({ status: "not_counted_yet", points: null }); // Fri → Wed 30 Jun = 3 days
-    // A reply marked not complete counts as no reply.
+    // A reply marked not complete scores 0 at once, even near period end (as the Excel prototype does).
     expect(replyPoints({ ncfNo: "N", sentDate: "2027-06-01", replyDate: "2027-06-02", replyComplete: false }, "2027-06-30", R, "mon-fri", none))
-      .toMatchObject({ points: 0, detail: { reason: expect.stringMatching(/Reply not complete/) } });
+      .toMatchObject({ status: "counted", points: 0, detail: { reason: expect.stringMatching(/Reply not complete/) } });
+    expect(replyPoints({ ncfNo: "N", sentDate: "2027-06-28", replyDate: "2027-07-05", replyComplete: false }, "2027-06-30", R, "mon-fri", none))
+      .toMatchObject({ status: "counted", points: 0 });
   });
 });
 
