@@ -1,0 +1,373 @@
+// One supplier's page in a run (#/runs/<run>/supplier/<supplier>): a summary first (the four scores,
+// what needs attention, scope tests, two charts), then every line behind each score (F-04 to F-07;
+// SPEC 3.4 to 3.7). Read-only: the same roles that see the run see this page.
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ArrowLeft, CircleCheck, CircleX, Clock, Flag, MessageSquareReply, PackageCheck, ShieldCheck, Tag, TriangleAlert } from "lucide-react";
+import { Bar, BarChart, CartesianGrid, Cell, XAxis, YAxis } from "recharts";
+import { api } from "../api";
+import { Message } from "@/components/page";
+import { DataTable } from "@/components/data-table";
+import { Pill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Avatar, DeliveryResult, PriceResult, ReplyResult, RunStatusPill, SOURCE_LABELS, ScopePill, fmt, pct, rejectTone, rp,
+  type AnyLine, type DeliveryLine, type Estimate, type MetricId, type PriceLine, type QualityLine, type ReplyLine,
+  type Rule, type RunSettings, type RunStatus, type SupplierRow,
+} from "./runs/shared";
+
+interface PageData {
+  run: { id: number; period: string; version: number; status: RunStatus; scopeRule: Rule; settings: RunSettings };
+  supplier: SupplierRow;
+  lines: AnyLine[];
+  estimates: Estimate[];
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const monthLabel = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(2, 4)}`;
+
+export function SupplierScreen({ runId, supplierId }: { runId: number; supplierId: number }) {
+  const [data, setData] = useState<PageData | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    setData(null);
+    api<PageData>(`/api/runs?run=${runId}&supplier=${supplierId}`).then(setData).catch((e) => setError(e.message));
+    window.scrollTo(0, 0);
+  }, [runId, supplierId]);
+
+  const parts = useMemo(() => {
+    const lines = data?.lines ?? [];
+    return {
+      delivery: lines.filter((l): l is DeliveryLine => l.metric === "delivery"),
+      quality: lines.filter((l): l is QualityLine => l.metric === "quality"),
+      replies: lines.filter((l): l is ReplyLine => l.metric === "responsiveness"),
+      prices: lines.filter((l): l is PriceLine => l.metric === "price"),
+    };
+  }, [data]);
+
+  const back = <a href={`#/runs/${runId}`} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Runs and scope</a>;
+  if (error) return <>{back}<Message kind="error">{error}</Message></>;
+  if (!data) return <>{back}<p className="py-10 text-center text-sm text-muted-foreground">Loading…</p></>;
+
+  const { run, supplier: s } = data;
+  const st = run.settings;
+  const top = Math.max(...st.responsiveness.points.map((p) => p.points), 1);
+  const on = parts.delivery.filter((l) => l.status === "counted" && l.points === 1).length;
+  const late = parts.delivery.filter((l) => l.status === "counted" && l.points !== 1).length;
+  const priceCounted = parts.prices.filter((p) => p.status === "counted");
+  const repliesScored = parts.replies.filter((r) => r.status === "counted");
+  const na = (m: MetricId) => s.naReasons?.[m] ?? (s.inOr ? "" : "Not in scope");
+  const rate = parts.quality[0]?.supplierRatePct;
+
+  return (
+    <>
+      {/* Where am I: breadcrumb back to the run */}
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        {back}
+        <span>/</span>
+        <a href={`#/runs/${runId}`} className="hover:text-foreground">{run.period} · version {run.version}</a>
+        <span>/</span>
+        <span className="text-foreground">{s.name}</span>
+      </nav>
+
+      {/* Who */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <Avatar name={s.name} size="lg" />
+          <div className="space-y-1.5">
+            <h1 className="text-2xl font-semibold tracking-tight">{s.name}</h1>
+            <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              <span className="font-mono text-xs">{s.vendorCode}</span>
+              <span>·</span>
+              <span>{s.groupName}</span>
+              <span>·</span>
+              <ScopePill row={s} rule={run.scopeRule} />
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <RunStatusPill status={run.status} />
+          <Button variant="outline" className="bg-card" asChild><a href={`#/runs/${runId}`}><ArrowLeft /> Back to the run</a></Button>
+        </div>
+      </div>
+
+      {/* The four scores */}
+      <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
+        <ScoreTile label="Delivery" icon={<PackageCheck />} value={s.delivery} st={st} reason={na("delivery")}
+          sub={`${on} of ${s.deliveryCounted} lines on time and complete${s.deliveryWaiting ? ` · ${s.deliveryWaiting} not counted yet` : ""}`} />
+        <ScoreTile label="Quality" icon={<ShieldCheck />} value={s.quality} st={st} reason={na("quality")}
+          sub={rate !== undefined ? `Weighted reject rate ${fmt(rate)}%` : "Goods received, no NCF return"} />
+        <ScoreTile label="Responsiveness" icon={<MessageSquareReply />} value={s.responsiveness} st={st} reason={na("responsiveness")}
+          sub={repliesScored.length ? `${repliesScored.reduce((n, r) => n + (r.points ?? 0), 0)} of ${top * repliesScored.length} points over ${repliesScored.length} NCFs` : "Goods received, no NCF"} />
+        <ScoreTile label="Price" icon={<Tag />} value={s.price} st={st} reason={na("price")}
+          sub={`${priceCounted.reduce((n, p) => n + (p.points ?? 0), 0)} points over ${priceCounted.length} lines${s.priceNonStandard ? ` · ${s.priceNonStandard} non-standard` : ""}`} />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Attention s={s} late={late} replies={parts.replies} prices={parts.prices} />
+        <ScopeFacts s={s} st={st} rule={run.scopeRule} />
+        <Card>
+          <CardHeader>
+            <CardTitle>Price lines by result</CardTitle>
+            <CardDescription>{parts.prices.length} PO lines in the period</CardDescription>
+          </CardHeader>
+          <CardContent><PriceChart prices={parts.prices} st={st} /></CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Delivery by due month</CardTitle>
+          <CardDescription>Share of counted lines on time and complete, per month of the due date. Lines not counted yet are left out.</CardDescription>
+        </CardHeader>
+        <CardContent><DeliveryChart lines={parts.delivery} /></CardContent>
+      </Card>
+
+      {/* Every line behind the scores */}
+      <Tabs defaultValue="delivery" className="gap-4">
+        <TabsList className="h-auto flex-wrap justify-start gap-2 bg-transparent p-0">
+          {([["delivery", "Delivery", parts.delivery.length], ["quality", "Quality", parts.quality.length], ["responsiveness", "Responsiveness", parts.replies.length], ["price", "Price", parts.prices.length]] as const).map(([v, label, n]) => (
+            <TabsTrigger key={v} value={v} className="group h-8 flex-none rounded-full border bg-card px-3 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+              {label}
+              <span className="nums ml-1 rounded-full bg-muted px-1.5 text-xs text-muted-foreground group-data-[state=active]:bg-primary-foreground/20 group-data-[state=active]:text-primary-foreground">{n}</span>
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="delivery">
+          <Card>
+            <CardContent className="space-y-4">
+              {data.estimates.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-muted-foreground">Lead-time estimates used:</span>
+                  {data.estimates.map((e) => (
+                    <Pill key={e.itemCode ?? "all"} tone="info" className="nums" title={`Median ${fmt(e.medianDays)} days over ${e.poCount} POs, rounded up`}>
+                      {e.itemCode ?? "All items"}: {e.roundedDays} days
+                    </Pill>
+                  ))}
+                </div>
+              )}
+              <DataTable rows={parts.delivery} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Delivery lines" empty="No Delivery line in this run."
+                search={(l) => `${l.poNo} ${l.itemCode}`} searchPlaceholder="Search PO or item"
+                columns={[
+                  { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
+                  { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <span className="font-mono text-xs">{l.itemCode}</span> },
+                  { id: "poDate", header: "PO date", sort: (l) => l.poDate, cell: (l) => <span className="nums">{l.poDate}</span> },
+                  { id: "lead", header: "Lead time", sort: (l) => l.leadTimeDays, cell: (l) => <span className="nums">{l.leadTimeDays === null ? "–" : `${l.leadTimeDays} days`} <span className="text-xs text-muted-foreground">{SOURCE_LABELS[l.leadTimeSource] ?? ""}</span></span> },
+                  { id: "due", header: "Due", sort: (l) => l.dueDate, cell: (l) => <span className="nums">{l.dueDate ?? "–"}</span> },
+                  { id: "qty", header: "Ordered", align: "right", sort: (l) => l.qtyOrdered, cell: (l) => <span className="nums">{fmt(l.qtyOrdered)}</span> },
+                  { id: "byDue", header: "By due date", align: "right", sort: (l) => l.pctByDue, cell: (l) => <span className="nums">{l.qtyByDue === null ? "–" : `${fmt(l.qtyByDue)} (${fmt(l.pctByDue ?? 0, 1)}%)`}</span> },
+                  { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), cell: (l) => <DeliveryResult line={l} /> },
+                ]} />
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="quality">
+          <Card>
+            <CardContent className="space-y-3">
+              <DataTable rows={parts.quality} rowKey={(q) => q.itemCode} label="Quality items" empty="No item with an NCF return in the period."
+                columns={[
+                  { id: "item", header: "Item", sort: (q) => q.itemCode, cell: (q) => <span className="font-mono text-xs">{q.itemCode}</span> },
+                  { id: "grpo", header: "GRPO qty", align: "right", sort: (q) => q.grpoQty, cell: (q) => <span className="nums">{fmt(q.grpoQty)}</span> },
+                  { id: "ret", header: "Returned (NCF)", align: "right", sort: (q) => q.returnQty, cell: (q) => <span className="nums">{fmt(q.returnQty)}</span> },
+                  { id: "rec", header: "Received", align: "right", sort: (q) => q.receivedQty, cell: (q) => <span className="nums">{fmt(q.receivedQty)}</span> },
+                  { id: "rej", header: "Reject %", align: "right", sort: (q) => q.rejectPct, cell: (q) => <Pill tone={rejectTone(q.rejectPct, st)} className="nums">{fmt(q.rejectPct)}%</Pill> },
+                  { id: "pos", header: "POs", align: "right", sort: (q) => q.pos, cell: (q) => <span className="nums">{q.pos}</span> },
+                  { id: "ncf", header: "NCFs", wrap: true, cell: (q) => <span className="font-mono text-xs">{q.ncfNos.join(", ")}</span> },
+                ]} />
+              <p className="text-xs text-muted-foreground">Items received without an NCF count as 0% and are not listed. Reject % = returned ÷ (GRPO qty + returned); the supplier rate weighs each item by its POs. The colour is the score that rate would get in the quality table.</p>
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="responsiveness">
+          <Card>
+            <CardContent>
+              <DataTable rows={parts.replies} rowKey={(r) => r.ncfNo} label="NCF replies" empty="No NCF sent to this supplier in the period."
+                columns={[
+                  { id: "ncf", header: "NCF", sort: (r) => r.ncfNo, cell: (r) => <span className="font-mono text-xs">{r.ncfNo}</span> },
+                  { id: "sent", header: "Sent", sort: (r) => r.sentDate, cell: (r) => <span className="nums">{r.sentDate}</span> },
+                  { id: "reply", header: "Reply", sort: (r) => r.replyDate, cell: (r) => <span className="nums">{r.replyDate ?? "–"}</span> },
+                  { id: "days", header: "Working days", align: "right", sort: (r) => r.workingDays, cell: (r) => <span className="nums">{r.workingDays ?? "–"}</span> },
+                  { id: "pts", header: "Result", sort: (r) => r.points, cell: (r) => <ReplyResult line={r} top={top} /> },
+                  { id: "note", header: "Note", wrap: true, cell: (r) => <span className="text-muted-foreground">{r.reason ?? ""}</span> },
+                ]} />
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="price">
+          <Card>
+            <CardContent className="space-y-3">
+              <DataTable rows={parts.prices} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Price lines" empty="No IDR PO line in the period."
+                search={(l) => `${l.poNo} ${l.itemCode}`} searchPlaceholder="Search PO or item"
+                columns={[
+                  { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
+                  { id: "date", header: "PO date", sort: (l) => l.poDate, cell: (l) => <span className="nums">{l.poDate}</span> },
+                  { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <><span className="font-mono text-xs">{l.itemCode}</span> <span className="text-muted-foreground">{l.uom}</span></> },
+                  { id: "unit", header: "Unit price", align: "right", sort: (l) => l.unitPrice ?? null, cell: (l) => <span className="nums">{l.unitPrice === undefined ? "–" : fmt(l.unitPrice)}</span> },
+                  { id: "median", header: "vs median", align: "right", sort: (l) => l.diffFromMedianPct ?? null, cell: (l) => <span className={`nums ${l.status === "non_standard" ? "font-medium text-tone-warn" : ""}`}>{pct(l.diffFromMedianPct)}</span> },
+                  { id: "base", header: "Base price", align: "right", sort: (l) => l.basePrice ?? null, cell: (l) => l.baseMonth ? <span className="nums" title={`Average of ${l.baseLines} standard lines`}>{fmt(l.basePrice!)} <span className="text-xs text-muted-foreground">{monthLabel(l.baseMonth)}</span></span> : <span className="text-muted-foreground">–</span> },
+                  { id: "change", header: "Change", align: "right", sort: (l) => l.changePct ?? null, cell: (l) => <span className="nums">{pct(l.changePct)}</span> },
+                  { id: "allow", header: "Allowance", align: "right", cell: (l) => <span className="nums">{l.allowancePct === undefined ? "–" : `${fmt(l.allowancePct)}%`}</span> },
+                  { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), cell: (l) => <PriceResult line={l} points={st.price.points} /> },
+                ]} />
+              <p className="text-xs text-muted-foreground">
+                Base price = average of the item's standard lines (all suppliers) in the nearest earlier month, up to {st.price.baseLookbackMonths} months back; allowance = {fmt(st.price.allowancePctPerMonth)}% per month back.
+                Points per line as set in Settings: above the allowance {st.price.points.above}, within {st.price.points.within}, cheaper {st.price.points.cheaper}. Hover a grey or amber result for the reason.
+              </p>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </>
+  );
+}
+
+/** One score: the number in ink, its state as a pill, and a thin bar in the state's colour. */
+function ScoreTile({ label, icon, value, st, sub, reason }: { label: string; icon: ReactNode; value: number | null; st: RunSettings; sub: string; reason: string }) {
+  const tone = scoreTone(value, st.gradeBands);
+  return (
+    <Card data-score={label}>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex items-center justify-between text-sm text-muted-foreground">
+          <span>{label}</span>
+          <span className="[&_svg]:size-4">{icon}</span>
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span className="nums text-2xl font-semibold tracking-tight md:text-3xl">{value === null ? "n/a" : fmt(value, 1)}</span>
+          <Pill tone={tone}>{value === null ? "No score" : TONE_WORD[tone]}</Pill>
+        </div>
+        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+          {value !== null && <div className={`h-full rounded-full ${TONE_BAR[tone]}`} style={{ width: `${Math.max(2, value)}%` }} />}
+        </div>
+        <p className="text-xs text-muted-foreground">{value === null ? reason : sub}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Flags: what a reviewer should look at first, each in the colour of its state. */
+function Attention({ s, late, replies, prices }: { s: SupplierRow; late: number; replies: ReplyLine[]; prices: PriceLine[] }) {
+  const open = replies.filter((r) => r.status !== "counted").length;
+  const noReply = replies.filter((r) => r.status === "counted" && r.points === 0).length;
+  const items: { tone: Tone; icon: ReactNode; text: string }[] = [];
+  if (late) items.push({ tone: "bad", icon: <CircleX />, text: `${late} Delivery line${late === 1 ? "" : "s"} late or short` });
+  if (noReply) items.push({ tone: "bad", icon: <MessageSquareReply />, text: `${noReply} NCF${noReply === 1 ? "" : "s"} with no or a slow reply (0 points)` });
+  if (s.priceNonStandard) items.push({ tone: "warn", icon: <Flag />, text: `${s.priceNonStandard} non-standard price line${s.priceNonStandard === 1 ? "" : "s"} on the review list` });
+  const above = prices.filter((p) => p.status === "counted" && (p.changePct ?? 0) > (p.allowancePct ?? 0)).length;
+  if (above) items.push({ tone: "warn", icon: <Tag />, text: `${above} price line${above === 1 ? "" : "s"} above the allowance` });
+  if (s.deliveryWaiting) items.push({ tone: "neutral", icon: <Clock />, text: `${s.deliveryWaiting} Delivery line${s.deliveryWaiting === 1 ? "" : "s"} not counted yet` });
+  if (open) items.push({ tone: "neutral", icon: <Clock />, text: `${open} NCF${open === 1 ? "" : "s"} still open` });
+  for (const [m, reason] of Object.entries(s.naReasons ?? {})) items.push({ tone: "neutral", icon: <TriangleAlert />, text: `${m[0]!.toUpperCase()}${m.slice(1)} n/a: ${reason}` });
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Needs attention</CardTitle>
+        <CardDescription>Red first, then amber, then grey.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {items.length === 0 ? (
+          <Pill tone="good" icon={<CircleCheck />}>Nothing needs attention</Pill>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {items.map((i, n) => (
+              <li key={n} className="flex items-start gap-2 text-sm">
+                <Pill tone={i.tone} icon={i.icon} className="mt-0.5 px-1.5"><span className="sr-only">{TONE_WORD[i.tone]}</span></Pill>
+                <span>{i.text}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ScopeFacts({ s, st, rule }: { s: SupplierRow; st: RunSettings; rule: Rule }) {
+  const tests = [
+    st.scope.poValue.on && { label: `PO value ≥ ${rp(st.scope.poValue.minIdr)}`, value: rp(s.poValue), pass: s.poValue >= st.scope.poValue.minIdr },
+    st.scope.grpoLines.on && { label: `Receipt lines ≥ ${st.scope.grpoLines.min}`, value: s.grpoLines.toLocaleString("id-ID"), pass: s.grpoLines >= st.scope.grpoLines.min },
+  ].filter((t): t is { label: string; value: string; pass: boolean } => !!t);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Scope</CardTitle>
+        <CardDescription>This run uses {rule}: {rule === "AND" ? "both tests" : "either test"}.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {tests.map((t) => (
+          <div key={t.label} className="flex items-center justify-between gap-3 text-sm">
+            <div>
+              <div className="text-muted-foreground">{t.label}</div>
+              <div className="nums font-medium">{t.value}</div>
+            </div>
+            <Pill tone={t.pass ? "good" : "bad"} icon={t.pass ? <CircleCheck /> : <CircleX />}>{t.pass ? "Pass" : "Fail"}</Pill>
+          </div>
+        ))}
+        {!s.groupScored && <Pill tone="neutral">Vendor group with Score off</Pill>}
+        {s.reason && !s.inScope && <p className="text-sm text-muted-foreground">{s.reason}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Dark tooltip with white text (chart rule). */
+function InkTooltip({ active, payload, render }: { active?: boolean; payload?: { payload: Record<string, unknown> }[]; render: (row: Record<string, unknown>) => ReactNode }) {
+  if (!active || !payload?.length) return null;
+  return <div className="rounded-md bg-foreground px-3 py-2 text-xs text-background shadow-lg">{render(payload[0]!.payload)}</div>;
+}
+
+/** Single series, one colour (chart rule): share of counted lines on time per due month. */
+function DeliveryChart({ lines }: { lines: DeliveryLine[] }) {
+  const rows = useMemo(() => {
+    const m = new Map<string, { on: number; n: number }>();
+    for (const l of lines) {
+      if (l.status !== "counted" || !l.dueDate) continue;
+      const k = l.dueDate.slice(0, 7);
+      const r = m.get(k) ?? { on: 0, n: 0 };
+      r.n++; if (l.points === 1) r.on++;
+      m.set(k, r);
+    }
+    return [...m].sort(([a], [b]) => a.localeCompare(b)).map(([k, r]) => ({ month: monthLabel(k), pct: Math.round((r.on / r.n) * 1000) / 10, on: r.on, n: r.n }));
+  }, [lines]);
+  if (rows.length === 0) return <p className="py-8 text-center text-sm text-muted-foreground">No counted Delivery line yet.</p>;
+  const config = { pct: { label: "On time and complete", color: "var(--chart-1)" } } satisfies ChartConfig;
+  return (
+    <ChartContainer config={config} className="aspect-auto h-56 w-full">
+      <BarChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>
+        <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
+        <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fill: "#64748b", fontSize: 12 }} />
+        <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tickFormatter={(v) => `${v}%`} tickLine={false} axisLine={false} width={40} tick={{ fill: "#64748b", fontSize: 12 }} />
+        <ChartTooltip cursor={{ fill: "var(--muted)" }} content={<InkTooltip render={(r) => <><div className="font-medium">{String(r.month)}</div><div>{String(r.on)} of {String(r.n)} lines on time ({fmt(Number(r.pct), 1)}%)</div></>} />} />
+        <Bar dataKey="pct" fill="var(--color-pct)" radius={[4, 4, 0, 0]} maxBarSize={40} />
+      </BarChart>
+    </ChartContainer>
+  );
+}
+
+/** Categories coloured by what they mean: cheaper and within good, above red, non-standard amber, not scored grey. */
+function PriceChart({ prices, st }: { prices: PriceLine[]; st: RunSettings }) {
+  const p = st.price.points;
+  const cats = [
+    { key: "cheaper", label: "Cheaper", color: "var(--chart-1)", n: prices.filter((l) => l.status === "counted" && (l.changePct ?? 0) < 0).length },
+    { key: "within", label: "Within", color: "var(--chart-2)", n: prices.filter((l) => l.status === "counted" && (l.changePct ?? 0) >= 0 && l.points !== p.above).length },
+    { key: "above", label: "Above", color: "var(--chart-4)", n: prices.filter((l) => l.status === "counted" && l.points === p.above && (l.changePct ?? 0) >= 0).length },
+    { key: "nonStandard", label: "Non-standard", color: "var(--chart-3)", n: prices.filter((l) => l.status === "non_standard").length },
+    { key: "notScored", label: "Not scored", color: "var(--chart-5)", n: prices.filter((l) => l.status === "not_scored").length },
+  ];
+  if (prices.length === 0) return <p className="py-8 text-center text-sm text-muted-foreground">No IDR PO line in the period.</p>;
+  const config = Object.fromEntries(cats.map((c) => [c.key, { label: c.label, color: c.color }])) satisfies ChartConfig;
+  return (
+    <ChartContainer config={config} className="aspect-auto h-48 w-full">
+      <BarChart data={cats} layout="vertical" margin={{ left: 8, right: 24 }}>
+        <CartesianGrid horizontal={false} stroke="var(--chart-grid)" />
+        <XAxis type="number" allowDecimals={false} tickLine={false} axisLine={false} tick={{ fill: "#64748b", fontSize: 12 }} />
+        <YAxis type="category" dataKey="label" tickLine={false} axisLine={false} width={92} tick={{ fill: "#64748b", fontSize: 12 }} />
+        <ChartTooltip cursor={{ fill: "var(--muted)" }} content={<InkTooltip render={(r) => <>{String(r.label)}: {String(r.n)} line{r.n === 1 ? "" : "s"}</>} />} />
+        <Bar dataKey="n" radius={[0, 4, 4, 0]} maxBarSize={22}>
+          {cats.map((c) => <Cell key={c.key} fill={c.color} />)}
+        </Bar>
+      </BarChart>
+    </ChartContainer>
+  );
+}

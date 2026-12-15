@@ -1,78 +1,36 @@
-// Runs and scope (F-03; REQ-008; later F-04 to F-08). The evaluator starts a draft run for a period
-// with approved settings; the screen shows the AND / OR comparison side by side (SPEC 3.3), the
-// suppliers only OR adds, the in-scope list, the out-of-scope list with reasons, and data issues.
+// Runs and scope (F-03 to F-07; REQ-008 to REQ-015). The evaluator starts a draft run for a period
+// with approved settings. The screen shows the AND / OR comparison side by side (SPEC 3.3), how the
+// four scores spread over the suppliers in scope, and lists: in scope, only OR adds, out of scope,
+// Delivery lines not counted yet, the non-standard price review list, and data issues.
+// Each supplier opens its own page (#/runs/<run>/supplier/<supplier>).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Download, Lock, Pencil, Play, Send } from "lucide-react";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ChevronRight, Download, Flag, Play, TriangleAlert } from "lucide-react";
 import { api } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
 import { Message, PageHeader, num, when } from "@/components/page";
-import { Badge } from "@/components/ui/badge";
+import { DataTable, type Column } from "@/components/data-table";
+import { Pill, ScorePill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Avatar, DeliveryResult, METRICS, RunStatusPill, ScopePill, fmt, rp, supplierHref,
+  type DeliveryLine, type PriceLine, type Rule, type RunSettings, type RunStatus, type SupplierRow,
+} from "./runs/shared";
 
-type Rule = "AND" | "OR";
-type Status = "draft" | "submitted" | "locked";
-interface RunListItem { id: number; period: string; periodId: number; version: number; status: Status; scopeRule: Rule; suppliers: number; createdAt: string; createdBy: string }
+interface RunListItem { id: number; period: string; periodId: number; version: number; status: RunStatus; scopeRule: Rule; suppliers: number; createdAt: string; createdBy: string }
 interface PeriodItem { id: number; code: string; hasApprovedSettings: boolean }
 interface Side { suppliers: number; poValue: number; poValuePct: number | null }
-interface SupplierRow {
-  supplierId: number; vendorCode: string; name: string; groupCode: string; groupName: string;
-  poValue: number; grpoLines: number; inAnd: boolean; inOr: boolean; inScope: boolean; reason: string | null; groupScored: boolean;
-  delivery: number | null; quality: number | null; responsiveness: number | null; price: number | null; priceNonStandard: number;
-  deliveryCounted: number; deliveryWaiting: number; naReasons: Record<string, string>;
-}
-/** One line result of the drill-down (slice 5: Delivery). */
-interface DeliveryLine {
-  metric: string; status: "counted" | "not_counted_yet"; points: number | null;
-  poNo: string; lineNo: number; itemCode: string; poDate: string; requiredDate: string | null;
-  leadTimeDays: number | null; leadTimeSource: string; dueDate: string | null;
-  qtyOrdered: number; qtyByDue: number | null; pctByDue: number | null; reason?: string;
-  vendorCode?: string; name?: string;
-}
-interface QualityLine { itemCode: string; grpoQty: number; returnQty: number; receivedQty: number; rejectPct: number; pos: number; ncfNos: string[]; supplierRatePct: number }
-interface ReplyLine { status: string; points: number | null; ncfNo: string; sentDate: string; replyDate: string | null; workingDays: number | null; reason?: string }
-/** One Price line (slice 7): scored against a base, not scored with a reason, or non-standard. */
-interface PriceLine {
-  status: "counted" | "not_scored" | "non_standard"; points: number | null;
-  itemCode: string; uom: string; poNo: string; lineNo: number; poDate: string; qty: number;
-  unitPrice?: number; medianPrice?: number; diffFromMedianPct?: number;
-  baseMonth?: string; monthsBack?: number; basePrice?: number; baseLines?: number; changePct?: number; allowancePct?: number;
-  reason?: string; why?: string; vendorCode?: string; name?: string;
-}
-interface Estimate { itemCode: string | null; poCount: number; medianDays: number; roundedDays: number }
-
-const SOURCE_LABELS: Record<string, string> = {
-  agreed_item: "agreed (item)", agreed_supplier: "agreed (supplier)", estimate_item: "estimate (item)",
-  estimate_supplier: "estimate (supplier)", none: "none",
-};
-const score = (v: number | null) => (v === null ? "n/a" : (Math.round(v * 10) / 10).toLocaleString("id-ID"));
-
 interface RunDetail {
   run: {
-    id: number; period: string; version: number; status: Status; jobStatus: string; scopeRule: Rule; settingSetId: number;
-    dataCutoff: string | null; createdAt: string; createdBy: string;
-    settings: {
-      approvedBy: string | null; approvedAt: string | null; scope: { poValue: { on: boolean; minIdr: number }; grpoLines: { on: boolean; min: number } };
-      price: { nonStandardPct: number; minStandardPurchasesMoreThan: number; baseLookbackMonths: number; allowancePctPerMonth: number }; priceFormula: string | null;
-    };
+    id: number; period: string; version: number; status: RunStatus; jobStatus: string; scopeRule: Rule; settingSetId: number;
+    dataCutoff: string | null; createdAt: string; createdBy: string; settings: RunSettings;
   };
   comparison: { totalPoValue: number; and: Side; or: Side };
   suppliers: SupplierRow[];
   hiddenSuppliers: number;
   issues: { type: string; table: string | null; entityId: number | null; message: string }[];
-}
-
-const rp = (v: number) => `Rp ${num(Math.round(v))}`;
-
-function RunStatusBadge({ status }: { status: Status }) {
-  if (status === "locked") return <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700"><Lock /> Approved and locked</Badge>;
-  if (status === "submitted") return <Badge variant="outline" className="border-sky-200 bg-sky-50 text-sky-800"><Send /> Submitted</Badge>;
-  return <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800"><Pencil /> Draft</Badge>;
 }
 
 /** A CSV file that opens in Excel (semicolons and decimal commas, for Indonesian Excel). */
@@ -89,31 +47,20 @@ function saveCsv(fileName: string, header: string[], rows: (string | number)[][]
   a.click();
 }
 
-/** The out-of-scope list for Excel. */
-function downloadCsv(name: string, rows: SupplierRow[], rule: Rule) {
-  saveCsv(`${name}_out_of_scope_${rule}.csv`,
-    ["vendor_code", "name", "vendor_group", "po_value_idr", "grpo_lines", "in_scope_and", "in_scope_or", "reason"],
-    rows.map((r) => [r.vendorCode, r.name, r.groupName, Math.round(r.poValue), r.grpoLines, r.inAnd ? "yes" : "no", r.inOr ? "yes" : "no", r.reason ?? ""]));
-}
+// The tab chosen last, so coming back from a supplier page lands on the same list.
+let lastTab = "in";
 
-/** The non-standard price review list for Excel. */
-function downloadNonStandard(name: string, lines: PriceLine[]) {
-  saveCsv(`${name}_non_standard_prices.csv`,
-    ["vendor_code", "name", "po_no", "line_no", "po_date", "item_code", "uom", "qty", "unit_price", "item_median", "diff_from_median_pct"],
-    lines.map((l) => [l.vendorCode ?? "", l.name ?? "", l.poNo, l.lineNo, l.poDate, l.itemCode, l.uom, l.qty, l.unitPrice ?? "", l.medianPrice ?? "", l.diffFromMedianPct ?? ""]));
-}
-
-export function RunScreen({ role }: { role: Role }) {
+export function RunScreen({ role, initialRunId = null }: { role: Role; initialRunId?: number | null }) {
   const mayRun = can(role, "runs.create");
   const [runs, setRuns] = useState<RunListItem[]>([]);
   const [periods, setPeriods] = useState<PeriodItem[]>([]);
   const [periodId, setPeriodId] = useState<string>("");
-  const [runId, setRunId] = useState<number | null>(null);
+  const [runId, setRunId] = useState<number | null>(initialRunId);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [openSupplier, setOpenSupplier] = useState<SupplierRow | null>(null);
+  const [tab, setTab] = useState(lastTab);
   const [waiting, setWaiting] = useState<DeliveryLine[] | null>(null);
   const [nonStandard, setNonStandard] = useState<PriceLine[] | null>(null);
 
@@ -122,15 +69,28 @@ export function RunScreen({ role }: { role: Role }) {
     setRuns(r.runs);
     setPeriods(r.periods);
     setPeriodId((p) => p || String(r.periods.find((x) => x.hasApprovedSettings)?.id ?? ""));
-    setRunId(select ?? runId ?? r.runs[0]?.id ?? null);
+    setRunId((cur) => select ?? (cur !== null && r.runs.some((x) => x.id === cur) ? cur : r.runs[0]?.id ?? null));
   }
   useEffect(() => { loadList().catch((e) => setError(e.message)); }, []);
   useEffect(() => {
     if (runId === null) { setDetail(null); return; }
+    // Keep the address in step, so a link or "back" returns to this run.
+    if (window.location.hash !== `#/runs/${runId}`) window.history.replaceState(null, "", `#/runs/${runId}`);
     setWaiting(null);
     setNonStandard(null);
     api<RunDetail>(`/api/runs?run=${runId}`).then(setDetail).catch((e) => setError(e.message));
   }, [runId]);
+  // The long lists load only when their tab opens.
+  useEffect(() => {
+    lastTab = tab;
+    if (!detail) return;
+    if (tab === "waiting" && waiting === null) {
+      api<{ lines: DeliveryLine[] }>(`/api/runs?run=${detail.run.id}&lines=not_counted_yet`).then((r) => setWaiting(r.lines)).catch((e) => setError(e.message));
+    }
+    if (tab === "nonStandard" && nonStandard === null) {
+      api<{ lines: PriceLine[] }>(`/api/runs?run=${detail.run.id}&lines=non_standard`).then((r) => setNonStandard(r.lines)).catch((e) => setError(e.message));
+    }
+  }, [tab, detail, waiting, nonStandard]);
 
   async function startRun() {
     setBusy(true); setError(""); setNotice("");
@@ -172,16 +132,17 @@ export function RunScreen({ role }: { role: Role }) {
   }, [detail]);
 
   const periodChoice = periods.find((p) => String(p.id) === periodId);
+  const go = (r: SupplierRow) => { if (detail) window.location.hash = supplierHref(detail.run.id, r.supplierId); };
 
   return (
-    <div className="space-y-6">
+    <>
       <PageHeader
         title="Runs and scope"
         description="A run scores one period with its approved settings. Scope decides which suppliers get a score: PO value and receipt lines, combined with AND or OR."
         actions={mayRun && (
           <>
             <Select value={periodId} onValueChange={setPeriodId}>
-              <SelectTrigger aria-label="Period to run" className="w-48"><SelectValue placeholder="Choose a period" /></SelectTrigger>
+              <SelectTrigger aria-label="Period to run" className="w-48 bg-card"><SelectValue placeholder="Choose a period" /></SelectTrigger>
               <SelectContent>
                 {periods.map((p) => (
                   <SelectItem key={p.id} value={String(p.id)} disabled={!p.hasApprovedSettings}>
@@ -190,15 +151,12 @@ export function RunScreen({ role }: { role: Role }) {
                 ))}
               </SelectContent>
             </Select>
-            <Button disabled={busy || !periodChoice?.hasApprovedSettings} onClick={() => void startRun()}><Play /> {busy ? "Running…" : "Run"}</Button>
+            <Button size="lg" className="px-4" disabled={busy || !periodChoice?.hasApprovedSettings} onClick={() => void startRun()}><Play /> {busy ? "Running…" : "Run"}</Button>
           </>
         )}
       />
       <Message kind="error">{error}</Message>
       <Message kind="success">{notice}</Message>
-      {mayRun && periods.length > 0 && !periods.some((p) => p.hasApprovedSettings) && (
-        <p className="text-sm text-muted-foreground">No period has approved settings yet. The Div. Head approves them in Settings; then a run can start.</p>
-      )}
 
       {runs.length === 0 ? (
         <Card>
@@ -209,31 +167,28 @@ export function RunScreen({ role }: { role: Role }) {
         </Card>
       ) : (
         <Card>
-          <CardContent className="flex flex-wrap items-end gap-x-6 gap-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="run-select">Run</Label>
-              <Select value={runId === null ? "" : String(runId)} onValueChange={(v) => setRunId(Number(v))}>
-                <SelectTrigger id="run-select" aria-label="Run" className="w-64"><SelectValue placeholder="Choose" /></SelectTrigger>
-                <SelectContent>
-                  {runs.map((r) => (
-                    <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "draft" ? "Draft" : r.status === "locked" ? "Locked" : "Submitted"}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+          <CardContent className="flex flex-wrap items-center gap-x-8 gap-y-4">
+            <Select value={runId === null ? "" : String(runId)} onValueChange={(v) => setRunId(Number(v))}>
+              <SelectTrigger aria-label="Run" className="w-64"><SelectValue placeholder="Choose a run" /></SelectTrigger>
+              <SelectContent>
+                {runs.map((r) => (
+                  <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "draft" ? "Draft" : r.status === "locked" ? "Locked" : "Submitted"}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {detail && (
               <>
-                <div className="space-y-1.5"><div className="text-sm font-medium">Status</div><RunStatusBadge status={detail.run.status} /></div>
-                <div className="space-y-0.5 text-sm">
-                  <div className="font-medium">Run by {detail.run.createdBy}, {when(detail.run.createdAt)}</div>
+                <RunStatusPill status={detail.run.status} />
+                <div className="text-sm leading-relaxed">
+                  <div>Run by <span className="font-medium">{detail.run.createdBy}</span>, {when(detail.run.createdAt)}</div>
                   <div className="text-muted-foreground">
                     Settings #{detail.run.settingSetId}, approved by {detail.run.settings.approvedBy ?? "?"}
                     {detail.run.settings.approvedAt ? `, ${when(detail.run.settings.approvedAt)}` : ""}
                   </div>
                 </div>
-                <div className="ml-auto space-y-1.5">
-                  <div className="text-sm font-medium" id="rule-label">Scope rule</div>
-                  <div className="inline-flex rounded-md border p-0.5" role="group" aria-labelledby="rule-label">
+                <div className="ml-auto flex items-center gap-3">
+                  <span className="text-sm text-muted-foreground" id="rule-label">Scope rule</span>
+                  <div className="inline-flex rounded-lg border bg-muted p-0.5" role="group" aria-labelledby="rule-label">
                     {(["AND", "OR"] as const).map((r) => (
                       <Button key={r} size="sm" variant={detail.run.scopeRule === r ? "default" : "ghost"} aria-pressed={detail.run.scopeRule === r}
                         disabled={busy || !mayRun || detail.run.status !== "draft"} onClick={() => void setRule(r)} className="w-16">
@@ -250,7 +205,7 @@ export function RunScreen({ role }: { role: Role }) {
 
       {detail && (
         <>
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-4 lg:grid-cols-2">
             {(["AND", "OR"] as const).map((r) => {
               const side = r === "AND" ? detail.comparison.and : detail.comparison.or;
               const chosen = detail.run.scopeRule === r;
@@ -261,349 +216,249 @@ export function RunScreen({ role }: { role: Role }) {
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
                       {r === "AND" ? "AND: both tests" : "OR: either test"}
-                      {chosen && <Badge>Used for this run</Badge>}
+                      {chosen && <Pill tone="good">Used for this run</Pill>}
                     </CardTitle>
                     <CardDescription>{tests.join(r === "AND" ? " and " : " or ")}</CardDescription>
                   </CardHeader>
-                  <CardContent className="grid grid-cols-3 gap-4">
+                  <CardContent className="grid grid-cols-2 gap-4">
                     <Stat label="Suppliers in scope" value={num(side.suppliers)} />
                     <Stat label="PO value covered" value={side.poValuePct === null ? "–" : `${side.poValuePct.toLocaleString("id-ID")}%`} sub={rp(side.poValue)} />
-                    <Stat label="Grade counts" value="–" sub="after scoring (later release)" />
                   </CardContent>
                 </Card>
               );
             })}
           </div>
-          <p className="text-sm text-muted-foreground">
+          <p className="-mt-2 text-sm text-muted-foreground">
             PO value covered is measured against {rp(detail.comparison.totalPoValue)}: IDR POs dated in {detail.run.period}, of suppliers in vendor groups with Score on.
             {detail.hiddenSuppliers > 0 && ` ${detail.hiddenSuppliers} suppliers of groups with Show off are counted but not listed.`}
           </p>
 
-          <Tabs defaultValue="in" onValueChange={(v) => {
-            if (v === "waiting" && waiting === null) {
-              api<{ lines: DeliveryLine[] }>(`/api/runs?run=${detail.run.id}&lines=not_counted_yet`).then((r) => setWaiting(r.lines)).catch((e) => setError(e.message));
-            }
-            if (v === "nonStandard" && nonStandard === null) {
-              api<{ lines: PriceLine[] }>(`/api/runs?run=${detail.run.id}&lines=non_standard`).then((r) => setNonStandard(r.lines)).catch((e) => setError(e.message));
-            }
-          }}>
-            <TabsList className="flex h-auto flex-wrap">
-              <TabsTrigger value="in">In scope ({lists.inScope.length})</TabsTrigger>
-              <TabsTrigger value="onlyOr">Only OR adds ({lists.onlyOr.length})</TabsTrigger>
-              <TabsTrigger value="out">Out of scope ({lists.out.length})</TabsTrigger>
-              <TabsTrigger value="waiting">Not counted yet ({num(lists.waitingCount)})</TabsTrigger>
-              <TabsTrigger value="nonStandard">Non-standard prices ({num(lists.nonStandardCount)})</TabsTrigger>
-              <TabsTrigger value="issues">Data issues ({detail.issues.length})</TabsTrigger>
+          <ScoreSpread rows={lists.inScope} settings={detail.run.settings} rule={detail.run.scopeRule} />
+
+          <Tabs value={tab} onValueChange={setTab} className="gap-4">
+            <TabsList className="h-auto flex-wrap justify-start gap-2 bg-transparent p-0">
+              <Chip value="in" label="In scope" count={lists.inScope.length} />
+              <Chip value="onlyOr" label="Only OR adds" count={lists.onlyOr.length} />
+              <Chip value="out" label="Out of scope" count={lists.out.length} />
+              <Chip value="waiting" label="Not counted yet" count={lists.waitingCount} />
+              <Chip value="nonStandard" label="Non-standard prices" count={lists.nonStandardCount} tone={lists.nonStandardCount ? "warn" : undefined} />
+              <Chip value="issues" label="Data issues" count={detail.issues.length} tone={detail.issues.length ? "warn" : undefined} />
             </TabsList>
-            <TabsContent value="onlyOr">
-              <SupplierTable onOpen={setOpenSupplier} rows={lists.onlyOr} empty="OR adds no supplier to AND." caption="Suppliers that pass one test but not both: in scope under OR only." />
-            </TabsContent>
             <TabsContent value="in">
-              <SupplierTable onOpen={setOpenSupplier} rows={lists.inScope} empty="No supplier is in scope under this rule." caption={`In scope under ${detail.run.scopeRule}.`} />
+              <SupplierTable rows={lists.inScope} detail={detail} onOpen={go} empty="No supplier is in scope under this rule."
+                caption={`Suppliers in scope under ${detail.run.scopeRule}. Click a supplier for its page. Colours: good at or above grade B, watch from grade D, poor below grade D.`} />
+            </TabsContent>
+            <TabsContent value="onlyOr">
+              <SupplierTable rows={lists.onlyOr} detail={detail} onOpen={go} empty="OR adds no supplier to AND." caption="Suppliers that pass one test but not both: in scope under OR only." />
             </TabsContent>
             <TabsContent value="out">
-              <SupplierTable onOpen={setOpenSupplier} rows={lists.out} empty="Every listed supplier is in scope." caption={`Not scored under ${detail.run.scopeRule}, with the reason.`}
-                action={<Button variant="outline" size="sm" disabled={lists.out.length === 0} onClick={() => downloadCsv(`${detail.run.period}_v${detail.run.version}`, lists.out, detail.run.scopeRule)}><Download /> Download for Excel</Button>} />
+              <SupplierTable rows={lists.out} detail={detail} onOpen={go} out empty="Every listed supplier is in scope." caption={`Not scored under ${detail.run.scopeRule}, with the reason.`}
+                toolbar={<Button variant="outline" size="sm" className="bg-card" disabled={lists.out.length === 0}
+                  onClick={() => saveCsv(`${detail.run.period}_v${detail.run.version}_out_of_scope_${detail.run.scopeRule}.csv`,
+                    ["vendor_code", "name", "vendor_group", "po_value_idr", "grpo_lines", "in_scope_and", "in_scope_or", "reason"],
+                    lists.out.map((r) => [r.vendorCode, r.name, r.groupName, Math.round(r.poValue), r.grpoLines, r.inAnd ? "yes" : "no", r.inOr ? "yes" : "no", r.reason ?? ""]))}>
+                  <Download /> Download for Excel</Button>} />
             </TabsContent>
             <TabsContent value="waiting">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Lines not counted yet</CardTitle>
-                  <CardDescription>
-                    PO lines due in the period that do not count for Delivery yet: no GRPO, the PO is not Closed, or there is no due date (SPEC 3.4). Run again after loading new data.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {waiting === null ? <p className="text-sm text-muted-foreground">Loading…</p> : waiting.length === 0 ? <p className="text-sm text-muted-foreground">Every line due in the period is counted.</p> : (
-                    <LineTable lines={waiting} withSupplier />
-                  )}
-                </CardContent>
-              </Card>
+              <Section title="Lines not counted yet" description="PO lines due in the period that do not count for Delivery yet: no GRPO, the PO is not Closed, or there is no due date (SPEC 3.4). Run again after loading new data.">
+                {waiting === null ? <Loading /> : <WaitingTable lines={waiting} runId={detail.run.id} />}
+              </Section>
             </TabsContent>
             <TabsContent value="nonStandard">
-              <Card>
-                <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-1.5">
-                    <CardTitle>Non-standard price review list</CardTitle>
-                    <CardDescription>
-                      PO lines in the period with a unit price more than {detail.run.settings.price.nonStandardPct}% above or below the item median (item + UoM, all suppliers,
-                      {" "}the period and the {detail.run.settings.price.baseLookbackMonths} months before). They are not scored. Flagging a real price change and excluding lines come in the next release.
-                    </CardDescription>
-                  </div>
-                  <Button variant="outline" size="sm" disabled={!nonStandard?.length} onClick={() => downloadNonStandard(`${detail.run.period}_v${detail.run.version}`, nonStandard ?? [])}><Download /> Download for Excel</Button>
-                </CardHeader>
-                <CardContent>
-                  {nonStandard === null ? <p className="text-sm text-muted-foreground">Loading…</p> : nonStandard.length === 0 ? <p className="text-sm text-muted-foreground">No non-standard price in this run.</p> : (
-                    <PriceTable lines={nonStandard} withSupplier />
-                  )}
-                </CardContent>
-              </Card>
+              <Section title="Non-standard price review list"
+                description={`PO lines in the period with a unit price more than ${detail.run.settings.price.nonStandardPct}% above or below the item median (item + UoM, all suppliers, the period and the ${detail.run.settings.price.baseLookbackMonths} months before). They are not scored. Flagging a real price change and excluding lines come in the next release.`}>
+                {nonStandard === null ? <Loading /> : <NonStandardTable lines={nonStandard} runId={detail.run.id}
+                  onDownload={() => saveCsv(`${detail.run.period}_v${detail.run.version}_non_standard_prices.csv`,
+                    ["vendor_code", "name", "po_no", "line_no", "po_date", "item_code", "uom", "qty", "unit_price", "item_median", "diff_from_median_pct"],
+                    nonStandard.map((l) => [l.vendorCode ?? "", l.name ?? "", l.poNo, l.lineNo, l.poDate, l.itemCode, l.uom, l.qty, l.unitPrice ?? "", l.medianPrice ?? "", l.diffFromMedianPct ?? ""]))} />}
+              </Section>
             </TabsContent>
             <TabsContent value="issues">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Data issues</CardTitle>
-                  <CardDescription>Data the run could not use. Fix the source and run again.</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {detail.issues.length === 0 ? <p className="text-sm text-muted-foreground">No data issues.</p> : (
-                    <ul className="list-disc space-y-1 pl-5 text-sm">{detail.issues.map((i, n) => <li key={n}>{i.message}</li>)}</ul>
-                  )}
-                </CardContent>
-              </Card>
+              <Section title="Data issues" description="Data the run could not use. Fix the source and run again.">
+                <DataTable rows={detail.issues} rowKey={(_, i) => i} label="Data issues" empty="No data issues."
+                  search={(i) => `${i.type} ${i.message}`} searchPlaceholder="Search issues"
+                  columns={[
+                    { id: "type", header: "Type", cell: (i) => <Pill tone="warn" icon={<TriangleAlert />}>{i.type.replaceAll("_", " ")}</Pill>, sort: (i) => i.type },
+                    { id: "message", header: "What happened", cell: (i) => i.message, wrap: true },
+                  ]} />
+              </Section>
             </TabsContent>
           </Tabs>
         </>
       )}
-      {openSupplier && detail && <SupplierDialog runId={detail.run.id} supplier={openSupplier} priceRules={detail.run.settings.price} onClose={() => setOpenSupplier(null)} />}
-    </div>
+    </>
   );
 }
 
-/** Drill-down: one supplier's lines per score, and the lead-time estimates the run used. */
-function SupplierDialog({ runId, supplier, priceRules, onClose }: { runId: number; supplier: SupplierRow; priceRules: RunDetail["run"]["settings"]["price"]; onClose: () => void }) {
-  type Line = DeliveryLine & QualityLine & ReplyLine;
-  const [data, setData] = useState<{ lines: Line[]; estimates: Estimate[] } | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    api<{ lines: Line[]; estimates: Estimate[] }>(`/api/runs?run=${runId}&supplier=${supplier.supplierId}`).then(setData).catch((e) => setError(e.message));
-  }, [runId, supplier.supplierId]);
-  const delivery = data?.lines.filter((l) => l.metric === "delivery") ?? [];
-  const quality = data?.lines.filter((l) => l.metric === "quality") ?? [];
-  const replies = data?.lines.filter((l) => l.metric === "responsiveness") ?? [];
-  const prices = (data?.lines.filter((l) => l.metric === "price") ?? []) as unknown as PriceLine[];
-  const priceCounted = prices.filter((p) => p.status === "counted");
-  const good = delivery.filter((l) => l.points === 1).length;
-  const na = (metric: string) => supplier.naReasons[metric] ?? (supplier.inOr ? "" : "Not in scope");
-  const repliesScored = replies.filter((r) => r.status === "counted");
+function Loading() {
+  return <p className="py-6 text-center text-sm text-muted-foreground">Loading…</p>;
+}
+
+/** A filter chip with its count, as in the reference screen ("All 6", "Shortlist 0"). */
+function Chip({ value, label, count, tone }: { value: string; label: string; count: number; tone?: Tone }) {
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-6xl">
-        <DialogHeader>
-          <DialogTitle>{supplier.name} <span className="font-mono text-sm font-normal text-muted-foreground">{supplier.vendorCode}</span></DialogTitle>
-          <DialogDescription>{supplier.groupName} · PO value {rp(supplier.poValue)} · {num(supplier.grpoLines)} receipt lines</DialogDescription>
-        </DialogHeader>
-        <Message kind="error">{error}</Message>
-        <div className="grid gap-4 sm:grid-cols-4">
-          <Stat label="Delivery" value={score(supplier.delivery)}
-            sub={supplier.delivery === null ? na("delivery") : `${good} of ${supplier.deliveryCounted} lines on time and complete${supplier.deliveryWaiting ? `; ${supplier.deliveryWaiting} not counted yet` : ""}`} />
-          <Stat label="Quality" value={score(supplier.quality)}
-            sub={supplier.quality === null ? na("quality") : quality.length ? `weighted reject rate ${num(quality[0].supplierRatePct)}%` : "goods received, no NCF"} />
-          <Stat label="Responsiveness" value={score(supplier.responsiveness)}
-            sub={supplier.responsiveness === null ? na("responsiveness") : replies.length ? `${repliesScored.reduce((n, r) => n + (r.points ?? 0), 0)} points over ${repliesScored.length} NCFs` : "goods received, no NCF"} />
-          <Stat label="Price" value={score(supplier.price)}
-            sub={supplier.price === null ? na("price") : `${priceCounted.reduce((n, p) => n + (p.points ?? 0), 0)} points over ${priceCounted.length} lines${supplier.priceNonStandard ? `; ${supplier.priceNonStandard} non-standard` : ""}`} />
-        </div>
-        {data === null ? <p className="text-sm text-muted-foreground">Loading…</p> : (
-          <Tabs defaultValue="delivery">
-            <TabsList>
-              <TabsTrigger value="delivery">Delivery ({delivery.length})</TabsTrigger>
-              <TabsTrigger value="quality">Quality ({quality.length})</TabsTrigger>
-              <TabsTrigger value="responsiveness">Responsiveness ({replies.length})</TabsTrigger>
-              <TabsTrigger value="price">Price ({prices.length})</TabsTrigger>
-            </TabsList>
-            <TabsContent value="delivery" className="space-y-3">
-              {data.estimates.length > 0 && (
-                <p className="text-sm text-muted-foreground">
-                  <span className="font-medium text-foreground">Lead-time estimates used: </span>
-                  {data.estimates.map((e) => `${e.itemCode ?? "all items"}: median ${num(e.medianDays)} days over ${e.poCount} POs → ${e.roundedDays} days`).join(" · ")}
-                </p>
-              )}
-              {delivery.length === 0 ? <p className="text-sm text-muted-foreground">No Delivery lines for this supplier in this run.</p> : <LineTable lines={delivery} />}
-            </TabsContent>
-            <TabsContent value="quality">
-              {quality.length === 0 ? <p className="text-sm text-muted-foreground">No item with an NCF return in the period.</p> : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Item</TableHead><TableHead className="text-right">GRPO qty</TableHead><TableHead className="text-right">Returned (NCF)</TableHead>
-                      <TableHead className="text-right">Received</TableHead><TableHead className="text-right">Reject %</TableHead><TableHead className="text-right">POs</TableHead><TableHead>NCFs</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {quality.map((q) => (
-                      <TableRow key={q.itemCode}>
-                        <TableCell className="font-mono text-xs">{q.itemCode}</TableCell>
-                        <TableCell className="text-right tabular-nums">{num(q.grpoQty)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{num(q.returnQty)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{num(q.receivedQty)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{num(q.rejectPct)}%</TableCell>
-                        <TableCell className="text-right tabular-nums">{q.pos}</TableCell>
-                        <TableCell className="text-xs">{q.ncfNos.join(", ")}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">Items received without an NCF count as 0% and are not listed. Reject % = returned ÷ (GRPO qty + returned); the supplier rate weighs each item by its POs.</p>
-            </TabsContent>
-            <TabsContent value="responsiveness">
-              {replies.length === 0 ? <p className="text-sm text-muted-foreground">No NCF sent to this supplier in the period.</p> : (
-                <Table>
-                  <TableHeader>
-                    <TableRow><TableHead>NCF</TableHead><TableHead>Sent</TableHead><TableHead>Reply</TableHead><TableHead className="text-right">Working days</TableHead><TableHead className="text-right">Points</TableHead><TableHead>Note</TableHead></TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {replies.map((r) => (
-                      <TableRow key={r.ncfNo}>
-                        <TableCell className="font-mono text-xs">{r.ncfNo}</TableCell>
-                        <TableCell className="tabular-nums">{r.sentDate}</TableCell>
-                        <TableCell className="tabular-nums">{r.replyDate ?? "–"}</TableCell>
-                        <TableCell className="text-right tabular-nums">{r.workingDays ?? "–"}</TableCell>
-                        <TableCell className="text-right tabular-nums">{r.status === "counted" ? r.points : "not scored yet"}</TableCell>
-                        <TableCell className="text-sm whitespace-normal text-muted-foreground">{r.reason ?? ""}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </TabsContent>
-            <TabsContent value="price">
-              {prices.length === 0 ? <p className="text-sm text-muted-foreground">No IDR PO line in the period.</p> : <PriceTable lines={prices} />}
-              <p className="mt-2 text-xs text-muted-foreground">Base price = average of the item's standard lines (all suppliers) in the nearest earlier month, up to {priceRules.baseLookbackMonths} months back; allowance = {num(priceRules.allowancePctPerMonth)}% per month back. Points per line as set in Settings (default: above the allowance 0, within 1, cheaper 2). Hover a result for the reason.</p>
-            </TabsContent>
-          </Tabs>
-        )}
-      </DialogContent>
-    </Dialog>
+    <TabsTrigger value={value}
+      className="h-8 flex-none rounded-full border bg-card px-3 text-sm data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground group">
+      {label}
+      <span className={`nums ml-1 rounded-full px-1.5 text-xs ${tone === "warn" ? "bg-tone-warn-bg text-tone-warn" : "bg-muted text-muted-foreground"} group-data-[state=active]:bg-primary-foreground/20 group-data-[state=active]:text-primary-foreground`}>
+        {count.toLocaleString("id-ID")}
+      </span>
+    </TabsTrigger>
   );
 }
 
-const WHY_LABEL: Record<string, string> = { non_standard: "Non-standard", few_purchases: "Too few purchases", no_base: "No base price", no_value: "No qty or value" };
-/** Price lines: unit price against the item median, then (supplier view) against the base month. */
-function PriceTable({ lines, withSupplier = false }: { lines: PriceLine[]; withSupplier?: boolean }) {
-  const pct = (v?: number) => (v === undefined ? "–" : `${v > 0 ? "+" : ""}${num(v)}%`);
+function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          {withSupplier && <TableHead>Supplier</TableHead>}
-          <TableHead>PO</TableHead><TableHead>PO date</TableHead><TableHead>Item</TableHead>
-          {withSupplier && <TableHead className="text-right">Qty</TableHead>}
-          <TableHead className="text-right">Unit price</TableHead><TableHead className="text-right">Item median</TableHead><TableHead className="text-right">vs median</TableHead>
-          {!withSupplier && <><TableHead className="text-right">Base price</TableHead><TableHead className="text-right">Change</TableHead><TableHead className="text-right">Allowance</TableHead><TableHead>Result</TableHead></>}
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {lines.map((l) => (
-          <TableRow key={`${l.poNo}-${l.lineNo}`}>
-            {withSupplier && <TableCell><span className="font-mono text-xs">{l.vendorCode}</span> {l.name}</TableCell>}
-            <TableCell className="font-mono text-xs">{l.poNo}/{l.lineNo}</TableCell>
-            <TableCell className="tabular-nums">{l.poDate}</TableCell>
-            <TableCell><span className="font-mono text-xs">{l.itemCode}</span> <span className="text-muted-foreground">{l.uom}</span></TableCell>
-            {withSupplier && <TableCell className="text-right tabular-nums">{num(l.qty)}</TableCell>}
-            <TableCell className="text-right tabular-nums">{l.unitPrice === undefined ? "–" : num(l.unitPrice)}</TableCell>
-            <TableCell className="text-right tabular-nums">{l.medianPrice === undefined ? "–" : num(l.medianPrice)}</TableCell>
-            <TableCell className={`text-right tabular-nums ${l.status === "non_standard" ? "font-medium text-amber-700" : ""}`}>{pct(l.diffFromMedianPct)}</TableCell>
-            {!withSupplier && <>
-              <TableCell className="text-right tabular-nums" title={l.baseMonth ? `Average of ${l.baseLines} standard lines in ${l.baseMonth}` : undefined}>
-                {l.baseMonth ? <>{num(l.basePrice!)} <span className="text-xs text-muted-foreground">{l.baseMonth}</span></> : "–"}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">{pct(l.changePct)}</TableCell>
-              <TableCell className="text-right tabular-nums">{l.allowancePct === undefined ? "–" : `${num(l.allowancePct)}%`}</TableCell>
-              <TableCell title={l.reason} className={l.status === "counted" ? "tabular-nums" : "text-muted-foreground"}>
-                {l.status === "counted" ? `${l.points} pt${l.points === 1 ? "" : "s"}` : WHY_LABEL[l.why ?? ""] ?? "Not scored"}
-              </TableCell>
-            </>}
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
-
-function LineTable({ lines, withSupplier = false }: { lines: DeliveryLine[]; withSupplier?: boolean }) {
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          {withSupplier && <TableHead>Vendor</TableHead>}
-          <TableHead>PO</TableHead><TableHead>Item</TableHead><TableHead>PO date</TableHead><TableHead>Required</TableHead>
-          <TableHead>Lead time</TableHead><TableHead>Due</TableHead>
-          <TableHead className="text-right">Ordered</TableHead><TableHead className="text-right">By due</TableHead><TableHead>Result</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {lines.map((l, i) => (
-          <TableRow key={i}>
-            {withSupplier && <TableCell className="font-mono text-xs" title={l.name}>{l.vendorCode}</TableCell>}
-            <TableCell className="whitespace-nowrap">{l.poNo} <span className="text-muted-foreground">/{l.lineNo}</span></TableCell>
-            <TableCell className="font-mono text-xs">{l.itemCode}</TableCell>
-            <TableCell className="tabular-nums">{l.poDate}</TableCell>
-            <TableCell className="tabular-nums">{l.requiredDate ?? "–"}</TableCell>
-            <TableCell className="whitespace-nowrap">{l.leadTimeDays === null ? "–" : `${l.leadTimeDays} d`} <span className="text-xs text-muted-foreground">{SOURCE_LABELS[l.leadTimeSource] ?? l.leadTimeSource}</span></TableCell>
-            <TableCell className="tabular-nums">{l.dueDate ?? "–"}</TableCell>
-            <TableCell className="text-right tabular-nums">{num(l.qtyOrdered)}</TableCell>
-            <TableCell className="text-right tabular-nums">{l.qtyByDue === null ? "–" : `${num(l.qtyByDue)} (${num(l.pctByDue ?? 0)}%)`}</TableCell>
-            <TableCell className="whitespace-normal">
-              {l.status === "not_counted_yet"
-                ? <span className="text-amber-800">Not counted yet: {l.reason}</span>
-                : l.points === 1 ? <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">On time and complete</Badge>
-                : <Badge variant="outline" className="border-red-200 bg-red-50 text-red-700">Late or short</Badge>}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+        <CardDescription>{description}</CardDescription>
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
   );
 }
 
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="space-y-1">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="text-2xl font-semibold tabular-nums">{value}</div>
-      {sub && <div className="text-xs text-muted-foreground tabular-nums">{sub}</div>}
+      <div className="text-sm text-muted-foreground">{label}</div>
+      <div className="nums text-2xl font-semibold tracking-tight">{value}</div>
+      {sub && <div className="nums text-xs text-muted-foreground">{sub}</div>}
     </div>
   );
 }
 
-function YesNo({ v }: { v: boolean }) {
-  return v ? <span className="text-emerald-700">Yes</span> : <span className="text-muted-foreground">No</span>;
-}
-
-function SupplierTable({ rows, empty, caption, action, onOpen }: { rows: SupplierRow[]; empty: string; caption: string; action?: ReactNode; onOpen: (r: SupplierRow) => void }) {
+/** How each score spreads over the suppliers in scope: good / watch / poor / n/a, as one stacked bar per score. */
+function ScoreSpread({ rows, settings, rule }: { rows: SupplierRow[]; settings: RunSettings; rule: Rule }) {
+  if (rows.length === 0) return null;
+  const tones: Tone[] = ["good", "warn", "bad", "neutral"];
   return (
     <Card>
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardDescription>{caption}</CardDescription>
-        {action}
+      <CardHeader>
+        <CardTitle>Scores across the {num(rows.length)} suppliers in scope ({rule})</CardTitle>
+        <CardDescription>
+          Good at or above grade B ({settings.gradeBands.B ?? 80}), watch from grade D ({settings.gradeBands.D ?? 60}), poor below; n/a has no data yet. Grades themselves come with the total in the next release.
+        </CardDescription>
       </CardHeader>
-      <CardContent>
-        {rows.length === 0 ? <p className="text-sm text-muted-foreground">{empty}</p> : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Vendor</TableHead><TableHead>Name</TableHead><TableHead>Vendor group</TableHead>
-                <TableHead className="text-right">PO value</TableHead><TableHead className="text-right">Receipt lines</TableHead>
-                <TableHead>AND</TableHead><TableHead>OR</TableHead><TableHead className="text-right">Delivery</TableHead><TableHead className="text-right">Quality</TableHead><TableHead className="text-right">Resp.</TableHead><TableHead className="text-right">Price</TableHead><TableHead>Reason</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((r) => (
-                <TableRow key={r.supplierId}>
-                  <TableCell className="font-mono text-xs">{r.vendorCode}</TableCell>
-                  <TableCell>
-                    <button type="button" className="text-left underline-offset-4 hover:underline" onClick={() => onOpen(r)}>{r.name}</button>
-                  </TableCell>
-                  <TableCell>{r.groupName}</TableCell>
-                  <TableCell className="text-right tabular-nums">{rp(r.poValue)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{num(r.grpoLines)}</TableCell>
-                  <TableCell><YesNo v={r.inAnd} /></TableCell>
-                  <TableCell><YesNo v={r.inOr} /></TableCell>
-                  <TableCell className="text-right tabular-nums" title={r.delivery === null ? r.naReasons?.delivery : `${r.deliveryCounted} lines counted`}>
-                    {r.inOr ? score(r.delivery) : ""}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums" title={r.quality === null ? r.naReasons?.quality : undefined}>{r.inOr ? score(r.quality) : ""}</TableCell>
-                  <TableCell className="text-right tabular-nums" title={r.responsiveness === null ? r.naReasons?.responsiveness : undefined}>{r.inOr ? score(r.responsiveness) : ""}</TableCell>
-                  <TableCell className="text-right tabular-nums" title={r.price === null ? r.naReasons?.price : r.priceNonStandard ? `${r.priceNonStandard} non-standard lines not scored` : undefined}>{r.inOr ? score(r.price) : ""}</TableCell>
-                  <TableCell className="max-w-sm text-sm whitespace-normal text-muted-foreground">{r.reason ?? ""}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
+      <CardContent className="grid gap-4 md:grid-cols-2">
+        {METRICS.map((m) => {
+          const counts = Object.fromEntries(tones.map((t) => [t, 0])) as Record<Tone, number>;
+          for (const r of rows) counts[scoreTone(r[m.id], settings.gradeBands)]++;
+          const scored = rows.map((r) => r[m.id]).filter((v): v is number => v !== null);
+          const avg = scored.length ? scored.reduce((a, b) => a + b, 0) / scored.length : null;
+          return (
+            <div key={m.id} className="space-y-2" data-metric={m.id}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-medium">{m.label}</span>
+                <span className="nums text-xs text-muted-foreground">average {avg === null ? "n/a" : fmt(avg, 1)}</span>
+              </div>
+              <div className="flex h-2.5 overflow-hidden rounded-full bg-muted" role="img"
+                aria-label={tones.map((t) => `${counts[t]} ${TONE_WORD[t]}`).join(", ")}>
+                {tones.map((t) => counts[t] > 0 && (
+                  <div key={t} className={TONE_BAR[t]} style={{ width: `${(counts[t] / rows.length) * 100}%` }} title={`${counts[t]} ${TONE_WORD[t]}`} />
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                {tones.map((t) => (
+                  <span key={t} className="nums inline-flex items-center gap-1.5">
+                    <span className={`size-2 rounded-full ${TONE_BAR[t]}`} />{TONE_WORD[t]} {counts[t]}
+                  </span>
+                ))}
+              </div>
+            </div>
+          );
+        })}
       </CardContent>
     </Card>
+  );
+}
+
+function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = false }: {
+  rows: SupplierRow[]; detail: RunDetail; onOpen: (r: SupplierRow) => void; empty: string; caption: string; toolbar?: ReactNode; out?: boolean;
+}) {
+  const bands = detail.run.settings.gradeBands;
+  const scoreCols: Column<SupplierRow>[] = METRICS.map((m) => ({
+    id: m.id, header: m.id === "responsiveness" ? "Resp." : m.label, align: "center" as const, sort: (r: SupplierRow) => r[m.id],
+    cell: (r: SupplierRow) => (r.inOr ? <ScorePill value={r[m.id]} bands={bands} reason={r.naReasons?.[m.id]} /> : null),
+  }));
+  const columns: Column<SupplierRow>[] = [
+    {
+      id: "supplier", header: "Supplier", sort: (r) => r.name,
+      cell: (r) => (
+        <a href={supplierHref(detail.run.id, r.supplierId)} className="group flex items-center gap-3">
+          <Avatar name={r.name} />
+          <span className="min-w-0 leading-tight">
+            <span className="block truncate font-medium group-hover:underline">{r.name}</span>
+            <span className="block text-xs text-muted-foreground"><span className="font-mono">{r.vendorCode}</span> · {r.groupName}</span>
+          </span>
+        </a>
+      ),
+    },
+    { id: "po", header: "PO value", align: "right", sort: (r) => r.poValue, cell: (r) => <span className="nums">{rp(r.poValue)}</span> },
+    { id: "grpo", header: "Receipt lines", align: "right", sort: (r) => r.grpoLines, cell: (r) => <span className="nums">{num(r.grpoLines)}</span> },
+    { id: "scope", header: "Scope", cell: (r) => <ScopePill row={r} rule={detail.run.scopeRule} /> },
+    ...(out
+      ? [{ id: "reason", header: "Reason", wrap: true, cell: (r: SupplierRow) => <span className="text-muted-foreground">{r.reason ?? ""}</span> }]
+      : [...scoreCols, {
+        id: "flags", header: "Flags", sort: (r: SupplierRow) => r.priceNonStandard + r.deliveryWaiting,
+        cell: (r: SupplierRow) => (
+          <div className="flex gap-1">
+            {r.priceNonStandard > 0 && <Pill tone="warn" icon={<Flag />} title={`${r.priceNonStandard} non-standard price lines on the review list`} className="nums">{r.priceNonStandard}</Pill>}
+            {r.deliveryWaiting > 0 && <Pill tone="neutral" title={`${r.deliveryWaiting} Delivery lines not counted yet`} className="nums">{r.deliveryWaiting} waiting</Pill>}
+          </div>
+        ),
+      }]),
+    { id: "open", header: <span className="sr-only">Open</span>, cell: (r) => (
+      <Button variant="ghost" size="icon-sm" aria-label={`Open ${r.name}`} onClick={() => onOpen(r)}><ChevronRight /></Button>
+    ) },
+  ];
+  return (
+    <Card>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">{caption}</p>
+        <DataTable rows={rows} columns={columns} rowKey={(r) => r.supplierId} empty={empty} label={caption} toolbar={toolbar}
+          search={(r) => `${r.name} ${r.vendorCode} ${r.groupName}`} searchPlaceholder="Search supplier, code or group" />
+      </CardContent>
+    </Card>
+  );
+}
+
+function WaitingTable({ lines, runId }: { lines: DeliveryLine[]; runId: number }) {
+  return (
+    <DataTable rows={lines} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Lines not counted yet" empty="Every line due in the period is counted."
+      search={(l) => `${l.vendorCode} ${l.name} ${l.poNo} ${l.itemCode}`} searchPlaceholder="Search supplier, PO or item"
+      columns={[
+        { id: "supplier", header: "Supplier", sort: (l) => l.name ?? "", cell: (l) => (
+          <a className="hover:underline" href={supplierHref(runId, l.supplierId!)}><span className="font-mono text-xs text-muted-foreground">{l.vendorCode}</span> {l.name}</a>
+        ) },
+        { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
+        { id: "item", header: "Item", cell: (l) => <span className="font-mono text-xs">{l.itemCode}</span> },
+        { id: "due", header: "Due", sort: (l) => l.dueDate, cell: (l) => <span className="nums">{l.dueDate ?? "–"}</span> },
+        { id: "result", header: "Result", cell: (l) => <DeliveryResult line={l} /> },
+        { id: "reason", header: "Why", wrap: true, cell: (l) => <span className="text-muted-foreground">{l.reason?.replace(/^Not counted yet: /, "") ?? ""}</span> },
+      ]} />
+  );
+}
+
+function NonStandardTable({ lines, runId, onDownload }: { lines: PriceLine[]; runId: number; onDownload: () => void }) {
+  return (
+    <DataTable rows={lines} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Non-standard prices" empty="No non-standard price in this run."
+      search={(l) => `${l.vendorCode} ${l.name} ${l.poNo} ${l.itemCode}`} searchPlaceholder="Search supplier, PO or item"
+      toolbar={<Button variant="outline" size="sm" className="bg-card" disabled={lines.length === 0} onClick={onDownload}><Download /> Download for Excel</Button>}
+      columns={[
+        { id: "supplier", header: "Supplier", sort: (l) => l.name ?? "", cell: (l) => (
+          <a className="hover:underline" href={supplierHref(runId, l.supplierId!)}><span className="font-mono text-xs text-muted-foreground">{l.vendorCode}</span> {l.name}</a>
+        ) },
+        { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
+        { id: "date", header: "PO date", sort: (l) => l.poDate, cell: (l) => <span className="nums">{l.poDate}</span> },
+        { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <><span className="font-mono text-xs">{l.itemCode}</span> <span className="text-muted-foreground">{l.uom}</span></> },
+        { id: "qty", header: "Qty", align: "right", sort: (l) => l.qty, cell: (l) => <span className="nums">{fmt(l.qty)}</span> },
+        { id: "unit", header: "Unit price", align: "right", sort: (l) => l.unitPrice ?? null, cell: (l) => <span className="nums">{l.unitPrice === undefined ? "–" : fmt(l.unitPrice)}</span> },
+        { id: "median", header: "Item median", align: "right", cell: (l) => <span className="nums">{l.medianPrice === undefined ? "–" : fmt(l.medianPrice)}</span> },
+        { id: "diff", header: "vs median", align: "right", sort: (l) => Math.abs(l.diffFromMedianPct ?? 0), cell: (l) => (
+          <Pill tone="warn" icon={<Flag />} className="nums">{l.diffFromMedianPct === undefined ? "–" : `${l.diffFromMedianPct > 0 ? "+" : ""}${fmt(l.diffFromMedianPct)}%`}</Pill>
+        ) },
+      ]} />
   );
 }

@@ -61,8 +61,8 @@ const toNumber = (s: string): number | null => (s.trim() === "" ? null : Number(
 
 function StatusBadge({ status }: { status: "draft" | "approved" }) {
   return status === "approved"
-    ? <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700"><ShieldCheck /> Approved</Badge>
-    : <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800"><Pencil /> Draft</Badge>;
+    ? <Badge variant="outline" className="border-tone-good-border bg-tone-good-bg text-tone-good"><ShieldCheck /> Approved</Badge>
+    : <Badge variant="outline" className="border-tone-warn-border bg-tone-warn-bg text-tone-warn"><Pencil /> Draft</Badge>;
 }
 
 export function SettingsScreen({ role }: { role: Role }) {
@@ -233,19 +233,19 @@ export function SettingsScreen({ role }: { role: Role }) {
       )}
 
       {detail && detail.status === "draft" && (detail.missing.length > 0 ? (
-        <Alert className="border-amber-300 bg-amber-50 text-amber-900">
-          <TriangleAlert className="text-amber-600" />
+        <Alert className="border-tone-warn-border bg-tone-warn-bg text-tone-warn">
+          <TriangleAlert className="text-tone-warn" />
           <AlertTitle>Not ready for approval</AlertTitle>
-          <AlertDescription className="text-amber-900">
+          <AlertDescription className="text-tone-warn">
             <p>These are still open decisions for the owner. Fill them in before the Div. Head can approve:</p>
             <ul className="list-disc pl-5">{detail.missing.map((m) => <li key={m}>{m}</li>)}</ul>
           </AlertDescription>
         </Alert>
       ) : (
-        <Alert className="border-emerald-200 bg-emerald-50 text-emerald-900">
-          <CircleCheck className="text-emerald-600" />
+        <Alert className="border-tone-good-border bg-tone-good-bg text-tone-good">
+          <CircleCheck className="text-tone-good" />
           <AlertTitle>Ready for approval</AlertTitle>
-          <AlertDescription className="text-emerald-900">Everything is filled in. The Purchasing Div. Head can approve these settings.</AlertDescription>
+          <AlertDescription className="text-tone-good">Everything is filled in. The Purchasing Div. Head can approve these settings.</AlertDescription>
         </Alert>
       ))}
       {detail && detail.status === "approved" && (
@@ -530,7 +530,7 @@ export function SettingsScreen({ role }: { role: Role }) {
                         <TableCell className="font-medium">{r.name}</TableCell>
                         <TableCell>{TARGET_LABELS[r.target as keyof typeof TARGET_LABELS] ?? r.target}</TableCell>
                         <TableCell className="max-w-xs truncate" title={describeCondition(r.condition)}>{describeCondition(r.condition)}</TableCell>
-                        <TableCell>{r.action === "hold_from_scoring" ? <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">Hold from scoring</Badge> : "Mark"}</TableCell>
+                        <TableCell>{r.action === "hold_from_scoring" ? <Badge variant="outline" className="border-tone-warn-border bg-tone-warn-bg text-tone-warn">Hold from scoring</Badge> : "Mark"}</TableCell>
                         <TableCell>{r.active ? "Yes" : "No"}</TableCell>
                         {editable && (
                           <TableCell className="text-right whitespace-nowrap">
@@ -553,7 +553,7 @@ export function SettingsScreen({ role }: { role: Role }) {
 
           {editable && (
             <div className="sticky bottom-0 z-10 -mx-1 flex items-center justify-end gap-3 border-t bg-background/95 px-1 py-3 backdrop-blur">
-              {dirty ? <span className="text-sm text-amber-700">Unsaved changes in the values</span> : <span className="text-sm text-muted-foreground">Values saved</span>}
+              {dirty ? <span className="text-sm text-tone-warn">Unsaved changes in the values</span> : <span className="text-sm text-muted-foreground">Values saved</span>}
               <Button variant="outline" disabled={!dirty || busy} onClick={() => show(detail)}><X /> Undo changes</Button>
               <Button disabled={!dirty || busy} onClick={() => void act({ action: "saveParameters", setId: detail.id, parameters: withBuckets(form, bucketsText) }, "Values saved.")}>
                 <Save /> Save values
@@ -819,7 +819,7 @@ function PreviewText({ preview }: { preview: Preview }): ReactNode {
     <div className="space-y-1">
       <p>Matches <strong>{num(preview.poLines ?? 0)}</strong> PO lines from <strong>{num(preview.suppliers ?? 0)}</strong> suppliers in this period.</p>
       {(preview.unknown?.length ?? 0) > 0 && (
-        <p className="text-amber-800">Not loaded yet (check the code or upload the master data): {preview.unknown!.join(", ")}</p>
+        <p className="text-tone-warn">Not loaded yet (check the code or upload the master data): {preview.unknown!.join(", ")}</p>
       )}
     </div>
   );

@@ -165,6 +165,10 @@ describe.skipIf(!TEST_DATABASE_URL)("Price in a run (/api/runs)", () => {
     const prices = drill.lines.filter((l: { metric: string }) => l.metric === "price");
     expect(prices).toHaveLength(4);
     expect(prices[0]).toMatchObject({ status: "counted", baseMonth: "2026-12", monthsBack: 2, basePrice: 1000, allowancePct: 1 });
+    // The supplier page gets the run, its settings (grade bands for the colours) and the supplier's own row.
+    expect(drill.supplier).toMatchObject({ vendorCode: "VCHEAP", price: 87.5, priceNonStandard: 0 });
+    expect(drill.run).toMatchObject({ id, period: "2027-H1", status: "draft", settings: { gradeBands: { A: 90, B: 80, C: 70, D: 60 } } });
+    expect((await GET(req(`/api/runs?run=${id}&supplier=999999`, { cookie: evaluator }))).status).toBe(404);
 
     // A buyer sees locked runs only: the review list of a draft run answers "does not exist".
     expect((await GET(req(`/api/runs?run=${id}&lines=non_standard`, { cookie: buyer }))).status).toBe(404);

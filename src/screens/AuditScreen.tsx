@@ -1,11 +1,11 @@
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { api } from "../api";
 import { Message, PageHeader, when } from "@/components/page";
-import { Badge } from "@/components/ui/badge";
+import { DataTable } from "@/components/data-table";
+import { Pill } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 interface Entry {
   id: string;
@@ -59,46 +59,27 @@ export function AuditScreen() {
       <Message kind="error">{error}</Message>
       <Card>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow><TableHead className="w-8" /><TableHead>When</TableHead><TableHead>Who</TableHead><TableHead>Action</TableHead><TableHead>Record</TableHead></TableRow>
-            </TableHeader>
-            <TableBody>
-              {entries.map((e) => (
-                <Fragment key={e.id}>
-                  <TableRow className="cursor-pointer" onClick={() => setOpen(open === e.id ? null : e.id)}>
-                    <TableCell>
-                      <Button variant="ghost" size="icon-xs" aria-label={open === e.id ? "Hide before / after" : "Show before / after"}>
-                        {open === e.id ? <ChevronDown /> : <ChevronRight />}
-                      </Button>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">{when(e.at, true)}</TableCell>
-                    <TableCell>{e.user}</TableCell>
-                    <TableCell><Badge variant="secondary" className="font-mono">{e.action}</Badge></TableCell>
-                    <TableCell className="text-muted-foreground">{e.entity} {e.entity_id}</TableCell>
-                  </TableRow>
-                  {open === e.id && (
-                    <TableRow className="bg-muted/50 hover:bg-muted/50">
-                      <TableCell colSpan={5}>
-                        <div className="grid gap-4 md:grid-cols-2">
-                          <Json title="Before" value={e.before} />
-                          <Json title="After" value={e.after} />
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </Fragment>
-              ))}
-              {entries.length === 0 && (
-                <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">No entries yet.</TableCell></TableRow>
-              )}
-            </TableBody>
-          </Table>
-          {more && (
-            <div className="mt-4 flex justify-center">
-              <Button variant="outline" onClick={() => void load(entries[entries.length - 1]?.id)}>Show older</Button>
-            </div>
-          )}
+          <DataTable rows={entries} rowKey={(e) => e.id} label="Audit trail" empty="No entries yet." pageSize={20}
+            search={(e) => `${e.user} ${e.action} ${e.entity} ${e.entity_id ?? ""}`} searchPlaceholder="Search who, action or record"
+            toolbar={more && <Button variant="outline" size="sm" className="bg-card" onClick={() => void load(entries[entries.length - 1]?.id)}>Load older entries</Button>}
+            onRowClick={(e) => setOpen(open === e.id ? null : e.id)}
+            expand={(e) => open === e.id ? (
+              <div className="grid gap-4 md:grid-cols-2">
+                <Json title="Before" value={e.before} />
+                <Json title="After" value={e.after} />
+              </div>
+            ) : null}
+            columns={[
+              { id: "open", header: <span className="sr-only">Details</span>, className: "w-8", cell: (e) => (
+                <Button variant="ghost" size="icon-xs" aria-label={open === e.id ? "Hide before / after" : "Show before / after"}>
+                  {open === e.id ? <ChevronDown /> : <ChevronRight />}
+                </Button>
+              ) },
+              { id: "at", header: "When", sort: (e) => e.at, cell: (e) => <span className="nums">{when(e.at, true)}</span> },
+              { id: "user", header: "Who", sort: (e) => e.user, cell: (e) => e.user },
+              { id: "action", header: "Action", sort: (e) => e.action, cell: (e) => <Pill tone="neutral" className="font-mono">{e.action}</Pill> },
+              { id: "record", header: "Record", cell: (e) => <span className="text-muted-foreground">{e.entity} <span className="font-mono">{e.entity_id}</span></span> },
+            ]} />
         </CardContent>
       </Card>
     </>

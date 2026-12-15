@@ -20,9 +20,9 @@ export function Message({ kind, children }: { kind: "error" | "success"; childre
   if (!children) return null;
   const error = kind === "error";
   return (
-    <Alert variant={error ? "destructive" : "default"} className={error ? "" : "border-emerald-200 bg-emerald-50 text-emerald-900"}>
-      {error ? <CircleAlert /> : <CircleCheck className="text-emerald-600" />}
-      <AlertDescription className={error ? "" : "text-emerald-900"}>{children}</AlertDescription>
+    <Alert variant={error ? "destructive" : "default"} className={error ? "" : "border-tone-good-border bg-tone-good-bg text-tone-good"}>
+      {error ? <CircleAlert /> : <CircleCheck className="text-tone-good" />}
+      <AlertDescription className={error ? "" : "text-tone-good"}>{children}</AlertDescription>
     </Alert>
   );
 }

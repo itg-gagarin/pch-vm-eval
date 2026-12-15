@@ -50,10 +50,10 @@ export function LoginScreen({ login, onSignedIn }: { login: LoginInfo; onSignedI
               <CardDescription>Choose a made-up user. Each one has a different role.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <Alert className="border-amber-300 bg-amber-50 text-amber-900">
+              <Alert className="border-tone-warn-border bg-tone-warn-bg text-tone-warn">
                 <FlaskConical />
                 <AlertTitle>{login.showcaseUntil ? `Showcase until ${login.showcaseUntil}` : "Dummy login"}</AlertTitle>
-                <AlertDescription className="text-amber-900/80">
+                <AlertDescription className="text-tone-warn">
                   No password; made-up data only. The company login replaces this before go-live.
                 </AlertDescription>
               </Alert>

@@ -1,12 +1,14 @@
 // Upload and preview (F-01; REQ-001 to REQ-006). Evaluators upload; the log below is for every
 // role that may read data. Flow: choose the data type, pick a CSV file, Preview, then Save or Discard.
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Download, FileSpreadsheet, ListChecks, Save, X } from "lucide-react";
 import { api, ApiError } from "../api";
 import { LOAD_ORDER, MAX_FILE_CHARS, TEMPLATES, templateHeader, type DataType } from "../../api/_lib/uploads/templates";
 import { Message, PageHeader, num, when } from "@/components/page";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { DataTable } from "@/components/data-table";
+import { Pill } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -54,11 +56,11 @@ const TABLE_LABELS: Record<string, string> = {
 
 function StatusBadge({ status }: { status: string }) {
   switch (status) {
-    case "saved": return <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">Saved</Badge>;
-    case "failed": return <Badge variant="destructive">Rejected</Badge>;
-    case "preview": return <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">Preview (not saved)</Badge>;
-    case "discarded": return <Badge variant="secondary">Discarded</Badge>;
-    default: return <Badge variant="outline">{status}</Badge>;
+    case "saved": return <Pill tone="good">Saved</Pill>;
+    case "failed": return <Pill tone="bad">Rejected</Pill>;
+    case "preview": return <Pill tone="warn">Preview (not saved)</Pill>;
+    case "discarded": return <Pill tone="neutral">Discarded</Pill>;
+    default: return <Pill tone="neutral">{status}</Pill>;
   }
 }
 
@@ -248,45 +250,24 @@ export function UploadScreen({ canUpload }: { canUpload: boolean }) {
           <CardDescription>Every upload, saved or not, newest first.</CardDescription>
         </CardHeader>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>#</TableHead><TableHead>When</TableHead><TableHead>Who</TableHead><TableHead>Data</TableHead>
-                <TableHead>File</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Clean rows</TableHead><TableHead>Errors</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {log.map((b) => (
-                <Fragment key={b.id}>
-                  <TableRow>
-                    <TableCell className="text-muted-foreground">{b.id}</TableCell>
-                    <TableCell className="whitespace-nowrap">{when(b.started_at)}</TableCell>
-                    <TableCell>{b.created_by}</TableCell>
-                    <TableCell>{b.data_type === "ncf" ? "NCF" : TEMPLATES[b.data_type].label}</TableCell>
-                    <TableCell className="max-w-48 truncate" title={b.file_name ?? b.channel}>{b.file_name ?? b.channel}</TableCell>
-                    <TableCell><StatusBadge status={b.status} /></TableCell>
-                    <TableCell className="text-right tabular-nums">{num(b.rows_ok)} of {num(b.rows_total)}</TableCell>
-                    <TableCell>
-                      {b.rows_error > 0 || b.status === "failed" ? (
-                        <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => void showLogErrors(b.id)}>
-                          {openLog === b.id ? <ChevronDown /> : <ChevronRight />}
-                          {openLog === b.id ? "Hide" : `Show (${num(b.rows_error)} ${b.rows_error === 1 ? "row" : "rows"})`}
-                        </Button>
-                      ) : <span className="text-muted-foreground">None</span>}
-                    </TableCell>
-                  </TableRow>
-                  {openLog === b.id && (
-                    <TableRow className="bg-muted/50 hover:bg-muted/50" data-detail>
-                      <TableCell colSpan={8}><ErrorTable errors={logErrors} /></TableCell>
-                    </TableRow>
-                  )}
-                </Fragment>
-              ))}
-              {log.length === 0 && (
-                <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">No uploads yet.</TableCell></TableRow>
-              )}
-            </TableBody>
-          </Table>
+          <DataTable rows={log} rowKey={(b) => b.id} label="Upload log" empty="No uploads yet."
+            search={(b) => `${b.id} ${b.created_by} ${b.file_name ?? b.channel} ${b.data_type} ${b.status}`} searchPlaceholder="Search file, person or data"
+            expand={(b) => (openLog === b.id ? <ErrorTable errors={logErrors} /> : null)}
+            columns={[
+              { id: "id", header: "#", sort: (b) => Number(b.id), cell: (b) => <span className="nums text-muted-foreground">{b.id}</span> },
+              { id: "when", header: "When", sort: (b) => b.started_at, cell: (b) => <span className="nums">{when(b.started_at)}</span> },
+              { id: "who", header: "Who", sort: (b) => b.created_by, cell: (b) => b.created_by },
+              { id: "data", header: "Data", sort: (b) => b.data_type, cell: (b) => (b.data_type === "ncf" ? "NCF" : TEMPLATES[b.data_type].label) },
+              { id: "file", header: "File", cell: (b) => <span className="block max-w-48 truncate" title={b.file_name ?? b.channel}>{b.file_name ?? b.channel}</span> },
+              { id: "status", header: "Status", sort: (b) => b.status, cell: (b) => <StatusBadge status={b.status} /> },
+              { id: "rows", header: "Clean rows", align: "right", sort: (b) => b.rows_ok, cell: (b) => <span className="nums">{num(b.rows_ok)} of {num(b.rows_total)}</span> },
+              { id: "errors", header: "Errors", cell: (b) => (b.rows_error > 0 || b.status === "failed" ? (
+                <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => void showLogErrors(b.id)}>
+                  {openLog === b.id ? <ChevronDown /> : <ChevronRight />}
+                  {openLog === b.id ? "Hide" : `Show (${num(b.rows_error)} ${b.rows_error === 1 ? "row" : "rows"})`}
+                </Button>
+              ) : <span className="text-muted-foreground">None</span>) },
+            ]} />
         </CardContent>
       </Card>
     </>
@@ -294,7 +275,7 @@ export function UploadScreen({ canUpload }: { canUpload: boolean }) {
 }
 
 function Stat({ label, value, tone }: { label: string; value: number; tone?: "good" | "bad" }) {
-  const color = tone === "good" ? "text-emerald-600" : tone === "bad" && value > 0 ? "text-destructive" : "";
+  const color = tone === "good" ? "text-tone-good" : tone === "bad" && value > 0 ? "text-tone-bad" : "";
   return (
     <div className="rounded-lg border bg-background p-4">
       <div className="text-xs text-muted-foreground">{label}</div>
@@ -405,19 +386,12 @@ function PreviewReport({ report: r, busy, onSave, onDiscard }: { report: Report;
 
 function ErrorTable({ errors }: { errors: RowError[] }) {
   return (
-    <Table>
-      <TableHeader>
-        <TableRow><TableHead className="w-16">Row</TableHead><TableHead className="w-40">Column</TableHead><TableHead>Problem</TableHead></TableRow>
-      </TableHeader>
-      <TableBody>
-        {errors.map((e, i) => (
-          <TableRow key={i}>
-            <TableCell className="tabular-nums">{e.rowNo}</TableCell>
-            <TableCell className="font-mono text-xs">{e.column ?? ""}</TableCell>
-            <TableCell className="whitespace-normal">{e.message}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <DataTable rows={errors} rowKey={(_, i) => i} label="Row errors" empty="No row errors." maxHeight="24rem"
+      search={(e) => `${e.rowNo} ${e.column ?? ""} ${e.message}`} searchPlaceholder="Search errors"
+      columns={[
+        { id: "row", header: "Row", className: "w-16", sort: (e) => e.rowNo, cell: (e) => <span className="nums">{e.rowNo}</span> },
+        { id: "col", header: "Column", className: "w-40", sort: (e) => e.column ?? "", cell: (e) => <span className="font-mono text-xs">{e.column ?? ""}</span> },
+        { id: "msg", header: "Problem", wrap: true, cell: (e) => e.message },
+      ]} />
   );
 }

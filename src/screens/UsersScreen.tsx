@@ -4,13 +4,14 @@ import { api } from "../api";
 import { ROLES, ROLE_LABELS, type Role } from "../../api/_lib/permissions";
 import type { User } from "../App";
 import { Message, PageHeader } from "@/components/page";
-import { Badge } from "@/components/ui/badge";
+import { DataTable } from "@/components/data-table";
+import { Pill } from "@/components/status";
+import { Avatar } from "./runs/shared";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 interface Row {
   id: string;
@@ -97,42 +98,29 @@ export function UsersScreen({ me }: { me: User }) {
           <CardDescription>{rows.filter((r) => !r.removed).length} active, {rows.filter((r) => r.removed).length} removed.</CardDescription>
         </CardHeader>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow><TableHead>Name</TableHead><TableHead>Email</TableHead><TableHead>Role</TableHead><TableHead>Status</TableHead><TableHead className="text-right" /></TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((u) => (
-                <TableRow key={u.id} className={u.removed ? "text-muted-foreground" : ""}>
-                  <TableCell className="font-medium">
-                    {u.name}{String(me.id) === String(u.id) && <span className="ml-1 text-muted-foreground">(you)</span>}
-                  </TableCell>
-                  <TableCell>{u.email}</TableCell>
-                  <TableCell>
-                    <RoleSelect
-                      value={u.role}
-                      disabled={u.removed}
-                      label={`Role of ${u.name}`}
-                      onChange={(role) => void run(() => api("/api/users", { method: "PATCH", body: { id: Number(u.id), role } }), "Role changed.")}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {u.removed ? <Badge variant="secondary">Removed</Badge> : <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">Active</Badge>}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      variant={u.removed ? "outline" : "ghost"}
-                      size="sm"
-                      className={u.removed ? "" : "text-destructive hover:text-destructive"}
-                      onClick={() => void run(() => api("/api/users", { method: "PATCH", body: { id: Number(u.id), removed: !u.removed } }), u.removed ? "User restored." : "User removed.")}
-                    >
-                      {u.removed ? <><RotateCcw /> Restore</> : <><Trash2 /> Remove</>}
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <DataTable rows={rows} rowKey={(u) => u.id} label="All users" empty="No users yet."
+            search={(u) => `${u.name} ${u.email} ${u.role}`} searchPlaceholder="Search name, email or role"
+            rowClassName={(u) => (u.removed ? "text-muted-foreground" : undefined)}
+            columns={[
+              { id: "name", header: "Name", sort: (u) => u.name, cell: (u) => (
+                <span className="flex items-center gap-3">
+                  <Avatar name={u.name} />
+                  <span className="font-medium">{u.name}{String(me.id) === String(u.id) && <span className="ml-1 font-normal text-muted-foreground">(you)</span>}</span>
+                </span>
+              ) },
+              { id: "email", header: "Email", sort: (u) => u.email, cell: (u) => u.email },
+              { id: "role", header: "Role", sort: (u) => u.role, cell: (u) => (
+                <RoleSelect value={u.role} disabled={u.removed} label={`Role of ${u.name}`}
+                  onChange={(role) => void run(() => api("/api/users", { method: "PATCH", body: { id: Number(u.id), role } }), "Role changed.")} />
+              ) },
+              { id: "status", header: "Status", sort: (u) => (u.removed ? 1 : 0), cell: (u) => (u.removed ? <Pill tone="neutral">Removed</Pill> : <Pill tone="good">Active</Pill>) },
+              { id: "act", header: <span className="sr-only">Actions</span>, align: "right", cell: (u) => (
+                <Button variant={u.removed ? "outline" : "ghost"} size="sm" className={u.removed ? "" : "text-destructive hover:text-destructive"}
+                  onClick={() => void run(() => api("/api/users", { method: "PATCH", body: { id: Number(u.id), removed: !u.removed } }), u.removed ? "User restored." : "User removed.")}>
+                  {u.removed ? <><RotateCcw /> Restore</> : <><Trash2 /> Remove</>}
+                </Button>
+              ) },
+            ]} />
         </CardContent>
       </Card>
     </>

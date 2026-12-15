@@ -61,7 +61,7 @@ export function HomeScreen({ user }: { user: User }) {
           {db === null ? (
             <Badge variant="outline">Checking…</Badge>
           ) : db.status === "up" ? (
-            <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">Database up · {db.migrationsApplied} migrations</Badge>
+            <Badge variant="outline" className="border-tone-good-border bg-tone-good-bg text-tone-good">Database up · {db.migrationsApplied} migrations</Badge>
           ) : (
             <Badge variant="destructive">Database down ({db.reason})</Badge>
           )}

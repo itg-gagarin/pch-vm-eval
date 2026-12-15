@@ -39,6 +39,24 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
+    --color-panel: var(--panel);
+    --color-row-hover: var(--row-hover);
+    --color-chart-grid: var(--chart-grid);
+    --color-tone-good: var(--tone-good);
+    --color-tone-good-bg: var(--tone-good-bg);
+    --color-tone-good-border: var(--tone-good-border);
+    --color-tone-warn: var(--tone-warn);
+    --color-tone-warn-bg: var(--tone-warn-bg);
+    --color-tone-warn-border: var(--tone-warn-border);
+    --color-tone-bad: var(--tone-bad);
+    --color-tone-bad-bg: var(--tone-bad-bg);
+    --color-tone-bad-border: var(--tone-bad-border);
+    --color-tone-info: var(--tone-info);
+    --color-tone-info-bg: var(--tone-info-bg);
+    --color-tone-info-border: var(--tone-info-border);
+    --color-tone-neutral: var(--tone-neutral);
+    --color-tone-neutral-bg: var(--tone-neutral-bg);
+    --color-tone-neutral-border: var(--tone-neutral-border);
     --radius-sm: calc(var(--radius) * 0.6);
     --radius-md: calc(var(--radius) * 0.8);
     --radius-lg: var(--radius);
@@ -49,38 +67,50 @@
 }
 
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
+    /* Colours follow the owner's reference screen (15 Dec 2026): a light grey ground, white cards,
+       one deep green for the main action and the active menu item, and soft tinted pills for states.
+       Every other colour means a state (see the --tone-* variables). */
+    --background: #f1f3f1;          /* page ground and side menu */
+    --panel: #f8f9f8;               /* the inset work area */
+    --foreground: #17211b;
+    --card: #ffffff;
+    --card-foreground: #17211b;
+    --popover: #ffffff;
+    --popover-foreground: #17211b;
+    --primary: #1f4d2e;             /* deep green: main action, active menu, single-series charts */
+    --primary-foreground: #ffffff;
+    --secondary: #edf3ee;
+    --secondary-foreground: #1f4d2e;
+    --muted: #f2f4f2;
+    --muted-foreground: #667085;
+    --accent: #edf3ee;
+    --accent-foreground: #1f4d2e;
+    --destructive: #d92d20;
+    --border: #e4e7e4;
+    --input: #dfe3df;
+    --ring: #1f4d2e;
+    --row-hover: #f7faf7;           /* table row under the pointer */
+    --chart-grid: #eef2f7;          /* chart gridlines only */
+    --chart-1: #1f4d2e;
+    --chart-2: #6aa77b;
+    --chart-3: #e3a008;
+    --chart-4: #d92d20;
+    --chart-5: #98a2b3;
+    /* State tones: text / background / border. Good, watch, poor, neutral. */
+    --tone-good: #17683a;  --tone-good-bg: #e9f5ec;  --tone-good-border: #c6e4cf;
+    --tone-warn: #a54b06;  --tone-warn-bg: #fef4e6;  --tone-warn-border: #f8d9ad;
+    --tone-bad: #b42318;   --tone-bad-bg: #fef0ef;   --tone-bad-border: #f6c9c4;
+    --tone-info: #175cd3;  --tone-info-bg: #eff5ff;  --tone-info-border: #c9dcfb;
+    --tone-neutral: #475467; --tone-neutral-bg: #f2f4f7; --tone-neutral-border: #e4e7ec;
+    --radius: 0.75rem;
+    --sidebar: #f1f3f1;
+    --sidebar-foreground: #17211b;
+    --sidebar-primary: #1f4d2e;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #e6ebe6;
+    --sidebar-accent-foreground: #17211b;
+    --sidebar-border: #e4e7e4;
+    --sidebar-ring: #1f4d2e;
 }
 
 .dark {
@@ -127,4 +157,9 @@
   html {
     @apply font-sans;
     }
+}
+
+/* Numbers that are compared down a column line up (table rule). */
+@layer utilities {
+  .nums { font-variant-numeric: tabular-nums; }
 }

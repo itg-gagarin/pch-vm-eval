@@ -86,7 +86,12 @@ export const GET = handle(async (request) => {
         where e.score_run_id = $1 and e.supplier_id = $2 and e.deleted_at is null order by i.item_code nulls first`,
       [runId, supplierId],
     )).rows;
+    // Suppliers of a group with Show off are not listed anywhere, so their page does not open either.
+    const supplier = (await supplierRows(runId, groups, supplierId)).find((r) => r.groupShown);
+    if (!supplier) throw new HttpError(404, "This supplier is not part of this run.");
     return json({
+      run: { id: Number(run.id), period: run.period, version: run.version, status: run.status, scopeRule: run.scope_rule, settings: runSettings(snapshot) },
+      supplier,
       lines: lines.map((l) => ({ metric: l.metric, status: l.status, points: l.points, ...l.detail })),
       estimates: estimates.map((e) => ({ itemCode: e.item_code, poCount: e.po_count, medianDays: e.median_days, roundedDays: e.rounded_days })),
     });
@@ -95,50 +100,29 @@ export const GET = handle(async (request) => {
   // Every line that is not counted yet (SPEC 4: out-of-scope and data issues), at most 2,000.
   if (params.get("lines") === "not_counted_yet") {
     const lines = (await db.query(
-      `select x.vendor_code, x.name, l.metric, l.detail
+      `select x.id as supplier_id, x.vendor_code, x.name, l.metric, l.detail
          from line_result l join supplier_score s on s.id = l.supplier_score_id join supplier x on x.id = s.supplier_id
         where l.score_run_id = $1 and l.metric = 'delivery' and l.status = 'not_counted_yet' and l.deleted_at is null
         order by x.vendor_code, l.detail->>'poNo', (l.detail->>'lineNo')::int limit 2000`,
       [runId],
     )).rows;
-    return json({ lines: lines.map((l) => ({ vendorCode: l.vendor_code, name: l.name, metric: l.metric, status: "not_counted_yet", points: null, ...l.detail })) });
+    return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: l.metric, status: "not_counted_yet", points: null, ...l.detail })) });
   }
 
   // The non-standard price review list (SPEC 3.7, REQ-014), at most 5,000 lines.
   if (params.get("lines") === "non_standard") {
     const lines = (await db.query(
-      `select x.vendor_code, x.name, vg.code as group_code, l.detail
+      `select x.id as supplier_id, x.vendor_code, x.name, vg.code as group_code, l.detail
          from line_result l join supplier_score s on s.id = l.supplier_score_id join supplier x on x.id = s.supplier_id
          join vendor_group vg on vg.id = x.vendor_group_id
         where l.score_run_id = $1 and l.metric = 'price' and l.status = 'non_standard' and l.deleted_at is null
         order by l.detail->>'itemCode', l.detail->>'uom', l.detail->>'poDate', l.detail->>'poNo' limit 5000`,
       [runId],
     )).rows.filter((l) => groups.get(l.group_code)?.show ?? true);
-    return json({ lines: lines.map((l) => ({ vendorCode: l.vendor_code, name: l.name, ...l.detail })) });
+    return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: "price", status: "non_standard", points: null, ...l.detail })) });
   }
 
-  const rows = (await db.query(
-    `select s.supplier_id, x.vendor_code, x.name, vg.code as group_code, vg.name as group_name,
-            s.po_value::float8 as po_value, s.grpo_line_count, s.in_scope_and, s.in_scope_or, s.in_scope, s.scope_reason,
-            s.delivery::float8 as delivery, s.quality::float8 as quality, s.responsiveness::float8 as responsiveness, s.price::float8 as price, s.na_reasons,
-            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'counted')::int as delivery_counted,
-            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'not_counted_yet')::int as delivery_waiting,
-            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'price' and l.status = 'non_standard')::int as price_non_standard
-       from supplier_score s
-       join supplier x on x.id = s.supplier_id
-       join vendor_group vg on vg.id = x.vendor_group_id
-      where s.score_run_id = $1 and s.deleted_at is null
-      order by s.po_value desc, x.vendor_code`,
-    [runId],
-  )).rows.map((r) => {
-    const g = groups.get(r.group_code);
-    return {
-      supplierId: Number(r.supplier_id), vendorCode: r.vendor_code, name: r.name, groupCode: r.group_code, groupName: r.group_name,
-      poValue: Number(r.po_value), grpoLines: r.grpo_line_count, inAnd: r.in_scope_and, inOr: r.in_scope_or, inScope: r.in_scope,
-      reason: r.scope_reason, groupShown: g?.show ?? true, groupScored: g?.score ?? true,
-      delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, price: r.price, priceNonStandard: r.price_non_standard, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
-    };
-  });
+  const rows = await supplierRows(runId, groups);
   const issues = (await db.query(
     `select issue_type, entity_table, entity_id, message from data_issue where score_run_id = $1 and deleted_at is null order by id`,
     [runId],
@@ -149,8 +133,7 @@ export const GET = handle(async (request) => {
       id: Number(run.id), period: run.period, version: run.version, status: run.status, jobStatus: run.job_status,
       scopeRule: run.scope_rule, settingSetId: Number(run.setting_set_id), dataCutoff: run.data_cutoff,
       createdAt: run.created_at, createdBy: run.created_by,
-      settings: { approvedBy: snapshot.approvedBy, approvedAt: snapshot.approvedAt, scope: snapshot.parameters.scope, delivery: snapshot.parameters.delivery,
-        price: snapshot.parameters.price, priceFormula: snapshot.variants.price ?? null },
+      settings: runSettings(snapshot),
     },
     comparison: compare(rows),
     // Show off: the group's suppliers stay in the counts but are left out of the lists (SPEC 3.3).
@@ -287,4 +270,41 @@ function toId(value: unknown, name: string): number {
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n <= 0) throw new HttpError(400, `Say which one to use (${name}).`);
   return n;
+}
+
+type GroupSwitch = { code: string; name: string; show: boolean; score: boolean };
+/** One row per supplier of a run (or just one supplier), with its scope and scores. */
+async function supplierRows(runId: number, groups: Map<string, GroupSwitch>, supplierId: number | null = null) {
+  return (await getPool().query(
+    `select s.supplier_id, x.vendor_code, x.name, vg.code as group_code, vg.name as group_name,
+            s.po_value::float8 as po_value, s.grpo_line_count, s.in_scope_and, s.in_scope_or, s.in_scope, s.scope_reason,
+            s.delivery::float8 as delivery, s.quality::float8 as quality, s.responsiveness::float8 as responsiveness, s.price::float8 as price, s.na_reasons,
+            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'counted')::int as delivery_counted,
+            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'not_counted_yet')::int as delivery_waiting,
+            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'price' and l.status = 'non_standard')::int as price_non_standard
+       from supplier_score s
+       join supplier x on x.id = s.supplier_id
+       join vendor_group vg on vg.id = x.vendor_group_id
+      where s.score_run_id = $1 and s.deleted_at is null and ($2::bigint is null or s.supplier_id = $2)
+      order by s.po_value desc, x.vendor_code`,
+    [runId, supplierId],
+  )).rows.map((r) => {
+    const g = groups.get(r.group_code);
+    return {
+      supplierId: Number(r.supplier_id), vendorCode: r.vendor_code, name: r.name, groupCode: r.group_code, groupName: r.group_name,
+      poValue: Number(r.po_value), grpoLines: r.grpo_line_count, inAnd: r.in_scope_and, inOr: r.in_scope_or, inScope: r.in_scope,
+      reason: r.scope_reason, groupShown: g?.show ?? true, groupScored: g?.score ?? true,
+      delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, price: r.price, priceNonStandard: r.price_non_standard, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
+    };
+  });
+}
+
+/** The parts of a run's approved settings the screens show: scope tests, rules, grade bands for colouring. */
+function runSettings(snapshot: Snapshot) {
+  return {
+    approvedBy: snapshot.approvedBy, approvedAt: snapshot.approvedAt, scope: snapshot.parameters.scope,
+    delivery: snapshot.parameters.delivery, price: snapshot.parameters.price, quality: snapshot.parameters.quality,
+    responsiveness: snapshot.parameters.responsiveness, gradeBands: snapshot.parameters.gradeBands,
+    priceFormula: snapshot.variants.price ?? null,
+  };
 }
