@@ -59,10 +59,21 @@ export function isNonStandard(unit: number, med: number, pct: number): boolean {
   return Math.abs(unit - med) * 100 > pct * med * (1 + EPS) + EPS;
 }
 
+/**
+ * Rounds a % to 4 decimals, half away from zero: the same as the Excel prototype's ROUND(change, 6)
+ * on the plain ratio. Without it, two prices equal to the cent can differ by rounding noise
+ * (45,139.8999999 against 45,139.9) and score as "cheaper".
+ */
+export function roundPct(pct: number): number {
+  const r = Math.round(Math.abs(pct) * 1e4 + EPS) / 1e4;
+  return pct < 0 ? -r : r;
+}
+
 /** Points for one line, from its change against the base and its allowance (both in %). */
 export function linePoints(changePct: number, allowancePct: number, p: Parameters["price"]["points"]): number {
-  if (changePct < -EPS) return p.cheaper;
-  if (changePct <= allowancePct + EPS) return p.within;
+  const change = roundPct(changePct);
+  if (change < 0) return p.cheaper;
+  if (change <= roundPct(allowancePct)) return p.within;
   return p.above;
 }
 
@@ -134,7 +145,7 @@ export function evaluatePrices(lines: PriceLine[], start: string, end: string, p
       line: l, status: "counted", points: linePoints(change, allowance, p.points),
       detail: {
         ...priced, baseMonth: monthLabel(m - found.monthsBack), monthsBack: found.monthsBack, basePrice: round(found.price),
-        baseLines: found.lines, changePct: round(change, 2), allowancePct: round(allowance, 2),
+        baseLines: found.lines, changePct: roundPct(change), allowancePct: roundPct(allowance),
       },
     });
   }
@@ -145,7 +156,7 @@ export function evaluatePrices(lines: PriceLine[], start: string, end: string, p
 export function priceScore(counted: { points: number; detail: Record<string, unknown> }[], variant: PriceVariant, p: Parameters["price"]): number | null {
   if (counted.length === 0) return null;
   if (variant === "PRICE_WITHIN_ALLOWANCE_100") {
-    const ok = counted.filter((c) => (c.detail.changePct as number) <= (c.detail.allowancePct as number) + EPS).length;
+    const ok = counted.filter((c) => roundPct(c.detail.changePct as number) <= roundPct(c.detail.allowancePct as number)).length;
     return round((ok / counted.length) * 100);
   }
   const top = Math.max(p.points.above, p.points.within, p.points.cheaper, 1);

@@ -80,6 +80,10 @@ describe("Price rules (pure)", () => {
     expect(linePoints(0.51, 0.5, P.points)).toBe(0);
     expect(linePoints(0, 0.5, P.points)).toBe(1);
     expect(linePoints(-0.01, 0.5, P.points)).toBe(2);
+    // Rounding noise is not a price change (Excel prototype: ROUND(change, 6) on the ratio).
+    expect(linePoints(-0.0000016, 0.5, P.points)).toBe(1); // 45,139.8999999 against 45,139.90072
+    expect(linePoints(-0.00022, 0.5, P.points)).toBe(2); // 45,139.90 against 45,140.00: a real cent cheaper
+    expect(linePoints(0.50004, 0.5, P.points)).toBe(1);
   });
 
   it("formula variants: points ÷ (2 × lines) gives 50 to prices that never change; within-allowance counts lines at or under the allowance", () => {
