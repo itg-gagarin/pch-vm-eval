@@ -1,8 +1,8 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 15 Dec 2026, 06:00 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 6, Quality and Responsiveness (scoring built; NCF sync not built)
+Written: 15 Dec 2026, 10:30 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 7, Price (built) + design refresh
 
 ## Where we are
-Slices 1 to 6 (scoring part) are built and live on production (dummy login until 21 Dec 2026); none is reviewed yet. New in slice 4: "Runs and scope" (evaluator runs; Div. Head and Admin read) shows the suppliers in scope under AND and under OR side by side, the suppliers only OR adds, the out-of-scope list with a reason per supplier (downloadable for Excel), and data issues. New in slice 5: a Delivery score per supplier; click a supplier to see each PO line's due date, lead time (agreed or estimated) and result; a "Not counted yet" tab. New in slice 6: Quality and Responsiveness columns and drill-down tabs (NCF-returned items; NCF replies with working days and points). On production they show n/a "NCF data not loaded yet" until the NCF platform sync exists. In the new "Settings" screen, the evaluator creates a period and works on its draft settings:
+Slices 1 to 7 are built (slice 6 without the NCF sync) and live on production (dummy login until 21 Dec 2026); none is reviewed yet. New in slice 4: "Runs and scope" (evaluator runs; Div. Head and Admin read) shows the suppliers in scope under AND and under OR side by side, the suppliers only OR adds, the out-of-scope list with a reason per supplier (downloadable for Excel), and data issues. New in slice 5: a Delivery score per supplier; click a supplier to see each PO line's due date, lead time (agreed or estimated) and result; a "Not counted yet" tab. New in slice 6: Quality and Responsiveness columns and drill-down tabs (NCF-returned items; NCF replies with working days and points). On production they show n/a "NCF data not loaded yet" until the NCF platform sync exists. New in slice 7: Price score and the "Non-standard prices" review list (download for Excel). Design refresh: the look follows the user's reference screen; each supplier has its own page with coloured score tiles, flags, charts and every line. In the new "Settings" screen, the evaluator creates a period and works on its draft settings:
 - weights, grades, scoring tables, scope, price and calendar;
 - the formula for each score;
 - vendor-group Show / Score switches;
@@ -21,7 +21,9 @@ The Div. Head approves the draft. Approved settings are read-only, and "New draf
 - Slice 4 (F-03; REQ-008): migration 0007; each run is a new version per period using the latest approved settings (copied into the run); AND / OR can be flipped on a draft run only; viewers see locked runs only; non-IDR POs are listed as data issues (Q-05).
 - Slice 5 (F-04; REQ-010): Delivery from due dates, agreed or estimated lead times (estimates from receipts before the period), 95% rule, "not counted yet" lines, data issues for lines with no due date. No migration.
 - Slice 6 (F-05, F-06; REQ-011, REQ-012): migration 0008 (new data issue "NCF not loaded"); Quality from returned ÷ (GRPO + returned), weighed by POs; Responsiveness from working days to reply (holidays excluded); VOID NCFs ignored; open NCFs not scored until 7 working days pass. Tested on made-up NCFs only.
-- Tests: 156 automatic tests pass. Local browser checks: slice 3 18/18, slice 4 11/11, slice 5 4/4, slice 6 5/5. Production deploy c9c0ebf READY, 8 migrations applied. Full-size local run (15,800 PO lines): 0.5 s.
+- Slice 7 (F-07; REQ-013 to REQ-015): migration 0009 (line status "not scored"); ±20% from the item median → review list; more than 5 standard purchases; base = nearest earlier month up to 6 back; allowance 0.5%/month; both Price formulas built. Full-size local run 1.3 s.
+- Design refresh (user request): theme from the reference screen; table rules (frozen header, 10/20/50 pages, sort, search) on every long list; supplier page #/runs/<run>/supplier/<supplier>; Recharts added via shadcn chart (lazy-loaded).
+- Tests: 168 automatic tests pass (156 before slice 7). Local browser checks: slice 3 18/18, slice 4 11/11, slice 5 4/4, slice 6 5/5. Production deploy c9c0ebf READY, 8 migrations applied. Full-size local run (15,800 PO lines): 0.5 s.
 - Earlier: 118 automatic tests after slice 3. A local browser walkthrough passed 18 of 18 checks (evaluator edits, Div. Head approves, buyer reads only, audit).
 
 ## Not finished
@@ -32,11 +34,12 @@ The Div. Head approves the draft. Approved settings are read-only, and "New draf
 - No person has tried slices 1 to 3 on the live link yet.
 
 ## Next steps (in order)
+0. Owner: review the new look and the supplier page on the live link; say if the font should change (kept Geist).
 1. Owner or Kelvin: on https://pch-vm-eval-gagarin.vercel.app sign in as evaluator, open Settings, create 2027-H1, fill grade bands, working week and Price formula with the agreed values, then approve as Div. Head. Load made-up files (Upload), then Runs and scope → Run. Tick slice 3 to 5 rows in `docs/TEST.md`.
 2. Owner: answer Q-01 (grade bands), OPEN-1 (Price formula), OPEN-2 (working week), Q-26 to Q-33, Q-05 (currency), Q-06 (period dates); then Q-20 to Q-25.
 3. Reviewers: review the commits on `main` (pull request 1 shows "merged" without review).
 4. Account owner: delete the old Neon project `integra-pch-vm`; decide on Neon's automatic preview branches.
-5. When Q-34 arrives: build the NCF platform sync (daily GitHub Actions job or Vercel function; key in Vercel / GitHub secrets only; log in sync_log). Otherwise build slice 7, Price.
+5. Build slice 8 (total, grade, exclusions incl. real-price-change flags, submit, approve, lock). When Q-34 arrives: build the NCF platform sync (daily GitHub Actions job or Vercel function; key in Vercel / GitHub secrets only; log in sync_log). 
 
 ## Decisions made (all in `docs/DECISIONS.md`, 15 Dec 2026)
 - Settings approval flow: one draft per period; the Div. Head approves; approved settings are locked (pending owner, Q-26).
@@ -53,7 +56,7 @@ The Div. Head approves the draft. Approved settings are read-only, and "New draf
 - Q-28: Show off with Score on.
 - Q-29: default points and tables to match the Excel prototype.
 - Q-34 NCF platform API details (documentation or a sample response, address, sign-in, paging, status values).
-- Q-33 Delivery details; Q-35 Quality and Responsiveness details.
+- Q-33 Delivery; Q-35 Quality and Responsiveness; Q-36 Price (median window, IDR only, plain average); OPEN-1 (stable prices score 50 under the default formula, visible on the dev data).
 - Q-30 draft re-runs; Q-31 coverage base and default AND; Q-32 out-of-scope list as Run tabs, CSV download.
 - Still open: Q-01, OPEN-1, OPEN-2, Q-02 (company login), Q-17, Q-20 to Q-25, and whether 21 Dec 2026 holds.
 
