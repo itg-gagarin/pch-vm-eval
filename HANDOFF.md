@@ -1,5 +1,5 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 15 Dec 2026, 01:25 UTC · Branch: claude/modest-fermi-m1dfua · Step: 4-5 (build and test) · Slice: 2, uploads with preview (slice 1 and the database also still in review)
+Written: 15 Dec 2026, 02:05 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 2, uploads with preview, plus shadcn restyle
 
 ## Where we are
 Slices 1 and 2 are built and both sit in pull request 1, which has not been reviewed yet. On the preview link an evaluator opens "Upload and preview" and works through these steps:
@@ -10,6 +10,13 @@ Slices 1 and 2 are built and both sit in pull request 1, which has not been revi
 The upload log lists every upload, saved or not. Loading the same file twice changes nothing.
 
 ## Done this session
+- **Production showcase (exception in DECISIONS, chosen by the user):**
+  - `main` was fast-forwarded to this branch without review; production build is READY;
+  - production shows the dummy login until 21 Dec 2026 (`SHOWCASE_DUMMY_LOGIN_UNTIL`), then it closes by itself;
+  - I set `AUTH_PROVIDER=dev` and `SHOWCASE_DUMMY_LOGIN_UNTIL=2026-12-21` for production.
+- **Restyle with shadcn/ui** (Radix, Tailwind v4, Nova style), on every screen:
+  - side menu, account menu with sign-out, cards, tables and badges;
+  - behaviour unchanged; browser checks pass (upload flow 17/17, users and audit actions).
 - Slice 2 (F-01; REQ-001 to REQ-006): uploads of suppliers, items, PO lines, GRPO receipts, lead times and holidays.
 - The preview checks each row for:
   - missing columns;
@@ -34,6 +41,11 @@ The upload log lists every upload, saved or not. Loading the same file twice cha
 - NCF export fallback: moved to slice 10, pending the owner's OK.
 
 ## Next steps (in order)
+0. **Production is not usable yet.** The account owner must add, for Production only:
+   - `DATABASE_URL`: in Vercel Storage, connect the Neon store to Production, using the Neon `main` branch, not `dev`;
+   - `AUTH_SECRET`: 32+ random characters.
+
+   Then redeploy. The production address is also still behind Vercel's sign-in: narrowing Deployment Protection to previews only needs the user's approval in Vercel or in the session.
 1. Kelvin: compare the upload columns (Upload screen, "Columns of this file") with the real SAP exports, and send one masked header row per file (Q-20). Adjust `api/_lib/uploads/templates.ts` if needed.
 2. Owner or key user: on the preview link, load made-up files in order (suppliers, items, PO lines, GRPO). Tick the slice 1 and 2 rows in `docs/TEST.md`.
 3. Review pull request 1 (Level 3: a second Claude Code session plus the named reviewer), then merge.
@@ -58,6 +70,7 @@ The upload log lists every upload, saved or not. Loading the same file twice cha
 - Still open from before: Q-02, Q-16, Q-17, the access-table differences from the ERD, the SAP amounts copy, and whether 21 Dec 2026 holds.
 
 ## Watch out
+- Production runs unreviewed code with a dummy login: anyone with the link can sign in as Admin once the wall is lifted. Made-up data only. Every push of this branch to `main` publishes to production.
 - The dummy login must be replaced before go-live. It is refused in production already.
 - The repository is public: never commit the Excel prototype, SAP or NCF exports, or any real data file. Test files must be made up.
 - Uploads are capped at 4 MB (Vercel's limit is about 4.5 MB, needs verification). A period's PO file is about 1.3 MB in the template layout.
