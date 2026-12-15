@@ -4,12 +4,12 @@
 // GET ?run=ID      one run: settings used, AND / OR comparison, suppliers with scope, reason and
 //                  scores, data issues
 // GET ?run=ID&supplier=SID   drill-down: one supplier's line results (slice 5: Delivery)
-// GET ?run=ID&lines=not_counted_yet   every line of the run that is not counted yet
+// GET ?run=ID&lines=not_counted_yet   every Delivery line of the run that is not counted yet
 // POST { action: "create", periodId }              -> runs.create (evaluator)
 //      a new draft version for the period, using the period's latest approved settings
 // POST { action: "setScopeRule", runId, rule }     -> runs.create, draft runs only
 //
-// Slice 4: scope. Slice 5: Delivery. Quality, Responsiveness, Price (slices 6, 7), grades and
+// Slice 4: scope. Slice 5: Delivery. Slice 6: Quality, Responsiveness. Price (slice 7), grades and
 // submit / approve / lock (slice 8) are added to the same run later.
 import { requirePermission, requireUser } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
@@ -17,6 +17,7 @@ import { getPool } from "./_lib/db.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
 import { can, canSeeRun, type RunStatus } from "./_lib/permissions.js";
 import { computeDelivery } from "./_lib/runs/delivery.js";
+import { computeNcfScores } from "./_lib/runs/ncf-scores.js";
 import { compare, decideScope, loadActivity, loadNonIdrPos, type ScopeRule } from "./_lib/runs/scope.js";
 import { buildSnapshot } from "./_lib/settings/store.js";
 
@@ -75,7 +76,7 @@ export const GET = handle(async (request) => {
       `select l.metric, l.status, l.points::float8 as points, l.detail
          from line_result l join supplier_score s on s.id = l.supplier_score_id
         where l.score_run_id = $1 and s.supplier_id = $2 and l.deleted_at is null
-        order by l.metric, l.detail->>'dueDate' nulls first, l.detail->>'poNo', (l.detail->>'lineNo')::int`,
+        order by l.metric, l.detail->>'dueDate' nulls first, l.detail->>'sentDate', l.detail->>'itemCode', l.detail->>'poNo', (l.detail->>'lineNo')::int`,
       [runId, supplierId],
     )).rows;
     const estimates = (await db.query(
@@ -95,7 +96,7 @@ export const GET = handle(async (request) => {
     const lines = (await db.query(
       `select x.vendor_code, x.name, l.metric, l.detail
          from line_result l join supplier_score s on s.id = l.supplier_score_id join supplier x on x.id = s.supplier_id
-        where l.score_run_id = $1 and l.status = 'not_counted_yet' and l.deleted_at is null
+        where l.score_run_id = $1 and l.metric = 'delivery' and l.status = 'not_counted_yet' and l.deleted_at is null
         order by x.vendor_code, l.detail->>'poNo', (l.detail->>'lineNo')::int limit 2000`,
       [runId],
     )).rows;
@@ -105,7 +106,7 @@ export const GET = handle(async (request) => {
   const rows = (await db.query(
     `select s.supplier_id, x.vendor_code, x.name, vg.code as group_code, vg.name as group_name,
             s.po_value::float8 as po_value, s.grpo_line_count, s.in_scope_and, s.in_scope_or, s.in_scope, s.scope_reason,
-            s.delivery::float8 as delivery, s.na_reasons,
+            s.delivery::float8 as delivery, s.quality::float8 as quality, s.responsiveness::float8 as responsiveness, s.na_reasons,
             (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'counted')::int as delivery_counted,
             (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'not_counted_yet')::int as delivery_waiting
        from supplier_score s
@@ -120,7 +121,7 @@ export const GET = handle(async (request) => {
       supplierId: Number(r.supplier_id), vendorCode: r.vendor_code, name: r.name, groupCode: r.group_code, groupName: r.group_name,
       poValue: Number(r.po_value), grpoLines: r.grpo_line_count, inAnd: r.in_scope_and, inOr: r.in_scope_or, inScope: r.in_scope,
       reason: r.scope_reason, groupShown: g?.show ?? true, groupScored: g?.score ?? true,
-      delivery: r.delivery, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
+      delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
     };
   });
   const issues = (await db.query(
@@ -182,10 +183,13 @@ export const POST = handle(async (request) => {
       const delivery = await computeDelivery(client, {
         runId: id, start: period.start_date, end: period.end_date, scored, params: snapshot.parameters.delivery, by: user.email,
       });
+      const ncf = await computeNcfScores(client, {
+        runId: id, start: period.start_date, end: period.end_date, scored, params: snapshot.parameters, by: user.email,
+      });
       await client.query("update score_run set job_status = 'done', updated_by = $2 where id = $1", [id, user.email]);
       await writeAudit(client, user, {
         action: "run.create", entity: "score_run", entityId: id, runId: id,
-        after: { period: period.code, version, settingSetId: Number(set.id), scopeRule: rule, ...counts, delivery },
+        after: { period: period.code, version, settingSetId: Number(set.id), scopeRule: rule, ...counts, delivery, ncf },
       });
       return id;
     });

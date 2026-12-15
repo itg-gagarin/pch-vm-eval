@@ -21,10 +21,12 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 5 | ASIATECH: line with no GRPO not counted; Delivery = 13 of 14 = 92.9 | | | | WOZ: accepted with changes. Made-up twin passes (automatic test: 13 of 14 = 92.9, line without GRPO "not counted yet"). The real ASIATECH check needs H1 2026 data (Q-11). Try: Runs and scope → click a supplier → Delivery lines |
 | 5 | 94% of qty by the due date fails; 95% passes | | | | Automatic test passes (also 95% of 7 = 6.65) |
 | 5 | A 16-day lead-time estimate is rounded up to 21 | | | | Automatic tests pass (rule and in a run: item median 16 → 21). Drill-down shows the estimates used |
-| 6 | ASIATECH Quality = 50 | | | | WOZ: accepted |
-| 6 | KOHLER (on GRPO, no NCF): Quality 100, Responsiveness 100 | | | | WOZ: accepted |
-| 6 | No GRPO in period: Quality and Responsiveness n/a | | | | |
-| 6 | A VOID NCF changes nothing | | | | |
+| 6 | ASIATECH Quality = 50 | | | | WOZ: accepted. Made-up twin passes (automatic test: glue 450 returned of 1,900 received = 23.68% on 9 of 14 POs, supplier rate 15.23% → 50). The real check needs H1 2026 data and the NCF sync (Q-11, Q-34) |
+| 6 | KOHLER (on GRPO, no NCF): Quality 100, Responsiveness 100 | | | | WOZ: accepted. Automatic test passes (made-up twin) |
+| 6 | No GRPO in period: Quality and Responsiveness n/a | | | | Automatic test passes |
+| 6 | A VOID NCF changes nothing | | | | Automatic test passes |
+| 6 | Replies in 2 / 4 / 7 working days give 3 / 2 / 1 points; no reply after more than 7 working days gives 0; an NCF still open at period end within 7 working days is not scored yet | | | | Automatic tests pass (5 of 9 points; Responsiveness 55.6). Try: Runs and scope → click a supplier → Responsiveness tab |
+| 6 | Until the NCF sync has loaded data, Quality and Responsiveness show n/a "NCF data not loaded yet" and the run lists a data issue | | | | Automatic test passes. This is what production shows today |
 | 7 | Exactly +20% from the median is standard; 20.01% goes to the review list | | | | WOZ: accepted with changes |
 | 7 | Same-month lines never use each other as the base | | | | WOZ: accepted with changes |
 | 7 | Item with 5 standard purchases not scored; 6 scored | | | | |

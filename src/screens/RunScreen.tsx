@@ -23,7 +23,8 @@ interface Side { suppliers: number; poValue: number; poValuePct: number | null }
 interface SupplierRow {
   supplierId: number; vendorCode: string; name: string; groupCode: string; groupName: string;
   poValue: number; grpoLines: number; inAnd: boolean; inOr: boolean; inScope: boolean; reason: string | null; groupScored: boolean;
-  delivery: number | null; deliveryCounted: number; deliveryWaiting: number; naReasons: Record<string, string>;
+  delivery: number | null; quality: number | null; responsiveness: number | null;
+  deliveryCounted: number; deliveryWaiting: number; naReasons: Record<string, string>;
 }
 /** One line result of the drill-down (slice 5: Delivery). */
 interface DeliveryLine {
@@ -33,6 +34,8 @@ interface DeliveryLine {
   qtyOrdered: number; qtyByDue: number | null; pctByDue: number | null; reason?: string;
   vendorCode?: string; name?: string;
 }
+interface QualityLine { itemCode: string; grpoQty: number; returnQty: number; receivedQty: number; rejectPct: number; pos: number; ncfNos: string[]; supplierRatePct: number }
+interface ReplyLine { status: string; points: number | null; ncfNo: string; sentDate: string; replyDate: string | null; workingDays: number | null; reason?: string }
 interface Estimate { itemCode: string | null; poCount: number; medianDays: number; roundedDays: number }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -110,7 +113,7 @@ export function RunScreen({ role }: { role: Role }) {
     try {
       const r = await api<{ runId: number }>("/api/runs", { method: "POST", body: { action: "create", periodId: Number(periodId) } });
       await loadList(r.runId);
-      setNotice("Run finished: scope and Delivery are computed. Quality, Responsiveness and Price follow in the next releases.");
+      setNotice("Run finished: scope, Delivery, Quality and Responsiveness are computed. Price, total and grade follow in the next releases.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -309,15 +312,20 @@ export function RunScreen({ role }: { role: Role }) {
   );
 }
 
-/** Drill-down: one supplier's Delivery lines and the lead-time estimates the run used. */
+/** Drill-down: one supplier's lines per score, and the lead-time estimates the run used. */
 function SupplierDialog({ runId, supplier, onClose }: { runId: number; supplier: SupplierRow; onClose: () => void }) {
-  const [data, setData] = useState<{ lines: DeliveryLine[]; estimates: Estimate[] } | null>(null);
+  type Line = DeliveryLine & QualityLine & ReplyLine;
+  const [data, setData] = useState<{ lines: Line[]; estimates: Estimate[] } | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    api<{ lines: DeliveryLine[]; estimates: Estimate[] }>(`/api/runs?run=${runId}&supplier=${supplier.supplierId}`).then(setData).catch((e) => setError(e.message));
+    api<{ lines: Line[]; estimates: Estimate[] }>(`/api/runs?run=${runId}&supplier=${supplier.supplierId}`).then(setData).catch((e) => setError(e.message));
   }, [runId, supplier.supplierId]);
   const delivery = data?.lines.filter((l) => l.metric === "delivery") ?? [];
+  const quality = data?.lines.filter((l) => l.metric === "quality") ?? [];
+  const replies = data?.lines.filter((l) => l.metric === "responsiveness") ?? [];
   const good = delivery.filter((l) => l.points === 1).length;
+  const na = (metric: string) => supplier.naReasons[metric] ?? (supplier.inOr ? "" : "Not in scope");
+  const repliesScored = replies.filter((r) => r.status === "counted");
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-5xl">
@@ -326,22 +334,79 @@ function SupplierDialog({ runId, supplier, onClose }: { runId: number; supplier:
           <DialogDescription>{supplier.groupName} · PO value {rp(supplier.poValue)} · {num(supplier.grpoLines)} receipt lines</DialogDescription>
         </DialogHeader>
         <Message kind="error">{error}</Message>
-        <div className="flex flex-wrap items-end gap-6">
+        <div className="grid gap-4 sm:grid-cols-3">
           <Stat label="Delivery" value={score(supplier.delivery)}
-            sub={supplier.delivery === null ? (supplier.naReasons.delivery ?? (supplier.inOr ? "" : "Not in scope")) : `${good} of ${supplier.deliveryCounted} lines on time and complete`} />
-          {supplier.deliveryWaiting > 0 && <Stat label="Not counted yet" value={num(supplier.deliveryWaiting)} sub="lines" />}
+            sub={supplier.delivery === null ? na("delivery") : `${good} of ${supplier.deliveryCounted} lines on time and complete${supplier.deliveryWaiting ? `; ${supplier.deliveryWaiting} not counted yet` : ""}`} />
+          <Stat label="Quality" value={score(supplier.quality)}
+            sub={supplier.quality === null ? na("quality") : quality.length ? `weighted reject rate ${num(quality[0].supplierRatePct)}%` : "goods received, no NCF"} />
+          <Stat label="Responsiveness" value={score(supplier.responsiveness)}
+            sub={supplier.responsiveness === null ? na("responsiveness") : replies.length ? `${repliesScored.reduce((n, r) => n + (r.points ?? 0), 0)} points over ${repliesScored.length} NCFs` : "goods received, no NCF"} />
         </div>
-        {data && data.estimates.length > 0 && (
-          <div className="space-y-1">
-            <h3 className="text-sm font-medium">Lead-time estimates used (no agreed lead time)</h3>
-            <p className="text-sm text-muted-foreground">
-              {data.estimates.map((e) => `${e.itemCode ?? "all items"}: median ${num(e.medianDays)} days over ${e.poCount} POs → ${e.roundedDays} days`).join(" · ")}
-            </p>
-          </div>
+        {data === null ? <p className="text-sm text-muted-foreground">Loading…</p> : (
+          <Tabs defaultValue="delivery">
+            <TabsList>
+              <TabsTrigger value="delivery">Delivery ({delivery.length})</TabsTrigger>
+              <TabsTrigger value="quality">Quality ({quality.length})</TabsTrigger>
+              <TabsTrigger value="responsiveness">Responsiveness ({replies.length})</TabsTrigger>
+            </TabsList>
+            <TabsContent value="delivery" className="space-y-3">
+              {data.estimates.length > 0 && (
+                <p className="text-sm text-muted-foreground">
+                  <span className="font-medium text-foreground">Lead-time estimates used: </span>
+                  {data.estimates.map((e) => `${e.itemCode ?? "all items"}: median ${num(e.medianDays)} days over ${e.poCount} POs → ${e.roundedDays} days`).join(" · ")}
+                </p>
+              )}
+              {delivery.length === 0 ? <p className="text-sm text-muted-foreground">No Delivery lines for this supplier in this run.</p> : <LineTable lines={delivery} />}
+            </TabsContent>
+            <TabsContent value="quality">
+              {quality.length === 0 ? <p className="text-sm text-muted-foreground">No item with an NCF return in the period.</p> : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Item</TableHead><TableHead className="text-right">GRPO qty</TableHead><TableHead className="text-right">Returned (NCF)</TableHead>
+                      <TableHead className="text-right">Received</TableHead><TableHead className="text-right">Reject %</TableHead><TableHead className="text-right">POs</TableHead><TableHead>NCFs</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {quality.map((q) => (
+                      <TableRow key={q.itemCode}>
+                        <TableCell className="font-mono text-xs">{q.itemCode}</TableCell>
+                        <TableCell className="text-right tabular-nums">{num(q.grpoQty)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{num(q.returnQty)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{num(q.receivedQty)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{num(q.rejectPct)}%</TableCell>
+                        <TableCell className="text-right tabular-nums">{q.pos}</TableCell>
+                        <TableCell className="text-xs">{q.ncfNos.join(", ")}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+              <p className="mt-2 text-xs text-muted-foreground">Items received without an NCF count as 0% and are not listed. Reject % = returned ÷ (GRPO qty + returned); the supplier rate weighs each item by its POs.</p>
+            </TabsContent>
+            <TabsContent value="responsiveness">
+              {replies.length === 0 ? <p className="text-sm text-muted-foreground">No NCF sent to this supplier in the period.</p> : (
+                <Table>
+                  <TableHeader>
+                    <TableRow><TableHead>NCF</TableHead><TableHead>Sent</TableHead><TableHead>Reply</TableHead><TableHead className="text-right">Working days</TableHead><TableHead className="text-right">Points</TableHead><TableHead>Note</TableHead></TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {replies.map((r) => (
+                      <TableRow key={r.ncfNo}>
+                        <TableCell className="font-mono text-xs">{r.ncfNo}</TableCell>
+                        <TableCell className="tabular-nums">{r.sentDate}</TableCell>
+                        <TableCell className="tabular-nums">{r.replyDate ?? "–"}</TableCell>
+                        <TableCell className="text-right tabular-nums">{r.workingDays ?? "–"}</TableCell>
+                        <TableCell className="text-right tabular-nums">{r.status === "counted" ? r.points : "not scored yet"}</TableCell>
+                        <TableCell className="text-sm whitespace-normal text-muted-foreground">{r.reason ?? ""}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </TabsContent>
+          </Tabs>
         )}
-        {data === null ? <p className="text-sm text-muted-foreground">Loading…</p> : delivery.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No Delivery lines for this supplier in this run.</p>
-        ) : <LineTable lines={delivery} />}
       </DialogContent>
     </Dialog>
   );
@@ -411,7 +476,7 @@ function SupplierTable({ rows, empty, caption, action, onOpen }: { rows: Supplie
               <TableRow>
                 <TableHead>Vendor</TableHead><TableHead>Name</TableHead><TableHead>Vendor group</TableHead>
                 <TableHead className="text-right">PO value</TableHead><TableHead className="text-right">Receipt lines</TableHead>
-                <TableHead>AND</TableHead><TableHead>OR</TableHead><TableHead className="text-right">Delivery</TableHead><TableHead>Reason</TableHead>
+                <TableHead>AND</TableHead><TableHead>OR</TableHead><TableHead className="text-right">Delivery</TableHead><TableHead className="text-right">Quality</TableHead><TableHead className="text-right">Resp.</TableHead><TableHead>Reason</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -429,6 +494,8 @@ function SupplierTable({ rows, empty, caption, action, onOpen }: { rows: Supplie
                   <TableCell className="text-right tabular-nums" title={r.delivery === null ? r.naReasons?.delivery : `${r.deliveryCounted} lines counted`}>
                     {r.inOr ? score(r.delivery) : ""}
                   </TableCell>
+                  <TableCell className="text-right tabular-nums" title={r.quality === null ? r.naReasons?.quality : undefined}>{r.inOr ? score(r.quality) : ""}</TableCell>
+                  <TableCell className="text-right tabular-nums" title={r.responsiveness === null ? r.naReasons?.responsiveness : undefined}>{r.inOr ? score(r.responsiveness) : ""}</TableCell>
                   <TableCell className="max-w-sm text-sm whitespace-normal text-muted-foreground">{r.reason ?? ""}</TableCell>
                 </TableRow>
               ))}
