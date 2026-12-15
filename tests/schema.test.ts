@@ -33,7 +33,9 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
   async function run(periodCode: string, version = 1) {
     const p = (await q(`insert into period (code, created_by, updated_by) values ($1, $2, $2)
                         on conflict (code) where deleted_at is null do update set code = excluded.code returning id`, [periodCode, by])).rows[0].id;
-    const s = (await q(`insert into setting_set (period_id, created_by, updated_by) values ($1, $2, $2) returning id`, [p, by])).rows[0].id;
+    // One draft per period (migration 0006): reuse it for every run of the period.
+    const s = (await q(`select id from setting_set where period_id = $1 and status = 'draft' and deleted_at is null`, [p])).rows[0]?.id
+      ?? (await q(`insert into setting_set (period_id, created_by, updated_by) values ($1, $2, $2) returning id`, [p, by])).rows[0].id;
     return (await q(`insert into score_run (period_id, version, setting_set_id, settings_snapshot, scope_rule, created_by, updated_by)
                      values ($1, $2, $3, '{}', 'AND', $4, $4) returning *`, [p, version, s, by])).rows[0];
   }
@@ -125,8 +127,8 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
 
   it("a chosen formula variant must belong to the same metric", async () => {
     const r = await run("2027-H2", 1);
-    const v = (await q(`insert into formula_variant (code, metric, name, created_by, updated_by)
-                        values ('PRICE_POINTS_DIV_2', 'price', 'Points / (2 x lines)', $1, $1) returning id`, [by])).rows[0].id;
+    // Built-in variant seeded by migration 0006.
+    const v = (await q(`select id from formula_variant where code = 'PRICE_POINTS_DIV_2'`)).rows[0].id;
     await expect(q(`insert into setting_variant (setting_set_id, metric, formula_variant_id, created_by, updated_by)
                     values ($1, 'delivery', $2, $3, $3)`, [r.setting_set_id, v, by])).rejects.toThrow(/foreign key/);
     await expect(q(`insert into setting_variant (setting_set_id, metric, formula_variant_id, created_by, updated_by)

@@ -12,9 +12,9 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 2 | Rows with an unknown vendor code or a bad date are listed and not saved | | | | Automatic test and local browser check pass. Try: a PO line with vendor `NOPE-1` and one dated 31/02/2026 → both listed with their row number; Save keeps the others only | |
 | 2 | Loading the same PO file twice changes nothing | | | | Automatic test (row count, values and update times identical) and local browser check pass. Try: preview the same file again → PO lines all "Unchanged" | |
 | 2 | Every upload appears in the upload log | | | | Automatic test and local browser check pass: saved, rejected, discarded and open previews all listed, with their row errors | |
-| 3 | Changing draft settings does not change a locked run | | | | WOZ S2 (17 Dec, planned) |
-| 3 | Score off for a vendor group removes it from scoring; Show keeps it in lists | | | | WOZ: accepted with changes |
-| 3 | A "listed supplier" flag rule marks that supplier's lines | | | | WOZ S2 (17 Dec, planned) |
+| 3 | Changing draft settings does not change a locked run | | | | WOZ S2 (17 Dec, planned). Built so far: approved settings cannot change (app and database refuse it; automatic test), a run copies them as a snapshot (automatic test). Locked runs arrive in slice 8; check again then. Try: approve, then New draft from this, change a weight → the approved version still shows the old value |
+| 3 | Score off for a vendor group removes it from scoring; Show keeps it in lists | | | | WOZ: accepted with changes. Switches built, saved and audited (automatic test, local browser check). Their effect on scoring arrives with runs (slice 4); check again then |
+| 3 | A "listed supplier" flag rule marks that supplier's lines | | | | WOZ S2 (17 Dec, planned). Rule saved; Preview matches shows how many PO lines of the period it catches and which codes are not loaded (automatic test, local browser check). Flags on lines arrive with runs (slices 7 and 8) |
 | 4 | H1 2026, all groups: AND = 119 suppliers (73.1%); OR = 254 (97.6%) | | | | WOZ: accepted with changes |
 | 4 | The comparison lists the suppliers only OR adds | | | | |
 | 4 | Every out-of-scope supplier has a reason | | | | |

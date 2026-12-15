@@ -11,6 +11,7 @@ export interface ScreenInfo {
 export const SCREENS: ScreenInfo[] = [
   { id: "home", title: "Home", permission: null },
   { id: "upload", title: "Upload and preview", permission: "data.upload" },
+  { id: "settings", title: "Settings", permission: "settings.read" },
   { id: "users", title: "Users and roles", permission: "users.manage" },
   { id: "audit", title: "Audit trail", permission: null }, // checked below: read_all or read_own
 ];

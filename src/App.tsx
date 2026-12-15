@@ -9,6 +9,7 @@ import { HomeScreen } from "./screens/HomeScreen";
 import { UsersScreen } from "./screens/UsersScreen";
 import { AuditScreen } from "./screens/AuditScreen";
 import { UploadScreen } from "./screens/UploadScreen";
+import { SettingsScreen } from "./screens/SettingsScreen";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -161,6 +162,8 @@ export function App() {
             <UsersScreen me={user} />
           ) : route === "audit" ? (
             <AuditScreen />
+          ) : route === "settings" ? (
+            <SettingsScreen role={user.role} />
           ) : route === "upload" ? (
             <UploadScreen canUpload={can(user.role, "data.upload")} />
           ) : (

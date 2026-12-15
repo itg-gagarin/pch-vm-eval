@@ -12,6 +12,7 @@ type Db = { status: "up"; migrationsApplied: number } | { status: "down"; reason
 
 const ABOUT: Record<string, string> = {
   upload: "Load suppliers, items, PO lines, receipts, lead times and holidays from CSV files, with a preview first.",
+  settings: "Weights, grades, scoring tables, formulas, vendor-group switches and flag rules per period. Drafts are approved by the Div. Head.",
   users: "Add users, give each one a role, remove or restore them.",
   audit: "Every change: who, when, before and after.",
 };

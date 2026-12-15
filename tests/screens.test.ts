@@ -24,6 +24,10 @@ describe("screens per role (SPEC section 4)", () => {
     expect(canOpen("management", "audit")).toBe(false);
   });
 
+  it("every role opens settings (read); editing and approving are checked by the API", () => {
+    for (const r of ["evaluator", "div_head", "buyer", "management", "admin"] as const) expect(canOpen(r, "settings")).toBe(true);
+  });
+
   it("an unknown screen address opens nothing", () => {
     expect(canOpen("admin", "settings-hack")).toBe(false);
   });

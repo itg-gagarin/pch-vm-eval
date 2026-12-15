@@ -10,7 +10,7 @@ Approved by the owner on 14 Dec 2026. The cut line and the questions below are s
 | 0b | Database schema from `docs/ERD.md` v1.1 (all tables, keys, lock and insert-only rules; optimizations in migration 0004), built ahead of the slices at the owner's request | (none) | all ERD tables | ERD "Rules the database enforces" | built, in review (pull request 1); Neon `dev` only |
 | 1 | Login, roles and audit trail (F-10; REQ-022) | Login, users and roles, audit | app_user (role is a column), audit_log | SPEC 5, slice 1 | built, in review (pull request 1); dummy login until Q-02 is answered |
 | 2 | Uploads with preview: supplier, item, PO lines, GRPO, lead times, holidays (F-01; REQ-001 to REQ-004, REQ-006). NCF export fallback moved to slice 10, with the NCF feed, because its file layout is not known yet | Upload and preview, upload log | vendor_group, supplier, item, purchase_order, po_line, grpo, grpo_line, lead_time, holiday, import_batch, import_row_error | slice 2 | built, in review (pull request 1); CSV only; column names to confirm with Kelvin (Q-20) |
-| 3 | Settings, formula variants, vendor-group Show / Score switches, flag rules (F-02, F-03 switches, F-11; REQ-007, REQ-009, REQ-023) | Settings, flag rules | setting_set, formula_variant, vendor_group_setting, flag_rule | slice 3 | planned |
+| 3 | Settings, formula variants, vendor-group Show / Score switches, flag rules (F-02, F-03 switches, F-11; REQ-007, REQ-009, REQ-023) | Settings, flag rules | setting_set, formula_variant, vendor_group_setting, flag_rule | slice 3 | built, on production showcase; not yet reviewed. Interim approval flow (Q-16); grade bands, working week and Price formula left empty until the owner decides (Q-01, OPEN-2, OPEN-1) |
 | 4 | Scope with AND / OR comparison and out-of-scope list (F-03; REQ-008) | Run (scope part), out-of-scope list | score_run, supplier_score (scope fields) | slice 4 | planned |
 | 5 | Delivery score with lead-time estimate (F-04; REQ-010) | Run, drill-down | line_result | slice 5 | planned |
 | 6 | Quality and Responsiveness from NCF (F-05, F-06; REQ-011, REQ-012) | Run, drill-down | line_result | slice 6 | planned |
@@ -36,7 +36,7 @@ Approved by the owner on 14 Dec 2026. The cut line and the questions below are s
 - **n8n.** Not in the standard stack: needs a decision record and DX lead approval before slice 10 (CLAUDE.md section 10).
 - **No production owner after handover.** The FD lists no IT owner after 5 Feb 2027; the hosting accounts belong to the builder (CLAUDE.md section 4).
 
-- **Vercel Hobby function limit.** [Medium confidence; needs verification] Hobby allows about 12 API functions per deployment. Each file in `api/` is one function (5 after slice 2: uploads reuse `api/uploads.ts`). Group endpoints per screen area (one file with GET / POST / PATCH) and switch to a single router file before the count nears the limit.
+- **Vercel Hobby function limit.** [Medium confidence; needs verification] Hobby allows about 12 API functions per deployment. Each file in `api/` is one function (6 after slice 3: all settings actions share `api/settings.ts`). Group endpoints per screen area (one file with GET / POST / PATCH) and switch to a single router file before the count nears the limit.
 
 ## Questions for the owner
 - Approve the cut line (feeds after go-live)?
