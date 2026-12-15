@@ -23,7 +23,7 @@ interface Side { suppliers: number; poValue: number; poValuePct: number | null }
 interface SupplierRow {
   supplierId: number; vendorCode: string; name: string; groupCode: string; groupName: string;
   poValue: number; grpoLines: number; inAnd: boolean; inOr: boolean; inScope: boolean; reason: string | null; groupScored: boolean;
-  delivery: number | null; quality: number | null; responsiveness: number | null;
+  delivery: number | null; quality: number | null; responsiveness: number | null; price: number | null; priceNonStandard: number;
   deliveryCounted: number; deliveryWaiting: number; naReasons: Record<string, string>;
 }
 /** One line result of the drill-down (slice 5: Delivery). */
@@ -36,6 +36,14 @@ interface DeliveryLine {
 }
 interface QualityLine { itemCode: string; grpoQty: number; returnQty: number; receivedQty: number; rejectPct: number; pos: number; ncfNos: string[]; supplierRatePct: number }
 interface ReplyLine { status: string; points: number | null; ncfNo: string; sentDate: string; replyDate: string | null; workingDays: number | null; reason?: string }
+/** One Price line (slice 7): scored against a base, not scored with a reason, or non-standard. */
+interface PriceLine {
+  status: "counted" | "not_scored" | "non_standard"; points: number | null;
+  itemCode: string; uom: string; poNo: string; lineNo: number; poDate: string; qty: number;
+  unitPrice?: number; medianPrice?: number; diffFromMedianPct?: number;
+  baseMonth?: string; monthsBack?: number; basePrice?: number; baseLines?: number; changePct?: number; allowancePct?: number;
+  reason?: string; why?: string; vendorCode?: string; name?: string;
+}
 interface Estimate { itemCode: string | null; poCount: number; medianDays: number; roundedDays: number }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -48,7 +56,10 @@ interface RunDetail {
   run: {
     id: number; period: string; version: number; status: Status; jobStatus: string; scopeRule: Rule; settingSetId: number;
     dataCutoff: string | null; createdAt: string; createdBy: string;
-    settings: { approvedBy: string | null; approvedAt: string | null; scope: { poValue: { on: boolean; minIdr: number }; grpoLines: { on: boolean; min: number } } };
+    settings: {
+      approvedBy: string | null; approvedAt: string | null; scope: { poValue: { on: boolean; minIdr: number }; grpoLines: { on: boolean; min: number } };
+      price: { nonStandardPct: number; minStandardPurchasesMoreThan: number; baseLookbackMonths: number; allowancePctPerMonth: number }; priceFormula: string | null;
+    };
   };
   comparison: { totalPoValue: number; and: Side; or: Side };
   suppliers: SupplierRow[];
@@ -64,21 +75,32 @@ function RunStatusBadge({ status }: { status: Status }) {
   return <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800"><Pencil /> Draft</Badge>;
 }
 
-/** The out-of-scope list as a CSV file that opens in Excel (semicolons, Indonesian Excel). */
-function downloadCsv(name: string, rows: SupplierRow[], rule: Rule) {
+/** A CSV file that opens in Excel (semicolons and decimal commas, for Indonesian Excel). */
+function saveCsv(fileName: string, header: string[], rows: (string | number)[][]) {
   const cell = (v: string | number) => {
-    const s = String(v);
+    const s = typeof v === "number" ? String(v).replace(".", ",") : v;
     return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const lines = [
-    ["vendor_code", "name", "vendor_group", "po_value_idr", "grpo_lines", "in_scope_and", "in_scope_or", "reason"].join(";"),
-    ...rows.map((r) => [r.vendorCode, r.name, r.groupName, Math.round(r.poValue), r.grpoLines, r.inAnd ? "yes" : "no", r.inOr ? "yes" : "no", r.reason ?? ""].map(cell).join(";")),
-  ];
+  const lines = [header.join(";"), ...rows.map((r) => r.map(cell).join(";"))];
   const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `${name}_out_of_scope_${rule}.csv`;
+  a.download = fileName;
   a.click();
+}
+
+/** The out-of-scope list for Excel. */
+function downloadCsv(name: string, rows: SupplierRow[], rule: Rule) {
+  saveCsv(`${name}_out_of_scope_${rule}.csv`,
+    ["vendor_code", "name", "vendor_group", "po_value_idr", "grpo_lines", "in_scope_and", "in_scope_or", "reason"],
+    rows.map((r) => [r.vendorCode, r.name, r.groupName, Math.round(r.poValue), r.grpoLines, r.inAnd ? "yes" : "no", r.inOr ? "yes" : "no", r.reason ?? ""]));
+}
+
+/** The non-standard price review list for Excel. */
+function downloadNonStandard(name: string, lines: PriceLine[]) {
+  saveCsv(`${name}_non_standard_prices.csv`,
+    ["vendor_code", "name", "po_no", "line_no", "po_date", "item_code", "uom", "qty", "unit_price", "item_median", "diff_from_median_pct"],
+    lines.map((l) => [l.vendorCode ?? "", l.name ?? "", l.poNo, l.lineNo, l.poDate, l.itemCode, l.uom, l.qty, l.unitPrice ?? "", l.medianPrice ?? "", l.diffFromMedianPct ?? ""]));
 }
 
 export function RunScreen({ role }: { role: Role }) {
@@ -93,6 +115,7 @@ export function RunScreen({ role }: { role: Role }) {
   const [busy, setBusy] = useState(false);
   const [openSupplier, setOpenSupplier] = useState<SupplierRow | null>(null);
   const [waiting, setWaiting] = useState<DeliveryLine[] | null>(null);
+  const [nonStandard, setNonStandard] = useState<PriceLine[] | null>(null);
 
   async function loadList(select?: number) {
     const r = await api<{ runs: RunListItem[]; periods: PeriodItem[] }>("/api/runs");
@@ -105,6 +128,7 @@ export function RunScreen({ role }: { role: Role }) {
   useEffect(() => {
     if (runId === null) { setDetail(null); return; }
     setWaiting(null);
+    setNonStandard(null);
     api<RunDetail>(`/api/runs?run=${runId}`).then(setDetail).catch((e) => setError(e.message));
   }, [runId]);
 
@@ -113,7 +137,7 @@ export function RunScreen({ role }: { role: Role }) {
     try {
       const r = await api<{ runId: number }>("/api/runs", { method: "POST", body: { action: "create", periodId: Number(periodId) } });
       await loadList(r.runId);
-      setNotice("Run finished: scope, Delivery, Quality and Responsiveness are computed. Price, total and grade follow in the next releases.");
+      setNotice("Run finished: scope and the four scores (Delivery, Quality, Responsiveness, Price) are computed. Total and grade follow in the next release.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -143,6 +167,7 @@ export function RunScreen({ role }: { role: Role }) {
       inScope: s.filter((x) => x.inScope),
       out: s.filter((x) => !x.inScope),
       waitingCount: s.reduce((n, x) => n + (x.deliveryWaiting ?? 0), 0),
+      nonStandardCount: s.reduce((n, x) => n + (x.priceNonStandard ?? 0), 0),
     };
   }, [detail]);
 
@@ -258,12 +283,16 @@ export function RunScreen({ role }: { role: Role }) {
             if (v === "waiting" && waiting === null) {
               api<{ lines: DeliveryLine[] }>(`/api/runs?run=${detail.run.id}&lines=not_counted_yet`).then((r) => setWaiting(r.lines)).catch((e) => setError(e.message));
             }
+            if (v === "nonStandard" && nonStandard === null) {
+              api<{ lines: PriceLine[] }>(`/api/runs?run=${detail.run.id}&lines=non_standard`).then((r) => setNonStandard(r.lines)).catch((e) => setError(e.message));
+            }
           }}>
             <TabsList className="flex h-auto flex-wrap">
               <TabsTrigger value="in">In scope ({lists.inScope.length})</TabsTrigger>
               <TabsTrigger value="onlyOr">Only OR adds ({lists.onlyOr.length})</TabsTrigger>
               <TabsTrigger value="out">Out of scope ({lists.out.length})</TabsTrigger>
               <TabsTrigger value="waiting">Not counted yet ({num(lists.waitingCount)})</TabsTrigger>
+              <TabsTrigger value="nonStandard">Non-standard prices ({num(lists.nonStandardCount)})</TabsTrigger>
               <TabsTrigger value="issues">Data issues ({detail.issues.length})</TabsTrigger>
             </TabsList>
             <TabsContent value="onlyOr">
@@ -291,6 +320,25 @@ export function RunScreen({ role }: { role: Role }) {
                 </CardContent>
               </Card>
             </TabsContent>
+            <TabsContent value="nonStandard">
+              <Card>
+                <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1.5">
+                    <CardTitle>Non-standard price review list</CardTitle>
+                    <CardDescription>
+                      PO lines in the period with a unit price more than {detail.run.settings.price.nonStandardPct}% above or below the item median (item + UoM, all suppliers,
+                      {" "}the period and the {detail.run.settings.price.baseLookbackMonths} months before). They are not scored. Flagging a real price change and excluding lines come in the next release.
+                    </CardDescription>
+                  </div>
+                  <Button variant="outline" size="sm" disabled={!nonStandard?.length} onClick={() => downloadNonStandard(`${detail.run.period}_v${detail.run.version}`, nonStandard ?? [])}><Download /> Download for Excel</Button>
+                </CardHeader>
+                <CardContent>
+                  {nonStandard === null ? <p className="text-sm text-muted-foreground">Loading…</p> : nonStandard.length === 0 ? <p className="text-sm text-muted-foreground">No non-standard price in this run.</p> : (
+                    <PriceTable lines={nonStandard} withSupplier />
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
             <TabsContent value="issues">
               <Card>
                 <CardHeader>
@@ -307,13 +355,13 @@ export function RunScreen({ role }: { role: Role }) {
           </Tabs>
         </>
       )}
-      {openSupplier && detail && <SupplierDialog runId={detail.run.id} supplier={openSupplier} onClose={() => setOpenSupplier(null)} />}
+      {openSupplier && detail && <SupplierDialog runId={detail.run.id} supplier={openSupplier} priceRules={detail.run.settings.price} onClose={() => setOpenSupplier(null)} />}
     </div>
   );
 }
 
 /** Drill-down: one supplier's lines per score, and the lead-time estimates the run used. */
-function SupplierDialog({ runId, supplier, onClose }: { runId: number; supplier: SupplierRow; onClose: () => void }) {
+function SupplierDialog({ runId, supplier, priceRules, onClose }: { runId: number; supplier: SupplierRow; priceRules: RunDetail["run"]["settings"]["price"]; onClose: () => void }) {
   type Line = DeliveryLine & QualityLine & ReplyLine;
   const [data, setData] = useState<{ lines: Line[]; estimates: Estimate[] } | null>(null);
   const [error, setError] = useState("");
@@ -323,24 +371,28 @@ function SupplierDialog({ runId, supplier, onClose }: { runId: number; supplier:
   const delivery = data?.lines.filter((l) => l.metric === "delivery") ?? [];
   const quality = data?.lines.filter((l) => l.metric === "quality") ?? [];
   const replies = data?.lines.filter((l) => l.metric === "responsiveness") ?? [];
+  const prices = (data?.lines.filter((l) => l.metric === "price") ?? []) as unknown as PriceLine[];
+  const priceCounted = prices.filter((p) => p.status === "counted");
   const good = delivery.filter((l) => l.points === 1).length;
   const na = (metric: string) => supplier.naReasons[metric] ?? (supplier.inOr ? "" : "Not in scope");
   const repliesScored = replies.filter((r) => r.status === "counted");
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-5xl">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-6xl">
         <DialogHeader>
           <DialogTitle>{supplier.name} <span className="font-mono text-sm font-normal text-muted-foreground">{supplier.vendorCode}</span></DialogTitle>
           <DialogDescription>{supplier.groupName} · PO value {rp(supplier.poValue)} · {num(supplier.grpoLines)} receipt lines</DialogDescription>
         </DialogHeader>
         <Message kind="error">{error}</Message>
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-4">
           <Stat label="Delivery" value={score(supplier.delivery)}
             sub={supplier.delivery === null ? na("delivery") : `${good} of ${supplier.deliveryCounted} lines on time and complete${supplier.deliveryWaiting ? `; ${supplier.deliveryWaiting} not counted yet` : ""}`} />
           <Stat label="Quality" value={score(supplier.quality)}
             sub={supplier.quality === null ? na("quality") : quality.length ? `weighted reject rate ${num(quality[0].supplierRatePct)}%` : "goods received, no NCF"} />
           <Stat label="Responsiveness" value={score(supplier.responsiveness)}
             sub={supplier.responsiveness === null ? na("responsiveness") : replies.length ? `${repliesScored.reduce((n, r) => n + (r.points ?? 0), 0)} points over ${repliesScored.length} NCFs` : "goods received, no NCF"} />
+          <Stat label="Price" value={score(supplier.price)}
+            sub={supplier.price === null ? na("price") : `${priceCounted.reduce((n, p) => n + (p.points ?? 0), 0)} points over ${priceCounted.length} lines${supplier.priceNonStandard ? `; ${supplier.priceNonStandard} non-standard` : ""}`} />
         </div>
         {data === null ? <p className="text-sm text-muted-foreground">Loading…</p> : (
           <Tabs defaultValue="delivery">
@@ -348,6 +400,7 @@ function SupplierDialog({ runId, supplier, onClose }: { runId: number; supplier:
               <TabsTrigger value="delivery">Delivery ({delivery.length})</TabsTrigger>
               <TabsTrigger value="quality">Quality ({quality.length})</TabsTrigger>
               <TabsTrigger value="responsiveness">Responsiveness ({replies.length})</TabsTrigger>
+              <TabsTrigger value="price">Price ({prices.length})</TabsTrigger>
             </TabsList>
             <TabsContent value="delivery" className="space-y-3">
               {data.estimates.length > 0 && (
@@ -405,10 +458,57 @@ function SupplierDialog({ runId, supplier, onClose }: { runId: number; supplier:
                 </Table>
               )}
             </TabsContent>
+            <TabsContent value="price">
+              {prices.length === 0 ? <p className="text-sm text-muted-foreground">No IDR PO line in the period.</p> : <PriceTable lines={prices} />}
+              <p className="mt-2 text-xs text-muted-foreground">Base price = average of the item's standard lines (all suppliers) in the nearest earlier month, up to {priceRules.baseLookbackMonths} months back; allowance = {num(priceRules.allowancePctPerMonth)}% per month back. Points per line as set in Settings (default: above the allowance 0, within 1, cheaper 2). Hover a result for the reason.</p>
+            </TabsContent>
           </Tabs>
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+const WHY_LABEL: Record<string, string> = { non_standard: "Non-standard", few_purchases: "Too few purchases", no_base: "No base price", no_value: "No qty or value" };
+/** Price lines: unit price against the item median, then (supplier view) against the base month. */
+function PriceTable({ lines, withSupplier = false }: { lines: PriceLine[]; withSupplier?: boolean }) {
+  const pct = (v?: number) => (v === undefined ? "–" : `${v > 0 ? "+" : ""}${num(v)}%`);
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          {withSupplier && <TableHead>Supplier</TableHead>}
+          <TableHead>PO</TableHead><TableHead>PO date</TableHead><TableHead>Item</TableHead>
+          {withSupplier && <TableHead className="text-right">Qty</TableHead>}
+          <TableHead className="text-right">Unit price</TableHead><TableHead className="text-right">Item median</TableHead><TableHead className="text-right">vs median</TableHead>
+          {!withSupplier && <><TableHead className="text-right">Base price</TableHead><TableHead className="text-right">Change</TableHead><TableHead className="text-right">Allowance</TableHead><TableHead>Result</TableHead></>}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {lines.map((l) => (
+          <TableRow key={`${l.poNo}-${l.lineNo}`}>
+            {withSupplier && <TableCell><span className="font-mono text-xs">{l.vendorCode}</span> {l.name}</TableCell>}
+            <TableCell className="font-mono text-xs">{l.poNo}/{l.lineNo}</TableCell>
+            <TableCell className="tabular-nums">{l.poDate}</TableCell>
+            <TableCell><span className="font-mono text-xs">{l.itemCode}</span> <span className="text-muted-foreground">{l.uom}</span></TableCell>
+            {withSupplier && <TableCell className="text-right tabular-nums">{num(l.qty)}</TableCell>}
+            <TableCell className="text-right tabular-nums">{l.unitPrice === undefined ? "–" : num(l.unitPrice)}</TableCell>
+            <TableCell className="text-right tabular-nums">{l.medianPrice === undefined ? "–" : num(l.medianPrice)}</TableCell>
+            <TableCell className={`text-right tabular-nums ${l.status === "non_standard" ? "font-medium text-amber-700" : ""}`}>{pct(l.diffFromMedianPct)}</TableCell>
+            {!withSupplier && <>
+              <TableCell className="text-right tabular-nums" title={l.baseMonth ? `Average of ${l.baseLines} standard lines in ${l.baseMonth}` : undefined}>
+                {l.baseMonth ? <>{num(l.basePrice!)} <span className="text-xs text-muted-foreground">{l.baseMonth}</span></> : "–"}
+              </TableCell>
+              <TableCell className="text-right tabular-nums">{pct(l.changePct)}</TableCell>
+              <TableCell className="text-right tabular-nums">{l.allowancePct === undefined ? "–" : `${num(l.allowancePct)}%`}</TableCell>
+              <TableCell title={l.reason} className={l.status === "counted" ? "tabular-nums" : "text-muted-foreground"}>
+                {l.status === "counted" ? `${l.points} pt${l.points === 1 ? "" : "s"}` : WHY_LABEL[l.why ?? ""] ?? "Not scored"}
+              </TableCell>
+            </>}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
@@ -476,7 +576,7 @@ function SupplierTable({ rows, empty, caption, action, onOpen }: { rows: Supplie
               <TableRow>
                 <TableHead>Vendor</TableHead><TableHead>Name</TableHead><TableHead>Vendor group</TableHead>
                 <TableHead className="text-right">PO value</TableHead><TableHead className="text-right">Receipt lines</TableHead>
-                <TableHead>AND</TableHead><TableHead>OR</TableHead><TableHead className="text-right">Delivery</TableHead><TableHead className="text-right">Quality</TableHead><TableHead className="text-right">Resp.</TableHead><TableHead>Reason</TableHead>
+                <TableHead>AND</TableHead><TableHead>OR</TableHead><TableHead className="text-right">Delivery</TableHead><TableHead className="text-right">Quality</TableHead><TableHead className="text-right">Resp.</TableHead><TableHead className="text-right">Price</TableHead><TableHead>Reason</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -496,6 +596,7 @@ function SupplierTable({ rows, empty, caption, action, onOpen }: { rows: Supplie
                   </TableCell>
                   <TableCell className="text-right tabular-nums" title={r.quality === null ? r.naReasons?.quality : undefined}>{r.inOr ? score(r.quality) : ""}</TableCell>
                   <TableCell className="text-right tabular-nums" title={r.responsiveness === null ? r.naReasons?.responsiveness : undefined}>{r.inOr ? score(r.responsiveness) : ""}</TableCell>
+                  <TableCell className="text-right tabular-nums" title={r.price === null ? r.naReasons?.price : r.priceNonStandard ? `${r.priceNonStandard} non-standard lines not scored` : undefined}>{r.inOr ? score(r.price) : ""}</TableCell>
                   <TableCell className="max-w-sm text-sm whitespace-normal text-muted-foreground">{r.reason ?? ""}</TableCell>
                 </TableRow>
               ))}

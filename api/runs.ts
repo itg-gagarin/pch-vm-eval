@@ -18,6 +18,7 @@ import { HttpError, handle, json, readJson } from "./_lib/http.js";
 import { can, canSeeRun, type RunStatus } from "./_lib/permissions.js";
 import { computeDelivery } from "./_lib/runs/delivery.js";
 import { computeNcfScores } from "./_lib/runs/ncf-scores.js";
+import { computePrice, type PriceVariant } from "./_lib/runs/price.js";
 import { compare, decideScope, loadActivity, loadNonIdrPos, type ScopeRule } from "./_lib/runs/scope.js";
 import { buildSnapshot } from "./_lib/settings/store.js";
 
@@ -76,7 +77,7 @@ export const GET = handle(async (request) => {
       `select l.metric, l.status, l.points::float8 as points, l.detail
          from line_result l join supplier_score s on s.id = l.supplier_score_id
         where l.score_run_id = $1 and s.supplier_id = $2 and l.deleted_at is null
-        order by l.metric, l.detail->>'dueDate' nulls first, l.detail->>'sentDate', l.detail->>'itemCode', l.detail->>'poNo', (l.detail->>'lineNo')::int`,
+        order by l.metric, l.detail->>'dueDate' nulls first, l.detail->>'sentDate', l.detail->>'itemCode', l.detail->>'poDate', l.detail->>'poNo', (l.detail->>'lineNo')::int`,
       [runId, supplierId],
     )).rows;
     const estimates = (await db.query(
@@ -103,12 +104,26 @@ export const GET = handle(async (request) => {
     return json({ lines: lines.map((l) => ({ vendorCode: l.vendor_code, name: l.name, metric: l.metric, status: "not_counted_yet", points: null, ...l.detail })) });
   }
 
+  // The non-standard price review list (SPEC 3.7, REQ-014), at most 5,000 lines.
+  if (params.get("lines") === "non_standard") {
+    const lines = (await db.query(
+      `select x.vendor_code, x.name, vg.code as group_code, l.detail
+         from line_result l join supplier_score s on s.id = l.supplier_score_id join supplier x on x.id = s.supplier_id
+         join vendor_group vg on vg.id = x.vendor_group_id
+        where l.score_run_id = $1 and l.metric = 'price' and l.status = 'non_standard' and l.deleted_at is null
+        order by l.detail->>'itemCode', l.detail->>'uom', l.detail->>'poDate', l.detail->>'poNo' limit 5000`,
+      [runId],
+    )).rows.filter((l) => groups.get(l.group_code)?.show ?? true);
+    return json({ lines: lines.map((l) => ({ vendorCode: l.vendor_code, name: l.name, ...l.detail })) });
+  }
+
   const rows = (await db.query(
     `select s.supplier_id, x.vendor_code, x.name, vg.code as group_code, vg.name as group_name,
             s.po_value::float8 as po_value, s.grpo_line_count, s.in_scope_and, s.in_scope_or, s.in_scope, s.scope_reason,
-            s.delivery::float8 as delivery, s.quality::float8 as quality, s.responsiveness::float8 as responsiveness, s.na_reasons,
+            s.delivery::float8 as delivery, s.quality::float8 as quality, s.responsiveness::float8 as responsiveness, s.price::float8 as price, s.na_reasons,
             (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'counted')::int as delivery_counted,
-            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'not_counted_yet')::int as delivery_waiting
+            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'not_counted_yet')::int as delivery_waiting,
+            (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'price' and l.status = 'non_standard')::int as price_non_standard
        from supplier_score s
        join supplier x on x.id = s.supplier_id
        join vendor_group vg on vg.id = x.vendor_group_id
@@ -121,7 +136,7 @@ export const GET = handle(async (request) => {
       supplierId: Number(r.supplier_id), vendorCode: r.vendor_code, name: r.name, groupCode: r.group_code, groupName: r.group_name,
       poValue: Number(r.po_value), grpoLines: r.grpo_line_count, inAnd: r.in_scope_and, inOr: r.in_scope_or, inScope: r.in_scope,
       reason: r.scope_reason, groupShown: g?.show ?? true, groupScored: g?.score ?? true,
-      delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
+      delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, price: r.price, priceNonStandard: r.price_non_standard, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
     };
   });
   const issues = (await db.query(
@@ -134,7 +149,8 @@ export const GET = handle(async (request) => {
       id: Number(run.id), period: run.period, version: run.version, status: run.status, jobStatus: run.job_status,
       scopeRule: run.scope_rule, settingSetId: Number(run.setting_set_id), dataCutoff: run.data_cutoff,
       createdAt: run.created_at, createdBy: run.created_by,
-      settings: { approvedBy: snapshot.approvedBy, approvedAt: snapshot.approvedAt, scope: snapshot.parameters.scope, delivery: snapshot.parameters.delivery },
+      settings: { approvedBy: snapshot.approvedBy, approvedAt: snapshot.approvedAt, scope: snapshot.parameters.scope, delivery: snapshot.parameters.delivery,
+        price: snapshot.parameters.price, priceFormula: snapshot.variants.price ?? null },
     },
     comparison: compare(rows),
     // Show off: the group's suppliers stay in the counts but are left out of the lists (SPEC 3.3).
@@ -186,10 +202,18 @@ export const POST = handle(async (request) => {
       const ncf = await computeNcfScores(client, {
         runId: id, start: period.start_date, end: period.end_date, scored, params: snapshot.parameters, by: user.email,
       });
+      const variant = snapshot.variants.price;
+      if (variant !== "PRICE_POINTS_DIV_2" && variant !== "PRICE_WITHIN_ALLOWANCE_100") {
+        throw new HttpError(409, `The approved settings have no Price formula this release can compute (${variant ?? "none"}).`);
+      }
+      const price = await computePrice(client, {
+        runId: id, start: period.start_date, end: period.end_date, scored, params: snapshot.parameters.price,
+        variant: variant as PriceVariant, by: user.email,
+      });
       await client.query("update score_run set job_status = 'done', updated_by = $2 where id = $1", [id, user.email]);
       await writeAudit(client, user, {
         action: "run.create", entity: "score_run", entityId: id, runId: id,
-        after: { period: period.code, version, settingSetId: Number(set.id), scopeRule: rule, ...counts, delivery, ncf },
+        after: { period: period.code, version, settingSetId: Number(set.id), scopeRule: rule, ...counts, delivery, ncf, price },
       });
       return id;
     });

@@ -27,9 +27,11 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 6 | A VOID NCF changes nothing | | | | Automatic test passes |
 | 6 | Replies in 2 / 4 / 7 working days give 3 / 2 / 1 points; no reply after more than 7 working days gives 0; an NCF still open at period end within 7 working days is not scored yet | | | | Automatic tests pass (5 of 9 points; Responsiveness 55.6). Try: Runs and scope → click a supplier → Responsiveness tab |
 | 6 | Until the NCF sync has loaded data, Quality and Responsiveness show n/a "NCF data not loaded yet" and the run lists a data issue | | | | Automatic test passes. This is what production shows today |
-| 7 | Exactly +20% from the median is standard; 20.01% goes to the review list | | | | WOZ: accepted with changes |
-| 7 | Same-month lines never use each other as the base | | | | WOZ: accepted with changes |
-| 7 | Item with 5 standard purchases not scored; 6 scored | | | | |
+| 7 | Exactly +20% from the median is standard; 20.01% goes to the review list | | | | WOZ: accepted with changes. Automatic tests pass (±20% standard, ±20.01% non-standard; review list API). Try: Runs and scope → Non-standard prices |
+| 7 | Same-month lines never use each other as the base | | | | WOZ: accepted with changes. Automatic test passes (3 February lines get no base; March lines use the February average) |
+| 7 | Item with 5 standard purchases not scored; 6 scored | | | | Automatic test passes (counted over all suppliers; a non-standard line does not count) |
+| 7 | Base = nearest earlier month up to 6 back; allowance 0.5% a month; points 0 / 1 / 2; the chosen Price formula is used | | | | Automatic tests pass (3 months back → 1.5%; 7 months back → no base; 50 vs 75 for the two formulas). Try: click a supplier → Price tab |
+| 7 | H1 2026 reference: 1,411 non-standard lines, Price average 41.3, 84 of 119 below 60 | | | | Needs the real H1 2026 data (Q-11) and the Excel median window (Q-14, Q-36) |
 | 8 | Total with Responsiveness n/a uses the other weights only | | | | |
 | 8 | A locked run cannot be edited; a re-run creates version 2 | | | | |
 | 8 | Div. Head sees every exclusion and reason before approving | | | | |

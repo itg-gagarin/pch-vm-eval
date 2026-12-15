@@ -194,7 +194,7 @@ describe.skipIf(!TEST_DATABASE_URL)("Delivery in a run (/api/runs)", () => {
       { itemCode: null, poCount: 4, medianDays: 18, roundedDays: 21 },
       { itemCode: "BOX", poCount: 3, medianDays: 16, roundedDays: 21 },
     ]);
-    const byPo = Object.fromEntries(dr.lines.map((l: { poNo: string }) => [l.poNo, l]));
+    const byPo = Object.fromEntries(dr.lines.filter((l: { metric: string }) => l.metric === "delivery").map((l: { poNo: string }) => [l.poNo, l]));
     expect(byPo["PO-E5"]).toMatchObject({ leadTimeSource: "estimate_item", leadTimeDays: 21, dueDate: "2027-02-22", points: 1 });
     expect(byPo["PO-E6"]).toMatchObject({ leadTimeSource: "estimate_supplier", leadTimeDays: 21, dueDate: "2027-02-22", points: 0 });
     expect(byPo["PO-E7"]).toMatchObject({ points: 0, qtyByDue: 9, pctByDue: 90 }); // return counted off
