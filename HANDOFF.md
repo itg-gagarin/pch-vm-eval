@@ -45,7 +45,8 @@ The upload log lists every upload, saved or not. Loading the same file twice cha
    - `DATABASE_URL`: in Vercel Storage, connect the Neon store to Production, using the Neon `main` branch, not `dev`;
    - `AUTH_SECRET`: 32+ random characters.
 
-   Then redeploy. The production address is also still behind Vercel's sign-in: narrowing Deployment Protection to previews only needs the user's approval in Vercel or in the session.
+   Then redeploy. The production address is public (Deployment Protection now covers previews only); until the two secrets exist, its health check says "DATABASE_URL is not set".
+   Pull request 1 shows "merged": the push to `main` contained all its commits, with no review. Reviewers can review the commits on `main`; new work needs a new pull request.
 1. Kelvin: compare the upload columns (Upload screen, "Columns of this file") with the real SAP exports, and send one masked header row per file (Q-20). Adjust `api/_lib/uploads/templates.ts` if needed.
 2. Owner or key user: on the preview link, load made-up files in order (suppliers, items, PO lines, GRPO). Tick the slice 1 and 2 rows in `docs/TEST.md`.
 3. Review pull request 1 (Level 3: a second Claude Code session plus the named reviewer), then merge.
