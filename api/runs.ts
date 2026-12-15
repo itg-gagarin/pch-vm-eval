@@ -8,17 +8,31 @@
 // POST { action: "create", periodId }              -> runs.create (evaluator)
 //      a new draft version for the period, using the period's latest approved settings
 // POST { action: "setScopeRule", runId, rule }     -> runs.create, draft runs only
+// GET ?run=ID&review=1      every exclusion, flag and note of the run (what the Div. Head checks)
+// GET ?dashboard=1          the latest run this role may see, summed up for the Dashboard
+// Slice 8 (F-08, F-11; SPEC 3.8 to 3.10), all on draft runs only unless said otherwise:
+// POST exclude { lineId, reason } / restore { lineId }                 -> review.edit (evaluator)
+// POST realPriceChange { lineId, on, reason }                          -> review.edit
+// POST clearFlag { flagId, note }                                      -> review.edit
+// POST addNote { runId, supplierId?, note }                            -> review.edit
+// POST submit { runId }      draft -> submitted (no open hold flag)    -> runs.create
+// POST sendBack { runId, note }  submitted -> draft (interim, Q-09)    -> runs.approve (Div. Head)
+// POST approve { runId }     submitted -> locked; never changes again  -> runs.approve
 //
-// Slice 4: scope. Slice 5: Delivery. Slice 6: Quality, Responsiveness. Price (slice 7), grades and
-// submit / approve / lock (slice 8) are added to the same run later.
+// Slice 4: scope. Slice 5: Delivery. Slice 6: Quality, Responsiveness. Slice 7: Price.
+// Slice 8: total, grade, action, review, submit / approve / lock.
 import { requirePermission, requireUser } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
 import { getPool } from "./_lib/db.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
-import { can, canSeeRun, type RunStatus } from "./_lib/permissions.js";
+import { can, canSeeRun, type Permission, type RunStatus } from "./_lib/permissions.js";
 import { computeDelivery } from "./_lib/runs/delivery.js";
 import { computeNcfScores } from "./_lib/runs/ncf-scores.js";
 import { computePrice, type PriceVariant } from "./_lib/runs/price.js";
+import { applyFlagRules } from "./_lib/runs/flags-apply.js";
+import { rescore } from "./_lib/runs/rescore.js";
+import type { CurrentUser } from "./_lib/auth.js";
+import type pg from "pg";
 import { compare, decideScope, loadActivity, loadNonIdrPos, type ScopeRule } from "./_lib/runs/scope.js";
 import { buildSnapshot } from "./_lib/settings/store.js";
 
@@ -31,6 +45,8 @@ export const GET = handle(async (request) => {
   }
   const db = getPool();
   const runParam = new URL(request.url).searchParams.get("run");
+
+  if (new URL(request.url).searchParams.get("dashboard") !== null) return json(await dashboard(user));
 
   if (runParam === null) {
     const runs = (await db.query(
@@ -60,8 +76,11 @@ export const GET = handle(async (request) => {
   const params = new URL(request.url).searchParams;
   const run = (await db.query(
     `select r.id, p.code as period, r.version, r.status, r.job_status, r.scope_rule, r.setting_set_id, r.settings_snapshot,
-            r.data_cutoff, r.created_at, r.created_by
+            r.data_cutoff, r.created_at, r.created_by, r.submitted_at, su.name as submitted_by, r.locked_at, ap.name as approved_by,
+            r.sent_back_at, sb.name as sent_back_by, p.trial_round
        from score_run r join period p on p.id = r.period_id
+       left join app_user su on su.id = r.submitted_by left join app_user ap on ap.id = r.approved_by
+       left join app_user sb on sb.id = r.sent_back_by
       where r.id = $1 and r.deleted_at is null`,
     [runId],
   )).rows[0];
@@ -74,7 +93,11 @@ export const GET = handle(async (request) => {
   if (params.get("supplier") !== null) {
     const supplierId = toId(params.get("supplier"), "supplier");
     const lines = (await db.query(
-      `select l.metric, l.status, l.points::float8 as points, l.detail
+      `select l.id, l.metric, l.status, l.points::float8 as points, l.detail,
+              (select jsonb_build_object('reason', e.reason, 'by', u.name, 'at', e.excluded_at)
+                 from line_exclusion e join app_user u on u.id = e.excluded_by where e.line_result_id = l.id and e.deleted_at is null) as exclusion,
+              (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'type', f.flag_type, 'status', f.status, 'holds', f.holds, 'note', f.note) || f.detail order by f.id), '[]')
+                 from flag f where f.line_result_id = l.id and f.deleted_at is null) as flags
          from line_result l join supplier_score s on s.id = l.supplier_score_id
         where l.score_run_id = $1 and s.supplier_id = $2 and l.deleted_at is null
         order by l.metric, l.detail->>'dueDate' nulls first, l.detail->>'sentDate', l.detail->>'itemCode', l.detail->>'poDate', l.detail->>'poNo', (l.detail->>'lineNo')::int`,
@@ -89,10 +112,13 @@ export const GET = handle(async (request) => {
     // Suppliers of a group with Show off are not listed anywhere, so their page does not open either.
     const supplier = (await supplierRows(runId, groups, supplierId)).find((r) => r.groupShown);
     if (!supplier) throw new HttpError(404, "This supplier is not part of this run.");
+    const review = await reviewLists(runId, supplierId);
     return json({
-      run: { id: Number(run.id), period: run.period, version: run.version, status: run.status, scopeRule: run.scope_rule, settings: runSettings(snapshot) },
+      run: { id: Number(run.id), period: run.period, version: run.version, status: run.status, scopeRule: run.scope_rule, settings: runSettings(snapshot), trialRound: run.trial_round },
       supplier,
-      lines: lines.map((l) => ({ metric: l.metric, status: l.status, points: l.points, ...l.detail })),
+      lines: lines.map((l) => ({ ...l.detail, id: Number(l.id), metric: l.metric, status: l.status, points: l.points, exclusion: l.exclusion, flags: l.flags })),
+      supplierFlags: review.flags.filter((f) => f.lineId === null),
+      notes: review.notes,
       estimates: estimates.map((e) => ({ itemCode: e.item_code, poCount: e.po_count, medianDays: e.median_days, roundedDays: e.rounded_days })),
     });
   }
@@ -112,15 +138,21 @@ export const GET = handle(async (request) => {
   // The non-standard price review list (SPEC 3.7, REQ-014), at most 5,000 lines.
   if (params.get("lines") === "non_standard") {
     const lines = (await db.query(
-      `select x.id as supplier_id, x.vendor_code, x.name, vg.code as group_code, l.detail
+      `select l.id, x.id as supplier_id, x.vendor_code, x.name, vg.code as group_code, l.detail,
+              (select jsonb_build_object('reason', e.reason, 'by', u.name, 'at', e.excluded_at)
+                 from line_exclusion e join app_user u on u.id = e.excluded_by where e.line_result_id = l.id and e.deleted_at is null) as exclusion,
+              (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'type', f.flag_type, 'status', f.status, 'holds', f.holds, 'note', f.note) || f.detail order by f.id), '[]')
+                 from flag f where f.line_result_id = l.id and f.deleted_at is null) as flags
          from line_result l join supplier_score s on s.id = l.supplier_score_id join supplier x on x.id = s.supplier_id
          join vendor_group vg on vg.id = x.vendor_group_id
         where l.score_run_id = $1 and l.metric = 'price' and l.status = 'non_standard' and l.deleted_at is null
         order by l.detail->>'itemCode', l.detail->>'uom', l.detail->>'poDate', l.detail->>'poNo' limit 5000`,
       [runId],
     )).rows.filter((l) => groups.get(l.group_code)?.show ?? true);
-    return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: "price", status: "non_standard", points: null, ...l.detail })) });
+    return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: "price", status: "non_standard", points: null, ...l.detail, id: Number(l.id), exclusion: l.exclusion, flags: l.flags })) });
   }
+
+  if (params.get("review") !== null) return json(await reviewLists(runId, null));
 
   const rows = await supplierRows(runId, groups);
   const issues = (await db.query(
@@ -133,8 +165,11 @@ export const GET = handle(async (request) => {
       id: Number(run.id), period: run.period, version: run.version, status: run.status, jobStatus: run.job_status,
       scopeRule: run.scope_rule, settingSetId: Number(run.setting_set_id), dataCutoff: run.data_cutoff,
       createdAt: run.created_at, createdBy: run.created_by,
+      submittedAt: run.submitted_at, submittedBy: run.submitted_by, lockedAt: run.locked_at, approvedBy: run.approved_by,
+      sentBackAt: run.sent_back_at, sentBackBy: run.sent_back_by, trialRound: run.trial_round,
       settings: runSettings(snapshot),
     },
+    review: await reviewCounts(runId),
     comparison: compare(rows),
     // Show off: the group's suppliers stay in the counts but are left out of the lists (SPEC 3.3).
     suppliers: rows.filter((r) => r.groupShown),
@@ -144,8 +179,13 @@ export const GET = handle(async (request) => {
 });
 
 export const POST = handle(async (request) => {
-  const user = await requirePermission(request, "runs.create");
   const body = await readJson(request);
+  const review = REVIEW_ACTIONS[String(body.action)];
+  if (review) {
+    const user = await requirePermission(request, review.permission);
+    return review.run(user, body);
+  }
+  const user = await requirePermission(request, "runs.create");
   if (body.action === "create") {
     const periodId = toId(body.periodId, "periodId");
     const runId = await inTransaction(async (client) => {
@@ -193,10 +233,12 @@ export const POST = handle(async (request) => {
         runId: id, start: period.start_date, end: period.end_date, scored, params: snapshot.parameters.price,
         variant: variant as PriceVariant, by: user.email,
       });
+      const flags = await applyFlagRules(client, id, snapshot.flagRules as never, period.start_date, period.end_date, user.email);
+      const totals = await rescore(client, rescoreContext(id, snapshot, user.email));
       await client.query("update score_run set job_status = 'done', updated_by = $2 where id = $1", [id, user.email]);
       await writeAudit(client, user, {
         action: "run.create", entity: "score_run", entityId: id, runId: id,
-        after: { period: period.code, version, settingSetId: Number(set.id), scopeRule: rule, ...counts, delivery, ncf, price },
+        after: { period: period.code, version, settingSetId: Number(set.id), scopeRule: rule, ...counts, delivery, ncf, price, flags, totals },
       });
       return id;
     });
@@ -226,7 +268,7 @@ export const POST = handle(async (request) => {
     return json({ ok: true });
   }
 
-  throw new HttpError(400, "Unknown action. Use create or setScopeRule.");
+  throw new HttpError(400, `Unknown action. Use create, setScopeRule, ${Object.keys(REVIEW_ACTIONS).join(", ")}.`);
 });
 
 /** Writes one supplier_score row per active supplier, and the run's data issues. */
@@ -279,6 +321,10 @@ async function supplierRows(runId: number, groups: Map<string, GroupSwitch>, sup
     `select s.supplier_id, x.vendor_code, x.name, vg.code as group_code, vg.name as group_name,
             s.po_value::float8 as po_value, s.grpo_line_count, s.in_scope_and, s.in_scope_or, s.in_scope, s.scope_reason,
             s.delivery::float8 as delivery, s.quality::float8 as quality, s.responsiveness::float8 as responsiveness, s.price::float8 as price, s.na_reasons,
+            s.total::float8 as total, s.grade, s.action,
+            (select count(*) from flag f where f.supplier_score_id = s.id and f.status = 'open' and f.deleted_at is null and f.flag_type = 'rule')::int as open_flags,
+            (select count(*) from flag f where f.supplier_score_id = s.id and f.status = 'open' and f.deleted_at is null and f.holds)::int as open_holds,
+            (select count(*) from line_exclusion e join line_result l on l.id = e.line_result_id where l.supplier_score_id = s.id and e.deleted_at is null)::int as exclusions,
             (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'counted')::int as delivery_counted,
             (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'delivery' and l.status = 'not_counted_yet')::int as delivery_waiting,
             (select count(*) from line_result l where l.supplier_score_id = s.id and l.metric = 'price' and l.status = 'non_standard')::int as price_non_standard
@@ -295,6 +341,7 @@ async function supplierRows(runId: number, groups: Map<string, GroupSwitch>, sup
       poValue: Number(r.po_value), grpoLines: r.grpo_line_count, inAnd: r.in_scope_and, inOr: r.in_scope_or, inScope: r.in_scope,
       reason: r.scope_reason, groupShown: g?.show ?? true, groupScored: g?.score ?? true,
       delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, price: r.price, priceNonStandard: r.price_non_standard, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
+      total: r.total as number | null, grade: r.grade as string | null, action: r.action as string | null, openFlags: r.open_flags, openHolds: r.open_holds, exclusions: r.exclusions,
     };
   });
 }
@@ -304,7 +351,323 @@ function runSettings(snapshot: Snapshot) {
   return {
     approvedBy: snapshot.approvedBy, approvedAt: snapshot.approvedAt, scope: snapshot.parameters.scope,
     delivery: snapshot.parameters.delivery, price: snapshot.parameters.price, quality: snapshot.parameters.quality,
-    responsiveness: snapshot.parameters.responsiveness, gradeBands: snapshot.parameters.gradeBands,
+    responsiveness: snapshot.parameters.responsiveness, gradeBands: snapshot.parameters.gradeBands, weights: snapshot.parameters.weights,
     priceFormula: snapshot.variants.price ?? null,
+  };
+}
+
+// ---------- slice 8: review, submit, approve, lock ----------
+
+function rescoreContext(runId: number, snapshot: Snapshot, by: string, supplierScoreId?: number) {
+  return {
+    runId, parameters: snapshot.parameters, priceVariant: snapshot.variants.price as PriceVariant,
+    trialRound: Boolean(snapshot.period?.trialRound), by, supplierScoreId,
+  };
+}
+
+/** Locks the run row for a change; refuses unless it is in one of `allowed`. */
+async function lockRun(client: pg.PoolClient, runId: number, allowed: RunStatus[]) {
+  const run = (await client.query(
+    "select id, status, settings_snapshot from score_run where id = $1 and deleted_at is null for update", [runId],
+  )).rows[0];
+  if (!run) throw new HttpError(404, "This run does not exist.");
+  if (!allowed.includes(run.status)) {
+    const now = run.status === "locked" ? "approved and locked; re-run to make a new version"
+      : run.status === "submitted" ? "submitted to the Div. Head; ask for it to be sent back first" : "still a draft";
+    throw new HttpError(409, `This run is ${now}.`);
+  }
+  return { id: Number(run.id), status: run.status as RunStatus, snapshot: run.settings_snapshot as Snapshot };
+}
+
+/** A line result and its run, locked for a review change on a draft run. */
+async function lockLine(client: pg.PoolClient, lineId: number) {
+  const line = (await client.query(
+    `select l.id, l.score_run_id, l.supplier_score_id, l.metric, l.status, l.detail from line_result l where l.id = $1 and l.deleted_at is null`, [lineId],
+  )).rows[0];
+  if (!line) throw new HttpError(404, "This line does not exist.");
+  const run = await lockRun(client, Number(line.score_run_id), ["draft"]);
+  return { line, run, ss: Number(line.supplier_score_id) };
+}
+
+function text(value: unknown, what: string, max = 1000): string {
+  const t = String(value ?? "").trim();
+  if (!t) throw new HttpError(400, `Write ${what}.`);
+  if (t.length > max) throw new HttpError(400, `Keep ${what} under ${max} characters.`);
+  return t;
+}
+
+const lineLabel = (d: Record<string, unknown>) => `PO ${d.poNo}/${d.lineNo}${d.itemCode ? ` (${d.itemCode})` : ""}`;
+
+type ReviewAction = { permission: Permission; run: (user: CurrentUser, body: Record<string, unknown>) => Promise<Response> };
+
+const REVIEW_ACTIONS: Record<string, ReviewAction> = {
+  /** SPEC 3.9: the evaluator excludes a Delivery or Price line, with a reason. */
+  exclude: { permission: "review.edit", async run(user, body) {
+    const lineId = toId(body.lineId, "lineId");
+    const reason = text(body.reason, "the reason for the exclusion", 500);
+    await inTransaction(async (client) => {
+      const { line, run, ss } = await lockLine(client, lineId);
+      const ok = (line.metric === "delivery" && line.status === "counted") || (line.metric === "price" && ["counted", "non_standard"].includes(line.status));
+      if (!ok) throw new HttpError(409, "Only counted Delivery lines and counted or non-standard Price lines can be excluded in this release.");
+      const taken = await client.query("select 1 from line_exclusion where line_result_id = $1 and deleted_at is null", [lineId]);
+      if (taken.rowCount) throw new HttpError(409, "This line is already excluded.");
+      await client.query(
+        `insert into line_exclusion (line_result_id, reason, excluded_by, created_by, updated_by) values ($1, $2, $3, $4, $4)`,
+        [lineId, reason, user.id, user.email],
+      );
+      await rescore(client, rescoreContext(run.id, run.snapshot, user.email, ss));
+      await writeAudit(client, user, { action: "run.line.exclude", entity: "line_result", entityId: lineId, runId: run.id, after: { line: lineLabel(line.detail), metric: line.metric, reason } });
+    });
+    return json({ ok: true });
+  } },
+
+  restore: { permission: "review.edit", async run(user, body) {
+    const lineId = toId(body.lineId, "lineId");
+    await inTransaction(async (client) => {
+      const { line, run, ss } = await lockLine(client, lineId);
+      const e = await client.query(
+        "update line_exclusion set deleted_at = now(), updated_by = $2 where line_result_id = $1 and deleted_at is null returning reason", [lineId, user.email],
+      );
+      if (!e.rowCount) throw new HttpError(409, "This line is not excluded.");
+      await rescore(client, rescoreContext(run.id, run.snapshot, user.email, ss));
+      await writeAudit(client, user, { action: "run.line.restore", entity: "line_result", entityId: lineId, runId: run.id, before: { reason: e.rows[0].reason }, after: { line: lineLabel(line.detail) } });
+    });
+    return json({ ok: true });
+  } },
+
+  /** SPEC 3.7: a non-standard price the evaluator confirms as a real price change is scored after all. */
+  realPriceChange: { permission: "review.edit", async run(user, body) {
+    const lineId = toId(body.lineId, "lineId");
+    const on = body.on !== false;
+    await inTransaction(async (client) => {
+      const { line, run, ss } = await lockLine(client, lineId);
+      if (line.metric !== "price" || line.status !== "non_standard") throw new HttpError(409, "Only a non-standard price line can be marked as a real price change.");
+      const current = await client.query(
+        "select id from flag where line_result_id = $1 and flag_type = 'real_price_change' and deleted_at is null", [lineId],
+      );
+      if (on) {
+        if (!line.detail.ifReal) throw new HttpError(409, `This line cannot be scored even as a real price change: ${line.detail.ifRealWhy ?? "no base price"}.`);
+        if (current.rowCount) throw new HttpError(409, "This line is already marked as a real price change.");
+        const reason = text(body.reason, "why this is a real price change", 500);
+        await client.query(
+          `insert into flag (score_run_id, line_result_id, supplier_score_id, flag_type, status, note, detail, created_by, updated_by)
+           values ($1, $2, $3, 'real_price_change', 'open', $4, $5, $6, $6)`,
+          [run.id, lineId, ss, reason, JSON.stringify({ ruleName: "Real price change", condition: "Confirmed by the evaluator", action: "score" }), user.email],
+        );
+        await writeAudit(client, user, { action: "run.line.real_price_change", entity: "line_result", entityId: lineId, runId: run.id, after: { line: lineLabel(line.detail), reason } });
+      } else {
+        if (!current.rowCount) throw new HttpError(409, "This line is not marked as a real price change.");
+        await client.query("update flag set deleted_at = now(), updated_by = $2 where id = $1", [current.rows[0].id, user.email]);
+        await writeAudit(client, user, { action: "run.line.real_price_change_undo", entity: "line_result", entityId: lineId, runId: run.id, after: { line: lineLabel(line.detail) } });
+      }
+      await rescore(client, rescoreContext(run.id, run.snapshot, user.email, ss));
+    });
+    return json({ ok: true });
+  } },
+
+  /** SPEC 3.10: each flag can be cleared with a note. A cleared hold flag lets its line or supplier be scored. */
+  clearFlag: { permission: "review.edit", async run(user, body) {
+    const flagId = toId(body.flagId, "flagId");
+    const note = text(body.note, "a note on why the flag is cleared", 1000);
+    await inTransaction(async (client) => {
+      const f = (await client.query(
+        "select id, score_run_id, supplier_score_id, status, flag_type, detail from flag where id = $1 and deleted_at is null", [flagId],
+      )).rows[0];
+      if (!f || f.flag_type !== "rule") throw new HttpError(404, "This flag does not exist.");
+      if (f.status !== "open") throw new HttpError(409, "This flag is already cleared.");
+      const run = await lockRun(client, Number(f.score_run_id), ["draft"]);
+      await client.query(
+        "update flag set status = 'cleared', note = $2, cleared_by = $3, cleared_at = now(), updated_by = $4 where id = $1",
+        [flagId, note, user.id, user.email],
+      );
+      await rescore(client, rescoreContext(run.id, run.snapshot, user.email, Number(f.supplier_score_id)));
+      await writeAudit(client, user, { action: "run.flag.clear", entity: "flag", entityId: flagId, runId: run.id, after: { rule: f.detail?.ruleName, note } });
+    });
+    return json({ ok: true });
+  } },
+
+  addNote: { permission: "review.edit", async run(user, body) {
+    const runId = toId(body.runId, "runId");
+    const note = text(body.note, "the note", 2000);
+    const supplierId = body.supplierId === undefined || body.supplierId === null ? null : toId(body.supplierId, "supplierId");
+    await inTransaction(async (client) => {
+      await lockRun(client, runId, ["draft"]);
+      const r = await client.query(
+        "insert into run_note (score_run_id, supplier_id, note, created_by, updated_by) values ($1, $2, $3, $4, $4) returning id",
+        [runId, supplierId, note, user.email],
+      );
+      await writeAudit(client, user, { action: "run.note.add", entity: "run_note", entityId: r.rows[0].id, runId, after: { supplierId, note } });
+    });
+    return json({ ok: true });
+  } },
+
+  /** Draft -> submitted. Open "hold from scoring" flags must be cleared first. */
+  submit: { permission: "runs.create", async run(user, body) {
+    const runId = toId(body.runId, "runId");
+    await inTransaction(async (client) => {
+      await lockRun(client, runId, ["draft"]);
+      const holds = (await client.query(
+        "select count(*)::int as n from flag where score_run_id = $1 and holds and status = 'open' and deleted_at is null", [runId],
+      )).rows[0].n;
+      if (holds) throw new HttpError(409, `${holds} "hold from scoring" flag${holds === 1 ? " is" : "s are"} still open. Clear ${holds === 1 ? "it" : "them"} with a note in Review before submitting.`);
+      await client.query(
+        "update score_run set status = 'submitted', submitted_by = $2, submitted_at = now(), updated_by = $3 where id = $1", [runId, user.id, user.email],
+      );
+      await writeAudit(client, user, { action: "run.submit", entity: "score_run", entityId: runId, runId, before: { status: "draft" }, after: { status: "submitted" } });
+    });
+    return json({ ok: true });
+  } },
+
+  /** Interim (SPEC Q-09): the Div. Head sends a submitted run back to the evaluator, with a note. */
+  sendBack: { permission: "runs.approve", async run(user, body) {
+    const runId = toId(body.runId, "runId");
+    const note = text(body.note, "what should change", 2000);
+    await inTransaction(async (client) => {
+      await lockRun(client, runId, ["submitted"]);
+      await client.query(
+        `update score_run set status = 'draft', submitted_by = null, submitted_at = null, sent_back_by = $2, sent_back_at = now(), updated_by = $3 where id = $1`,
+        [runId, user.id, user.email],
+      );
+      await client.query(
+        "insert into run_note (score_run_id, note, created_by, updated_by) values ($1, $2, $3, $3)", [runId, `Sent back: ${note}`, user.email],
+      );
+      await writeAudit(client, user, { action: "run.send_back", entity: "score_run", entityId: runId, runId, before: { status: "submitted" }, after: { status: "draft", note } });
+    });
+    return json({ ok: true });
+  } },
+
+  /**
+   * Submitted -> locked (SPEC 3.9). The Div. Head must have seen every exclusion: the screen sends
+   * the number it showed, and a different number (something changed meanwhile) is refused.
+   */
+  approve: { permission: "runs.approve", async run(user, body) {
+    const runId = toId(body.runId, "runId");
+    await inTransaction(async (client) => {
+      await lockRun(client, runId, ["submitted"]);
+      const counts = await reviewCounts(runId, client);
+      if (Number(body.exclusionsSeen) !== counts.exclusions) {
+        throw new HttpError(409, `The run has ${counts.exclusions} exclusion${counts.exclusions === 1 ? "" : "s"}; open the approval again to see them all.`);
+      }
+      await client.query(
+        "update score_run set status = 'locked', approved_by = $2, locked_at = now(), updated_by = $3 where id = $1", [runId, user.id, user.email],
+      );
+      await writeAudit(client, user, { action: "run.approve", entity: "score_run", entityId: runId, runId, before: { status: "submitted" }, after: { status: "locked", ...counts } });
+    });
+    return json({ ok: true });
+  } },
+};
+
+/** Counts for the review step bar and the approval. */
+async function reviewCounts(runId: number, db: pg.ClientBase | pg.Pool = getPool()) {
+  const r = (await db.query(
+    `select (select count(*) from line_exclusion e join line_result l on l.id = e.line_result_id where l.score_run_id = $1 and e.deleted_at is null)::int as exclusions,
+            (select count(*) from flag where score_run_id = $1 and flag_type = 'rule' and status = 'open' and deleted_at is null)::int as open_flags,
+            (select count(*) from flag where score_run_id = $1 and flag_type = 'rule' and holds and status = 'open' and deleted_at is null)::int as open_holds,
+            (select count(*) from flag where score_run_id = $1 and flag_type = 'rule' and status = 'cleared' and deleted_at is null)::int as cleared_flags,
+            (select count(*) from flag where score_run_id = $1 and flag_type = 'real_price_change' and deleted_at is null)::int as real_price_changes,
+            (select count(*) from run_note where score_run_id = $1 and deleted_at is null)::int as notes`,
+    [runId],
+  )).rows[0];
+  return {
+    exclusions: r.exclusions, openFlags: r.open_flags, openHolds: r.open_holds, clearedFlags: r.cleared_flags,
+    realPriceChanges: r.real_price_changes, notes: r.notes,
+  };
+}
+
+/** Every exclusion, flag and note of a run (or of one supplier in it). */
+async function reviewLists(runId: number, supplierId: number | null) {
+  const db = getPool();
+  const exclusions = (await db.query(
+    `select l.id as line_id, l.metric, l.detail, x.id as supplier_id, x.vendor_code, x.name, e.reason, u.name as by, e.excluded_at
+       from line_exclusion e join line_result l on l.id = e.line_result_id join supplier_score s on s.id = l.supplier_score_id
+       join supplier x on x.id = s.supplier_id join app_user u on u.id = e.excluded_by
+      where l.score_run_id = $1 and e.deleted_at is null and ($2::bigint is null or s.supplier_id = $2)
+      order by x.vendor_code, l.metric, e.excluded_at`,
+    [runId, supplierId],
+  )).rows;
+  const flags = (await db.query(
+    `select f.id, f.flag_type, f.status, f.holds, f.note, f.detail, f.line_result_id, f.cleared_at, cu.name as cleared_by, f.created_by, f.created_at,
+            l.metric, l.detail as line, x.id as supplier_id, x.vendor_code, x.name
+       from flag f join supplier_score s on s.id = f.supplier_score_id join supplier x on x.id = s.supplier_id
+       left join line_result l on l.id = f.line_result_id left join app_user cu on cu.id = f.cleared_by
+      where f.score_run_id = $1 and f.deleted_at is null and ($2::bigint is null or s.supplier_id = $2)
+      order by f.status desc, f.holds desc, x.vendor_code, f.id`,
+    [runId, supplierId],
+  )).rows;
+  const notes = (await db.query(
+    `select n.id, n.note, n.created_by, n.created_at, x.id as supplier_id, x.vendor_code, x.name
+       from run_note n left join supplier x on x.id = n.supplier_id
+      where n.score_run_id = $1 and n.deleted_at is null and ($2::bigint is null or n.supplier_id = $2 or n.supplier_id is null)
+      order by n.created_at desc`,
+    [runId, supplierId],
+  )).rows;
+  const sup = (r: { supplier_id: unknown; vendor_code: string; name: string }) =>
+    ({ supplierId: r.supplier_id === null ? null : Number(r.supplier_id), vendorCode: r.vendor_code, name: r.name });
+  return {
+    exclusions: exclusions.map((e) => ({
+      lineId: Number(e.line_id), metric: e.metric, poNo: e.detail.poNo, lineNo: e.detail.lineNo, itemCode: e.detail.itemCode,
+      ...sup(e), reason: e.reason, by: e.by, at: e.excluded_at,
+    })),
+    flags: flags.map((f) => ({
+      id: Number(f.id), type: f.flag_type, status: f.status, holds: f.holds, note: f.note,
+      ruleName: f.detail?.ruleName ?? null, condition: f.detail?.condition ?? null,
+      lineId: f.line_result_id === null ? null : Number(f.line_result_id), metric: f.metric,
+      poNo: f.line?.poNo ?? null, lineNo: f.line?.lineNo ?? null, itemCode: f.line?.itemCode ?? null,
+      ...sup(f), clearedBy: f.cleared_by, clearedAt: f.cleared_at, createdAt: f.created_at,
+    })),
+    notes: notes.map((n) => ({ id: Number(n.id), note: n.note, by: n.created_by, at: n.created_at, ...sup(n) })),
+  };
+}
+
+/** The Dashboard (Home): the latest run this role may see, summed up. */
+async function dashboard(user: CurrentUser) {
+  const db = getPool();
+  const runs = (await db.query(
+    `select r.id, p.code as period, r.version, r.status, r.scope_rule, r.settings_snapshot, r.created_at, r.locked_at
+       from score_run r join period p on p.id = r.period_id
+      where r.deleted_at is null and r.job_status = 'done'
+      order by p.code desc, r.version desc`,
+  )).rows.filter((r) => canSeeRun(user.role, r.status));
+  if (runs.length === 0) return { run: null };
+  const latest = runs[0];
+  const summary = async (r: typeof latest) => {
+    const snap = r.settings_snapshot as Snapshot;
+    const rows = await supplierRows(Number(r.id), new Map(snap.vendorGroups.map((g) => [g.code, g])));
+    const shown = rows.filter((x) => x.groupShown);
+    const inScope = shown.filter((x) => x.inScope);
+    const avg = (xs: (number | null)[]) => { const v = xs.filter((x): x is number => x !== null); return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10 : null; };
+    const grades = { A: 0, B: 0, C: 0, D: 0, E: 0 } as Record<string, number>;
+    for (const x of inScope) if (x.grade) grades[x.grade]++;
+    const scoredPo = rows.filter((x) => x.groupScored).reduce((n, x) => n + x.poValue, 0);
+    const coveredPo = inScope.reduce((n, x) => n + x.poValue, 0);
+    const groups = new Map<string, { name: string; n: number; totals: number[] }>();
+    for (const x of inScope) {
+      const g = groups.get(x.groupCode) ?? { name: x.groupName, n: 0, totals: [] as number[] };
+      g.n++; if (x.total !== null) g.totals.push(x.total);
+      groups.set(x.groupCode, g);
+    }
+    return {
+      run: { id: Number(r.id), period: r.period, version: r.version, status: r.status, scopeRule: r.scope_rule, createdAt: r.created_at, lockedAt: r.locked_at, gradeBands: snap.parameters.gradeBands },
+      suppliers: shown.length, inScope: inScope.length, graded: inScope.filter((x) => x.grade).length,
+      avgTotal: avg(inScope.map((x) => x.total)),
+      metrics: { delivery: avg(inScope.map((x) => x.delivery)), quality: avg(inScope.map((x) => x.quality)), price: avg(inScope.map((x) => x.price)), responsiveness: avg(inScope.map((x) => x.responsiveness)) },
+      grades, poCovered: coveredPo, poCoveredPct: scoredPo ? Math.round((coveredPo / scoredPo) * 1000) / 10 : null,
+      openFlags: inScope.reduce((n, x) => n + x.openFlags, 0), exclusions: inScope.reduce((n, x) => n + x.exclusions, 0),
+      byGroup: [...groups].map(([code, g]) => ({ code, name: g.name, suppliers: g.n, avgTotal: avg(g.totals) })).sort((a, b) => b.suppliers - a.suppliers),
+      ranked: inScope.filter((x) => x.total !== null).sort((a, b) => (a.total! - b.total!))
+        .map((x) => ({ supplierId: x.supplierId, vendorCode: x.vendorCode, name: x.name, groupName: x.groupName, poValue: x.poValue, total: x.total, grade: x.grade, action: x.action, delivery: x.delivery, price: x.price })),
+    };
+  };
+  const now = await summary(latest);
+  // The previous period's latest visible run, for the change in average total and grades.
+  const prevRun = runs.find((r) => r.period < latest.period);
+  const prev = prevRun ? await summary(prevRun) : null;
+  return {
+    ...now,
+    worst: now.ranked.slice(0, 8),
+    best: now.ranked.slice(-8).reverse(),
+    ranked: undefined,
+    previous: prev ? { run: prev.run, avgTotal: prev.avgTotal, grades: prev.grades, inScope: prev.inScope } : null,
+    runsAvailable: runs.length,
   };
 }

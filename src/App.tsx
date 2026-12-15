@@ -1,11 +1,13 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
-import { ChevronsUpDown, ClipboardCheck, FlaskConical, House, LogOut, ShieldX } from "lucide-react";
+import { Check, ChevronsUpDown, ClipboardCheck, FlaskConical, House, LogOut, ShieldX, UserRoundCog } from "lucide-react";
 import { SCREEN_ICONS } from "@/components/screen-icons";
 import { api } from "./api";
 import { ROLE_LABELS, can, type Role } from "../api/_lib/permissions";
-import { canOpen, screensFor } from "./screens";
+import { MENU_GROUPS, canOpen, screensFor } from "./screens";
+import { ROLE_JOB } from "@/components/workflow";
 import { LoginScreen, type LoginInfo } from "./screens/LoginScreen";
-import { HomeScreen } from "./screens/HomeScreen";
+import { DashboardScreen } from "./screens/DashboardScreen";
+import { MasterScreen } from "./screens/MasterScreen";
 import { UsersScreen } from "./screens/UsersScreen";
 import { AuditScreen } from "./screens/AuditScreen";
 import { UploadScreen } from "./screens/UploadScreen";
@@ -85,10 +87,16 @@ export function App() {
   const [screenId, ...parts] = route.split("/");
   const runPart = parts[0] && /^\d+$/.test(parts[0]) ? Number(parts[0]) : null;
   const supplierPart = parts[1] === "supplier" && /^\d+$/.test(parts[2] ?? "") ? Number(parts[2]) : null;
-  const groups = [
-    { label: "Evaluation", ids: ["home", "upload", "settings", "runs"] },
-    { label: "Administration", ids: ["users", "audit"] },
-  ].map((g) => ({ ...g, items: screens.filter((s) => g.ids.includes(s.id)) })).filter((g) => g.items.length > 0);
+  const groups = MENU_GROUPS
+    .map((g) => ({ ...g, items: g.ids.map((id) => screens.find((s) => s.id === id)).filter((s): s is NonNullable<typeof s> => !!s) }))
+    .filter((g) => g.items.length > 0);
+  // Showcase only: sign in again as another dummy role, to see the app as that role sees it.
+  const dummyUsers = auth.login.provider === "dev" ? auth.login.dummyUsers : [];
+  const switchRole = async (email: string) => {
+    await api("/api/auth", { method: "POST", body: { email } });
+    window.location.hash = "#/home";
+    refresh();
+  };
 
   const account = (
     <DropdownMenu>
@@ -102,12 +110,24 @@ export function App() {
           <ChevronsUpDown className="size-4 text-muted-foreground" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="w-56">
+      <DropdownMenuContent align="end" side="top" className="w-80">
         <DropdownMenuLabel className="font-normal">
           <div className="text-sm font-medium">{user.name}</div>
           <div className="text-xs text-muted-foreground">{user.email}</div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        {dummyUsers.length > 0 && (
+          <>
+            <DropdownMenuLabel className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground"><UserRoundCog className="size-3.5" /> Switch role (showcase)</DropdownMenuLabel>
+            {dummyUsers.map((d) => (
+              <DropdownMenuItem key={d.email} onSelect={() => void switchRole(d.email)} className="flex-col items-start gap-0">
+                <span className="flex w-full items-center gap-2 text-sm">{ROLE_LABELS[d.role as Role]}{d.email === user.email && <Check className="ml-auto size-4" />}</span>
+                <span className="text-xs text-muted-foreground">{ROLE_JOB[d.role as Role]}</span>
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut /> Sign out
         </DropdownMenuItem>
@@ -137,7 +157,7 @@ export function App() {
         <nav className="flex flex-1 flex-col gap-6 overflow-y-auto" aria-label="Main menu">
           {groups.map((g) => (
             <div key={g.label} className="flex flex-col gap-1">
-              <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{g.label}</div>
+              {g.label && <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{g.label}</div>}
               {g.items.map((s) => {
                 const Icon = SCREEN_ICONS[s.id] ?? House;
                 const active = screenId === s.id;
@@ -162,7 +182,8 @@ export function App() {
         <div className="flex flex-col gap-3 pt-4">
           <div className="px-2">{dummy}</div>
           <div className="rounded-xl border bg-card p-1">{account}</div>
-          <div className="px-2 text-xs text-muted-foreground">Showcase data: supplier names, codes and item names are masked.</div>
+          <div className="px-2 text-xs leading-relaxed text-muted-foreground">{ROLE_JOB[user.role]}</div>
+          {dummy && <div className="px-2 text-xs text-muted-foreground">Showcase data: supplier names, codes and item names are masked.</div>}
         </div>
       </aside>
 
@@ -189,7 +210,7 @@ export function App() {
               <AuditScreen />
             ) : screenId === "runs" && runPart !== null && supplierPart !== null ? (
               <Suspense fallback={<p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>}>
-                <SupplierScreen runId={runPart} supplierId={supplierPart} />
+                <SupplierScreen role={user.role} runId={runPart} supplierId={supplierPart} />
               </Suspense>
             ) : screenId === "runs" ? (
               <RunScreen role={user.role} initialRunId={runPart} />
@@ -197,8 +218,10 @@ export function App() {
               <SettingsScreen role={user.role} />
             ) : screenId === "upload" ? (
               <UploadScreen canUpload={can(user.role, "data.upload")} />
+            ) : screenId === "master" ? (
+              <MasterScreen role={user.role} tab={parts[0] ?? "suppliers"} id={parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : null} />
             ) : (
-              <HomeScreen user={user} />
+              <DashboardScreen user={user} />
             )}
           </div>
         </main>
@@ -218,7 +241,7 @@ function NoAccess() {
         <CardDescription>Your role cannot open this screen. Ask the Admin (PMO) if you need access.</CardDescription>
       </CardHeader>
       <CardContent>
-        <Button variant="outline" asChild><a href="#/home">Back to Home</a></Button>
+        <Button variant="outline" asChild><a href="#/home">Back to the Dashboard</a></Button>
       </CardContent>
     </Card>
   );

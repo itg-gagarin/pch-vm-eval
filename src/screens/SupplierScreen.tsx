@@ -1,41 +1,67 @@
 // One supplier's page in a run (#/runs/<run>/supplier/<supplier>): a summary first (the four scores,
 // what needs attention, scope tests, two charts), then every line behind each score (F-04 to F-07;
-// SPEC 3.4 to 3.7). Read-only: the same roles that see the run see this page.
+// SPEC 3.4 to 3.7). The same roles that see the run see this page. Slice 8 (SPEC 3.8 to 3.10): the
+// total, grade and action; on a draft run the evaluator excludes or restores lines (with a reason),
+// marks real price changes, clears this supplier's flags and adds notes. Everyone else reads.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowLeft, CircleCheck, CircleX, Clock, Flag, MessageSquareReply, PackageCheck, ShieldCheck, Tag, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Ban, Check, CircleCheck, CircleX, Clock, Database, Flag, MessageSquarePlus, MessageSquareReply, PackageCheck, ShieldCheck, Tag, TriangleAlert, Undo2 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, XAxis, YAxis } from "recharts";
 import { api } from "../api";
-import { Message } from "@/components/page";
+import { Message, when } from "@/components/page";
+import { can, type Role } from "../../api/_lib/permissions";
+import { canOpen } from "../screens";
+import { ReasonDialog } from "@/components/reason-dialog";
 import { DataTable } from "@/components/data-table";
-import { Pill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
+import { GradePill, Pill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Avatar, DeliveryResult, PriceResult, ReplyResult, RunStatusPill, SOURCE_LABELS, ScopePill, fmt, pct, rejectTone, rp,
-  type AnyLine, type DeliveryLine, type Estimate, type MetricId, type PriceLine, type QualityLine, type ReplyLine,
+  type AnyLine, type DeliveryLine, type Estimate, type FlagItem, type MetricId, type NoteItem, type PriceLine, type QualityLine, type ReplyLine,
   type Rule, type RunSettings, type RunStatus, type SupplierRow,
 } from "./runs/shared";
 
 interface PageData {
-  run: { id: number; period: string; version: number; status: RunStatus; scopeRule: Rule; settings: RunSettings };
+  run: { id: number; period: string; version: number; status: RunStatus; scopeRule: Rule; settings: RunSettings; trialRound: boolean };
   supplier: SupplierRow;
   lines: AnyLine[];
+  supplierFlags: FlagItem[];
+  notes: NoteItem[];
   estimates: Estimate[];
 }
+
+/** A line the evaluator can exclude: a counted Delivery line, or a counted or non-standard Price line. */
+type ReviewLine = DeliveryLine | PriceLine;
+const excludable = (l: ReviewLine) => l.status === "counted" || (l.metric === "price" && l.status === "non_standard");
+const lineName = (l: ReviewLine) => `PO ${l.poNo}/${l.lineNo}`;
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const monthLabel = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(2, 4)}`;
 
-export function SupplierScreen({ runId, supplierId }: { runId: number; supplierId: number }) {
+export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId: number; supplierId: number }) {
   const [data, setData] = useState<PageData | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [excluding, setExcluding] = useState<ReviewLine | null>(null);
+  const [marking, setMarking] = useState<PriceLine | null>(null);
+  const [clearing, setClearing] = useState<FlagItem | null>(null);
+  const [noting, setNoting] = useState(false);
   useEffect(() => {
     setData(null);
     api<PageData>(`/api/runs?run=${runId}&supplier=${supplierId}`).then(setData).catch((e) => setError(e.message));
     window.scrollTo(0, 0);
   }, [runId, supplierId]);
+
+  /** Every review action, then the page reloads: the scores, total and grade are recomputed on the server. */
+  async function act(body: Record<string, unknown>, message: string) {
+    setError(""); setNotice("");
+    await api("/api/runs", { method: "POST", body });
+    setData(await api<PageData>(`/api/runs?run=${runId}&supplier=${supplierId}`));
+    setNotice(message);
+  }
+  const quiet = (body: Record<string, unknown>, message: string) => act(body, message).catch((e) => setError((e as Error).message));
 
   const parts = useMemo(() => {
     const lines = data?.lines ?? [];
@@ -47,7 +73,7 @@ export function SupplierScreen({ runId, supplierId }: { runId: number; supplierI
     };
   }, [data]);
 
-  const back = <a href={`#/runs/${runId}`} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Runs and scope</a>;
+  const back = <a href={`#/runs/${runId}`} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Runs and review</a>;
   if (error) return <>{back}<Message kind="error">{error}</Message></>;
   if (!data) return <>{back}<p className="py-10 text-center text-sm text-muted-foreground">Loading…</p></>;
 
@@ -60,6 +86,28 @@ export function SupplierScreen({ runId, supplierId }: { runId: number; supplierI
   const repliesScored = parts.replies.filter((r) => r.status === "counted");
   const na = (m: MetricId) => s.naReasons?.[m] ?? (s.inOr ? "" : "Not in scope");
   const rate = parts.quality[0]?.supplierRatePct;
+  const mayReview = can(role, "review.edit") && run.status === "draft";
+  const reviewWhy = mayReview ? "" : run.status !== "draft" ? "The run is no longer a draft." : "Only the evaluator reviews lines.";
+
+  /** The review cell of a Delivery or Price line: its exclusion and flags, and the evaluator's buttons. */
+  const reviewCell = (l: ReviewLine) => {
+    const real = l.flags?.find((f) => f.type === "real_price_change");
+    const ruleFlags = l.flags?.filter((f) => f.type === "rule") ?? [];
+    return (
+      <div className="flex flex-wrap items-center gap-1">
+        {l.exclusion && <Pill tone="neutral" icon={<Ban />} title={`${l.exclusion.reason} (${l.exclusion.by}, ${when(l.exclusion.at)})`}>Excluded</Pill>}
+        {ruleFlags.map((f) => <Pill key={f.id} tone={f.status === "cleared" ? "good" : f.holds ? "bad" : "info"} icon={f.status === "cleared" ? <Check /> : <Flag />}
+          title={`${f.ruleName ?? "Flag"}: ${f.condition ?? ""}${f.note ? ` · cleared: ${f.note}` : ""}`}>{f.status === "cleared" ? "Cleared" : f.holds ? "Held" : "Flag"}</Pill>)}
+        {real && <Pill tone="info" icon={<Check />} title={real.note ?? undefined}>Real change</Pill>}
+        {mayReview && l.id !== undefined && excludable(l) && (l.exclusion
+          ? <Button variant="outline" size="xs" onClick={() => void quiet({ action: "restore", lineId: l.id }, `${lineName(l)} is counted again.`)}><Undo2 /> Restore</Button>
+          : <Button variant="outline" size="xs" onClick={() => setExcluding(l)}>Exclude</Button>)}
+        {mayReview && l.metric === "price" && l.status === "non_standard" && !l.exclusion && (real
+          ? <Button variant="outline" size="xs" onClick={() => void quiet({ action: "realPriceChange", lineId: l.id, on: false }, `${lineName(l)} is back on the review list, not scored.`)}><Undo2 /> Undo real</Button>
+          : <Button variant="outline" size="xs" disabled={!l.ifReal} title={l.ifReal ? `Would score ${l.ifReal.points} points against ${fmt(l.ifReal.basePrice)} (${l.ifReal.baseMonth})` : l.ifRealWhy ?? "No base price"} onClick={() => setMarking(l)}>Real change</Button>)}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -87,11 +135,34 @@ export function SupplierScreen({ runId, supplierId }: { runId: number; supplierI
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <RunStatusPill status={run.status} />
+          {canOpen(role, "master") && <Button variant="outline" className="bg-card" asChild><a href={`#/master/suppliers/${s.supplierId}`}><Database /> Supplier profile</a></Button>}
           <Button variant="outline" className="bg-card" asChild><a href={`#/runs/${runId}`}><ArrowLeft /> Back to the run</a></Button>
         </div>
       </div>
+      <Message kind="success">{notice}</Message>
+
+      {/* The result: total, grade and action (slice 8) */}
+      <Card data-testid="result">
+        <CardContent className="flex flex-wrap items-center gap-x-8 gap-y-3">
+          <div className="flex items-center gap-4">
+            <GradePill grade={s.grade} size="lg" title={s.action ?? undefined} />
+            <div className="leading-tight">
+              <div className="text-sm text-muted-foreground">Total ({run.period})</div>
+              <div className="nums text-3xl font-semibold tracking-tight">{s.total === null ? "n/a" : fmt(s.total, 1)}</div>
+            </div>
+          </div>
+          <div className="min-w-60 flex-1 space-y-1 text-sm">
+            <div className="text-muted-foreground">Recommended action{run.trialRound ? " (trial round)" : ""}</div>
+            <div className="font-medium">{s.action ?? (s.naReasons?.total ?? (s.inScope ? "No total yet" : "Not in scope: no grade"))}</div>
+          </div>
+          <div className="text-xs text-muted-foreground">
+            Weights: {(["delivery", "quality", "responsiveness", "price"] as const).map((m) => `${m[0]!.toUpperCase()}${m.slice(1)} ${st.weights[m]}`).join(" · ")}.
+            <br />Scores with no data are left out of the total.
+          </div>
+        </CardContent>
+      </Card>
 
       {/* The four scores */}
       <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
@@ -117,6 +188,48 @@ export function SupplierScreen({ runId, supplierId }: { runId: number; supplierI
         </Card>
       </div>
 
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Supplier flags ({data.supplierFlags.length})</CardTitle>
+            <CardDescription>Raised by the flag rules in Settings. A hold keeps the total and grade out until it is cleared with a note.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {data.supplierFlags.length === 0 ? <p className="text-sm text-muted-foreground">No supplier flag.</p> : (
+              <ul className="divide-y text-sm">
+                {data.supplierFlags.map((f) => (
+                  <li key={f.id} className="flex flex-wrap items-center gap-2 py-2">
+                    <Pill tone={f.status === "cleared" ? "good" : f.holds ? "bad" : "info"} icon={f.status === "cleared" ? <Check /> : f.holds ? <Ban /> : <Flag />}>
+                      {f.status === "cleared" ? "Cleared" : f.holds ? "Open · holds" : "Open"}
+                    </Pill>
+                    <span className="font-medium">{f.ruleName}</span>
+                    <span className="text-muted-foreground">{f.condition}</span>
+                    {f.note && <span className="w-full text-xs text-muted-foreground">“{f.note}” — {f.clearedBy}</span>}
+                    {f.status === "open" && mayReview && <Button variant="outline" size="sm" className="ml-auto bg-card" onClick={() => setClearing(f)}>Clear…</Button>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex flex-row items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <CardTitle>Notes ({data.notes.length})</CardTitle>
+              <CardDescription>On this supplier and on the whole run.</CardDescription>
+            </div>
+            {mayReview && <Button variant="outline" size="sm" className="bg-card" onClick={() => setNoting(true)}><MessageSquarePlus /> Add note</Button>}
+          </CardHeader>
+          <CardContent>
+            {data.notes.length === 0 ? <p className="text-sm text-muted-foreground">No notes yet.</p> : (
+              <ul className="divide-y text-sm">
+                {data.notes.map((n) => <li key={n.id} className="py-2"><div>{n.note}</div><div className="text-xs text-muted-foreground">{n.by}, {when(n.at)}{n.supplierId ? "" : " · whole run"}</div></li>)}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
       <Card>
         <CardHeader>
           <CardTitle>Delivery by due month</CardTitle>
@@ -127,7 +240,7 @@ export function SupplierScreen({ runId, supplierId }: { runId: number; supplierI
 
       {/* Every line behind the scores */}
       <Tabs defaultValue="delivery" className="gap-4">
-        <TabsList className="h-auto flex-wrap justify-start gap-2 bg-transparent p-0">
+        <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
           {([["delivery", "Delivery", parts.delivery.length], ["quality", "Quality", parts.quality.length], ["responsiveness", "Responsiveness", parts.replies.length], ["price", "Price", parts.prices.length]] as const).map(([v, label, n]) => (
             <TabsTrigger key={v} value={v} className="group h-8 flex-none rounded-full border bg-card px-3 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
               {label}
@@ -154,12 +267,14 @@ export function SupplierScreen({ runId, supplierId }: { runId: number; supplierI
                   { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
                   { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <span className="font-mono text-xs">{l.itemCode}</span> },
                   { id: "poDate", header: "PO date", sort: (l) => l.poDate, cell: (l) => <span className="nums">{l.poDate}</span> },
-                  { id: "lead", header: "Lead time", sort: (l) => l.leadTimeDays, cell: (l) => <span className="nums">{l.leadTimeDays === null ? "–" : `${l.leadTimeDays} days`} <span className="text-xs text-muted-foreground">{SOURCE_LABELS[l.leadTimeSource] ?? ""}</span></span> },
+                  { id: "lead", header: "Lead time", sort: (l) => l.leadTimeDays, cell: (l) => <span className="nums leading-tight">{l.leadTimeDays === null ? "–" : `${l.leadTimeDays} days`}<span className="block text-xs text-muted-foreground">{SOURCE_LABELS[l.leadTimeSource] ?? ""}</span></span> },
                   { id: "due", header: "Due", sort: (l) => l.dueDate, cell: (l) => <span className="nums">{l.dueDate ?? "–"}</span> },
                   { id: "qty", header: "Ordered", align: "right", sort: (l) => l.qtyOrdered, cell: (l) => <span className="nums">{fmt(l.qtyOrdered)}</span> },
                   { id: "byDue", header: "By due date", align: "right", sort: (l) => l.pctByDue, cell: (l) => <span className="nums">{l.qtyByDue === null ? "–" : `${fmt(l.qtyByDue)} (${fmt(l.pctByDue ?? 0, 1)}%)`}</span> },
                   { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), cell: (l) => <DeliveryResult line={l} /> },
-                ]} />
+                  { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), cell: reviewCell },
+                ]} rowClassName={(l) => (l.exclusion ? "opacity-60" : "")} />
+              {reviewWhy && <p className="text-xs text-muted-foreground">Excluding lines: {reviewWhy}</p>}
             </CardContent>
           </Card>
         </TabsContent>
@@ -201,16 +316,15 @@ export function SupplierScreen({ runId, supplierId }: { runId: number; supplierI
               <DataTable rows={parts.prices} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Price lines" empty="No IDR PO line in the period."
                 search={(l) => `${l.poNo} ${l.itemCode}`} searchPlaceholder="Search PO or item"
                 columns={[
-                  { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
-                  { id: "date", header: "PO date", sort: (l) => l.poDate, cell: (l) => <span className="nums">{l.poDate}</span> },
-                  { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <><span className="font-mono text-xs">{l.itemCode}</span> <span className="text-muted-foreground">{l.uom}</span></> },
+                  { id: "po", header: "PO / line · date", sort: (l) => l.poDate, cell: (l) => <span className="leading-tight"><span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span><span className="nums block text-xs text-muted-foreground">{l.poDate}</span></span> },
+                  { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <span className="leading-tight"><span className="font-mono text-xs">{l.itemCode}</span><span className="block text-xs text-muted-foreground">{l.uom}</span></span> },
                   { id: "unit", header: "Unit price", align: "right", sort: (l) => l.unitPrice ?? null, cell: (l) => <span className="nums">{l.unitPrice === undefined ? "–" : fmt(l.unitPrice)}</span> },
                   { id: "median", header: "vs median", align: "right", sort: (l) => l.diffFromMedianPct ?? null, cell: (l) => <span className={`nums ${l.status === "non_standard" ? "font-medium text-tone-warn" : ""}`}>{pct(l.diffFromMedianPct)}</span> },
                   { id: "base", header: "Base price", align: "right", sort: (l) => l.basePrice ?? null, cell: (l) => l.baseMonth ? <span className="nums" title={`Average of ${l.baseLines} standard lines`}>{fmt(l.basePrice!)} <span className="text-xs text-muted-foreground">{monthLabel(l.baseMonth)}</span></span> : <span className="text-muted-foreground">–</span> },
-                  { id: "change", header: "Change", align: "right", sort: (l) => l.changePct ?? null, cell: (l) => <span className="nums">{pct(l.changePct)}</span> },
-                  { id: "allow", header: "Allowance", align: "right", cell: (l) => <span className="nums">{l.allowancePct === undefined ? "–" : `${fmt(l.allowancePct)}%`}</span> },
+                  { id: "change", header: "Change / allowed", align: "right", sort: (l) => l.changePct ?? null, cell: (l) => <span className="nums leading-tight">{pct(l.changePct)}<span className="block text-xs text-muted-foreground">{l.allowancePct === undefined ? "" : `allowed ${fmt(l.allowancePct)}%`}</span></span> },
                   { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), cell: (l) => <PriceResult line={l} points={st.price.points} /> },
-                ]} />
+                  { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), cell: reviewCell },
+                ]} rowClassName={(l) => (l.exclusion ? "opacity-60" : "")} />
               <p className="text-xs text-muted-foreground">
                 Base price = average of the item's standard lines (all suppliers) in the nearest earlier month, up to {st.price.baseLookbackMonths} months back; allowance = {fmt(st.price.allowancePctPerMonth)}% per month back.
                 Points per line as set in Settings: above the allowance {st.price.points.above}, within {st.price.points.within}, cheaper {st.price.points.cheaper}. Hover a grey or amber result for the reason.
@@ -219,6 +333,21 @@ export function SupplierScreen({ runId, supplierId }: { runId: number; supplierI
           </Card>
         </TabsContent>
       </Tabs>
+
+      <ReasonDialog open={excluding !== null} onOpenChange={(v) => { if (!v) setExcluding(null); }} title="Exclude the line" confirm="Exclude"
+        description={excluding && `${lineName(excluding)} (${excluding.itemCode}) leaves the ${excluding.metric === "delivery" ? "Delivery" : "Price"} score. The Div. Head sees every exclusion and its reason before approving.`}
+        label="Reason (kept with the run and in the audit trail)"
+        onConfirm={(reason) => act({ action: "exclude", lineId: excluding!.id, reason }, `${lineName(excluding!)} excluded; the scores are recomputed.`)} />
+      <ReasonDialog open={marking !== null} onOpenChange={(v) => { if (!v) setMarking(null); }} title="Mark as a real price change" confirm="Mark and score"
+        description={marking?.ifReal && `${lineName(marking)} will be scored against its base price ${fmt(marking.ifReal.basePrice)} (${marking.ifReal.baseMonth}): change ${fmt(marking.ifReal.changePct)}%, allowance ${fmt(marking.ifReal.allowancePct)}%, ${marking.ifReal.points} points.`}
+        label="Why is this a real price change?"
+        onConfirm={(reason) => act({ action: "realPriceChange", lineId: marking!.id, on: true, reason }, `${lineName(marking!)} marked as a real price change and scored.`)} />
+      <ReasonDialog open={clearing !== null} onOpenChange={(v) => { if (!v) setClearing(null); }} title="Clear the flag" confirm="Clear flag"
+        description={clearing && `${clearing.ruleName ?? "Flag"}: ${clearing.condition ?? ""}.${clearing.holds ? " The supplier gets its total and grade again." : ""}`}
+        label="Why is it cleared?"
+        onConfirm={(note) => act({ action: "clearFlag", flagId: clearing!.id, note }, "Flag cleared; the scores are recomputed.")} />
+      <ReasonDialog open={noting} onOpenChange={setNoting} title={`Add a note on ${s.name}`} confirm="Add note" label="Note"
+        onConfirm={(note) => act({ action: "addNote", runId, supplierId: s.supplierId, note }, "Note added.")} />
     </>
   );
 }

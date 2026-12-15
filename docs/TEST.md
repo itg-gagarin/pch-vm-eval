@@ -32,10 +32,16 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 7 | Item with 5 standard purchases not scored; 6 scored | | | | Automatic test passes (counted over all suppliers; a non-standard line does not count) |
 | 7 | Base = nearest earlier month up to 6 back; allowance 0.5% a month; points 0 / 1 / 2; the chosen Price formula is used | | | | Automatic tests pass (3 months back → 1.5%; 7 months back → no base; 50 vs 75 for the two formulas). Try: click a supplier → Price tab |
 | 7 | H1 2026 reference: 1,411 non-standard lines, Price average 41.3, 84 of 119 below 60 | | | | Needs the real H1 2026 data (Q-11) and the Excel median window (Q-14, Q-36) |
-| 8 | Total with Responsiveness n/a uses the other weights only | | | | |
-| 8 | A locked run cannot be edited; a re-run creates version 2 | | | | |
-| 8 | Div. Head sees every exclusion and reason before approving | | | | |
-| 8 | Jan-Jun 2027 trial round: grade E shows "improvement letter" | | | | |
+| 8 | Total with Responsiveness n/a uses the other weights only | pass (automated) | Claude | 15 Dec 2026 | tests/review.test.ts: 81.1111. H1 2026 total and grade against the Excel scores: 0 mismatches over 116 suppliers |
+| 8 | A locked run cannot be edited; a re-run creates version 2 | pass (automated) | Claude | 15 Dec 2026 | tests/review.test.ts |
+| 8 | Div. Head sees every exclusion and reason before approving | pass (automated + local browser) | Claude | 15 Dec 2026 | Approval refused if the exclusion count changed; dialog lists each exclusion with reason, who and when. Users to test on the link |
+| 8 | Jan-Jun 2027 trial round: grade E shows "improvement letter" | pass (automated) | Claude | 15 Dec 2026 | tests/review.test.ts |
+| 8 | Excluding a line recomputes the supplier's score, total and grade; restoring undoes it | pass (automated + local browser) | Claude | 15 Dec 2026 | VA: 79.5 C → 95.5 A → back |
+| 8 | An open "hold from scoring" flag blocks Submit; clearing it with a note gives the total back | pass (automated) | Claude | 15 Dec 2026 | |
+| 8 | Send back returns a submitted run to draft with a note (interim, Q-09) | pass (automated + local browser) | Claude | 15 Dec 2026 | |
+| 8 | Each role sees only its menus; the step bar says who acts next; greyed buttons say why | pass (local browser) | Claude | 15 Dec 2026 | Evaluator and Div. Head walked through. Users to test on the link |
+| 8 | AND / OR switch on a draft run answers in under a second | pass (local browser) | Claude | 15 Dec 2026 | 0.16 s locally; production to check |
+| 8 | Master data lists page and search on the server; a supplier profile shows POs, receipts, lead times and scores by run | pass (local browser) | Claude | 15 Dec 2026 | |
 | 9 | ASIATECH on the PCH report: Local; top item glue 392 NS D2 at 49% | | | | WOZ: accepted with changes |
 | 9 | Each score drills down to its PO, GRPO and NCF lines | | | | |
 | 9 | Scorecard downloads as PDF; PCH report exports to Excel | | | | |

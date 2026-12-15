@@ -52,3 +52,14 @@ export function ScorePill({ value, bands, reason }: { value: number | null; band
     </Pill>
   );
 }
+
+/** Grade as a pill: A and B good, C and D watch, E poor (SPEC 3.9 actions). */
+export const GRADE_TONE: Record<string, Tone> = { A: "good", B: "good", C: "warn", D: "warn", E: "bad" };
+export function GradePill({ grade, title, size = "md" }: { grade: string | null; title?: string; size?: "md" | "lg" }) {
+  if (!grade) return <Pill tone="neutral" title={title} className={size === "lg" ? "px-3 py-1 text-sm" : ""}>No grade</Pill>;
+  return (
+    <Pill tone={GRADE_TONE[grade] ?? "neutral"} title={title} className={cn("justify-center font-semibold", size === "lg" ? "min-w-10 px-3 py-1 text-base" : "min-w-7")}>
+      {grade}
+    </Pill>
+  );
+}

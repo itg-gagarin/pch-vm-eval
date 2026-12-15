@@ -120,34 +120,47 @@ export function evaluatePrices(lines: PriceLine[], start: string, end: string, p
     const u = unit.get(l)!;
     const med = medians.get(key(l))!;
     const priced = { ...base, unitPrice: round(u), medianPrice: round(med), diffFromMedianPct: round(((u - med) / med) * 100, 2) };
-    if (!standard.has(l)) {
-      out.push({ line: l, status: "non_standard", points: null, detail: { ...priced, why: "non_standard", reason: `More than ${p.nonStandardPct}% ${u > med ? "above" : "below"} the item median: on the review list` } });
-      continue;
-    }
+    // Scoring against the base: used for standard lines, and kept ready for a non-standard line in
+    // case the evaluator marks it as a real price change (slice 8, SPEC 3.7).
     const count = periodStandard.get(key(l)) ?? 0;
-    if (count <= p.minStandardPurchasesMoreThan) {
-      out.push({ line: l, status: "not_scored", points: null, detail: { ...priced, why: "few_purchases", reason: `Item has ${count} standard purchases in the period; more than ${p.minStandardPurchasesMoreThan} needed` } });
+    const scoreAgainstBase = (): { why: string; reason: string } | { points: number; detail: Record<string, unknown> } => {
+      if (count <= p.minStandardPurchasesMoreThan) {
+        return { why: "few_purchases", reason: `Item has ${count} standard purchases in the period; more than ${p.minStandardPurchasesMoreThan} needed` };
+      }
+      const m = monthIndex(l.poDate);
+      let found: { monthsBack: number; price: number; lines: number } | null = null;
+      for (let k = 1; k <= p.baseLookbackMonths && !found; k++) {
+        const s = monthSums.get(`${key(l)}|${m - k}`);
+        if (s) found = { monthsBack: k, price: s.sum / s.n, lines: s.n };
+      }
+      if (!found) return { why: "no_base", reason: `No standard purchase of this item in the ${p.baseLookbackMonths} months before` };
+      const change = ((u - found.price) / found.price) * 100;
+      const allowance = found.monthsBack * p.allowancePctPerMonth;
+      return {
+        points: linePoints(change, allowance, p.points),
+        detail: {
+          baseMonth: monthLabel(m - found.monthsBack), monthsBack: found.monthsBack, basePrice: round(found.price),
+          baseLines: found.lines, changePct: roundPct(change), allowancePct: roundPct(allowance),
+        },
+      };
+    };
+    const scored = scoreAgainstBase();
+    if (!standard.has(l)) {
+      const ifReal = "points" in scored ? { points: scored.points, ...scored.detail } : null;
+      out.push({
+        line: l, status: "non_standard", points: null,
+        detail: {
+          ...priced, why: "non_standard", reason: `More than ${p.nonStandardPct}% ${u > med ? "above" : "below"} the item median: on the review list`,
+          ifReal, ifRealWhy: "points" in scored ? null : scored.reason,
+        },
+      });
       continue;
     }
-    const m = monthIndex(l.poDate);
-    let found: { monthsBack: number; price: number; lines: number } | null = null;
-    for (let k = 1; k <= p.baseLookbackMonths && !found; k++) {
-      const s = monthSums.get(`${key(l)}|${m - k}`);
-      if (s) found = { monthsBack: k, price: s.sum / s.n, lines: s.n };
-    }
-    if (!found) {
-      out.push({ line: l, status: "not_scored", points: null, detail: { ...priced, why: "no_base", reason: `No standard purchase of this item in the ${p.baseLookbackMonths} months before` } });
+    if (!("points" in scored)) {
+      out.push({ line: l, status: "not_scored", points: null, detail: { ...priced, why: scored.why, reason: scored.reason } });
       continue;
     }
-    const change = ((u - found.price) / found.price) * 100;
-    const allowance = found.monthsBack * p.allowancePctPerMonth;
-    out.push({
-      line: l, status: "counted", points: linePoints(change, allowance, p.points),
-      detail: {
-        ...priced, baseMonth: monthLabel(m - found.monthsBack), monthsBack: found.monthsBack, basePrice: round(found.price),
-        baseLines: found.lines, changePct: roundPct(change), allowancePct: roundPct(allowance),
-      },
-    });
+    out.push({ line: l, status: "counted", points: scored.points, detail: { ...priced, ...scored.detail } });
   }
   return out;
 }
@@ -164,7 +177,7 @@ export function priceScore(counted: { points: number; detail: Record<string, unk
 }
 
 /** Why a supplier has no Price score, from its lines in the period. */
-export function priceNaReason(results: PriceResult[]): string {
+export function priceNaReason(results: { detail: Record<string, unknown> }[]): string {
   if (results.length === 0) return "No IDR PO line in the period";
   const n = (why: string) => results.filter((r) => r.detail.why === why).length;
   const lines = (c: number) => `${c} line${c === 1 ? "" : "s"}`;

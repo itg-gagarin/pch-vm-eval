@@ -15,6 +15,7 @@ export interface RunSettings {
   quality: Parameters["quality"];
   responsiveness: Parameters["responsiveness"];
   gradeBands: GradeBands;
+  weights: Record<"delivery" | "quality" | "price" | "responsiveness", number>;
   priceFormula: string | null;
 }
 
@@ -23,10 +24,26 @@ export interface SupplierRow {
   poValue: number; grpoLines: number; inAnd: boolean; inOr: boolean; inScope: boolean; reason: string | null; groupScored: boolean;
   delivery: number | null; quality: number | null; responsiveness: number | null; price: number | null; priceNonStandard: number;
   deliveryCounted: number; deliveryWaiting: number; naReasons: Record<string, string>;
+  total: number | null; grade: string | null; action: string | null; openFlags: number; openHolds: number; exclusions: number;
 }
 
+/** Review state of one line (slice 8): its exclusion and flags. */
+export interface LineReview {
+  id: number;
+  exclusion: { reason: string; by: string; at: string } | null;
+  flags: { id: number; type: string; status: string; holds: boolean; note: string | null; ruleName?: string; condition?: string }[];
+}
+export interface FlagItem {
+  id: number; type: string; status: "open" | "cleared"; holds: boolean; note: string | null; ruleName: string | null; condition: string | null;
+  lineId: number | null; metric: string | null; poNo: string | null; lineNo: number | null; itemCode: string | null;
+  supplierId: number | null; vendorCode: string; name: string; clearedBy: string | null; clearedAt: string | null; createdAt: string;
+}
+export interface ExclusionItem { lineId: number; metric: string; poNo: string; lineNo: number; itemCode: string; supplierId: number; vendorCode: string; name: string; reason: string; by: string; at: string }
+export interface NoteItem { id: number; note: string; by: string; at: string; supplierId: number | null; vendorCode: string | null; name: string | null }
+export interface ReviewLists { exclusions: ExclusionItem[]; flags: FlagItem[]; notes: NoteItem[] }
+
 /** A Delivery line (slice 5). */
-export interface DeliveryLine {
+export interface DeliveryLine extends Partial<LineReview> {
   metric: "delivery"; status: "counted" | "not_counted_yet"; points: number | null;
   poNo: string; lineNo: number; itemCode: string; poDate: string; requiredDate: string | null;
   leadTimeDays: number | null; leadTimeSource: string; dueDate: string | null;
@@ -43,12 +60,13 @@ export interface ReplyLine {
   ncfNo: string; sentDate: string; replyDate: string | null; workingDays: number | null; reason?: string;
 }
 /** One Price line (slice 7). */
-export interface PriceLine {
+export interface PriceLine extends Partial<LineReview> {
   metric: "price"; status: "counted" | "not_scored" | "non_standard"; points: number | null;
   itemCode: string; uom: string; poNo: string; lineNo: number; poDate: string; qty: number;
   unitPrice?: number; medianPrice?: number; diffFromMedianPct?: number;
   baseMonth?: string; monthsBack?: number; basePrice?: number; baseLines?: number; changePct?: number; allowancePct?: number;
   reason?: string; why?: string; vendorCode?: string; name?: string; supplierId?: number;
+  ifReal?: { points: number; baseMonth: string; basePrice: number; changePct: number; allowancePct: number } | null; ifRealWhy?: string | null;
 }
 export type AnyLine = DeliveryLine | QualityLine | ReplyLine | PriceLine;
 export interface Estimate { itemCode: string | null; poCount: number; medianDays: number; roundedDays: number }

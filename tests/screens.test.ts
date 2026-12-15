@@ -33,6 +33,11 @@ describe("screens per role (SPEC section 4)", () => {
     for (const r of ["buyer", "management"] as const) expect(canOpen(r, "runs")).toBe(false);
   });
 
+  it("master data: every role with data access (evaluator, Div. Head, management, Admin); not buyers", () => {
+    for (const r of ["evaluator", "div_head", "management", "admin"] as const) expect(canOpen(r, "master")).toBe(true);
+    expect(canOpen("buyer", "master")).toBe(false);
+  });
+
   it("an unknown screen address opens nothing", () => {
     expect(canOpen("admin", "settings-hack")).toBe(false);
   });

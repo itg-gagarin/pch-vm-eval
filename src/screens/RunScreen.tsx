@@ -1,22 +1,27 @@
-// Runs and scope (F-03 to F-07; REQ-008 to REQ-015). The evaluator starts a draft run for a period
-// with approved settings. The screen shows the AND / OR comparison side by side (SPEC 3.3), how the
-// four scores spread over the suppliers in scope, and lists: in scope, only OR adds, out of scope,
-// Delivery lines not counted yet, the non-standard price review list, and data issues.
+// Runs and review (F-03 to F-08, F-11; REQ-008 to REQ-018). The evaluator starts a draft run for a
+// period with approved settings. The screen shows where the run stands (step bar: who acts next),
+// the AND / OR comparison side by side (SPEC 3.3), how the scores and grades spread over the
+// suppliers in scope, and lists: in scope, only OR adds, out of scope, Delivery lines not counted
+// yet, the non-standard price review list, the review (flags, exclusions, notes) and data issues.
+// Slice 8: the evaluator submits; the Div. Head approves and locks, or sends back with a note.
 // Each supplier opens its own page (#/runs/<run>/supplier/<supplier>).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ChevronRight, Download, Flag, Play, TriangleAlert } from "lucide-react";
+import { Ban, Check, ChevronRight, Download, Flag, Loader2, Lock, MessageSquarePlus, Play, RotateCcw, Send, TriangleAlert, Undo2 } from "lucide-react";
 import { api } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
 import { Message, PageHeader, num, when } from "@/components/page";
 import { DataTable, type Column } from "@/components/data-table";
-import { Pill, ScorePill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
+import { GRADE_TONE, GradePill, Pill, ScorePill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
+import { ReasonDialog } from "@/components/reason-dialog";
+import { StepBar, Why, type ReviewCounts } from "@/components/workflow";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Avatar, DeliveryResult, METRICS, RunStatusPill, ScopePill, fmt, rp, supplierHref,
-  type DeliveryLine, type PriceLine, type Rule, type RunSettings, type RunStatus, type SupplierRow,
+  type DeliveryLine, type FlagItem, type PriceLine, type ReviewLists, type Rule, type RunSettings, type RunStatus, type SupplierRow,
 } from "./runs/shared";
 
 interface RunListItem { id: number; period: string; periodId: number; version: number; status: RunStatus; scopeRule: Rule; suppliers: number; createdAt: string; createdBy: string }
@@ -26,7 +31,10 @@ interface RunDetail {
   run: {
     id: number; period: string; version: number; status: RunStatus; jobStatus: string; scopeRule: Rule; settingSetId: number;
     dataCutoff: string | null; createdAt: string; createdBy: string; settings: RunSettings;
+    submittedAt: string | null; submittedBy: string | null; lockedAt: string | null; approvedBy: string | null;
+    sentBackAt: string | null; sentBackBy: string | null; trialRound: boolean;
   };
+  review: ReviewCounts;
   comparison: { totalPoValue: number; and: Side; or: Side };
   suppliers: SupplierRow[];
   hiddenSuppliers: number;
@@ -52,6 +60,8 @@ let lastTab = "in";
 
 export function RunScreen({ role, initialRunId = null }: { role: Role; initialRunId?: number | null }) {
   const mayRun = can(role, "runs.create");
+  const [ruleBusy, setRuleBusy] = useState<Rule | null>(null);
+  const [review, setReview] = useState<ReviewLists | null>(null);
   const [runs, setRuns] = useState<RunListItem[]>([]);
   const [periods, setPeriods] = useState<PeriodItem[]>([]);
   const [periodId, setPeriodId] = useState<string>("");
@@ -78,8 +88,20 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
     if (window.location.hash !== `#/runs/${runId}`) window.history.replaceState(null, "", `#/runs/${runId}`);
     setWaiting(null);
     setNonStandard(null);
+    setReview(null);
     api<RunDetail>(`/api/runs?run=${runId}`).then(setDetail).catch((e) => setError(e.message));
   }, [runId]);
+
+  /** After a review action: reload the run (totals, counts) and drop the lists so they load again. */
+  async function reload(message?: string) {
+    if (!detail) return;
+    setError("");
+    const d = await api<RunDetail>(`/api/runs?run=${detail.run.id}`);
+    setDetail(d);
+    setReview(null); setNonStandard(null);
+    if (message) setNotice(message);
+    loadList(detail.run.id).catch(() => undefined);
+  }
   // The long lists load only when their tab opens.
   useEffect(() => {
     lastTab = tab;
@@ -90,14 +112,17 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
     if (tab === "nonStandard" && nonStandard === null) {
       api<{ lines: PriceLine[] }>(`/api/runs?run=${detail.run.id}&lines=non_standard`).then((r) => setNonStandard(r.lines)).catch((e) => setError(e.message));
     }
-  }, [tab, detail, waiting, nonStandard]);
+    if (tab === "review" && review === null) {
+      api<ReviewLists>(`/api/runs?run=${detail.run.id}&review=1`).then(setReview).catch((e) => setError(e.message));
+    }
+  }, [tab, detail, waiting, nonStandard, review]);
 
   async function startRun() {
     setBusy(true); setError(""); setNotice("");
     try {
       const r = await api<{ runId: number }>("/api/runs", { method: "POST", body: { action: "create", periodId: Number(periodId) } });
       await loadList(r.runId);
-      setNotice("Run finished: scope and the four scores (Delivery, Quality, Responsiveness, Price) are computed. Total and grade follow in the next release.");
+      setNotice("Run finished: scope, the four scores, the total, the grade and the action are computed, and the flag rules are applied. Next: review, then submit.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -105,18 +130,25 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
     }
   }
 
+  // AND / OR: the screen switches at once (every supplier already carries both answers), then the
+  // server saves it; if the save fails the screen switches back and says why.
   async function setRule(rule: Rule) {
-    if (!detail || detail.run.scopeRule === rule) return;
-    setBusy(true); setError(""); setNotice("");
+    if (!detail || detail.run.scopeRule === rule || ruleBusy) return;
+    const before = detail;
+    const flip = (d: RunDetail): RunDetail => ({
+      ...d, run: { ...d.run, scopeRule: rule }, suppliers: d.suppliers.map((x) => ({ ...x, inScope: rule === "AND" ? x.inAnd : x.inOr })),
+    });
+    setDetail(flip(detail));
+    setRuleBusy(rule); setError(""); setNotice("");
     try {
       await api("/api/runs", { method: "POST", body: { action: "setScopeRule", runId: detail.run.id, rule } });
-      setDetail(await api<RunDetail>(`/api/runs?run=${detail.run.id}`));
-      await loadList(detail.run.id);
-      setNotice(`Scope rule set to ${rule}.`);
+      setNotice(`Scope rule set to ${rule}: ${num(rule === "AND" ? before.comparison.and.suppliers : before.comparison.or.suppliers)} suppliers in scope.`);
+      loadList(detail.run.id).catch(() => undefined);
     } catch (e) {
+      setDetail(before);
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      setRuleBusy(null);
     }
   }
 
@@ -132,13 +164,15 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
   }, [detail]);
 
   const periodChoice = periods.find((p) => String(p.id) === periodId);
+  const ruleWhy = !detail ? "" : !mayRun ? "Only the evaluator can change the scope rule." : detail.run.status !== "draft" ? "The rule is fixed once the run is submitted." : "";
+  const mayReview = !!detail && can(role, "review.edit") && detail.run.status === "draft";
   const go = (r: SupplierRow) => { if (detail) window.location.hash = supplierHref(detail.run.id, r.supplierId); };
 
   return (
     <>
       <PageHeader
-        title="Runs and scope"
-        description="A run scores one period with its approved settings. Scope decides which suppliers get a score: PO value and receipt lines, combined with AND or OR."
+        title="Runs and review"
+        description="A run scores one period with its approved settings. The evaluator reviews it and submits it; the Div. Head approves and locks it. Scope decides which suppliers get a score: PO value and receipt lines, combined with AND or OR."
         actions={mayRun && (
           <>
             <Select value={periodId} onValueChange={setPeriodId}>
@@ -186,16 +220,19 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
                     {detail.run.settings.approvedAt ? `, ${when(detail.run.settings.approvedAt)}` : ""}
                   </div>
                 </div>
-                <div className="ml-auto flex items-center gap-3">
-                  <span className="text-sm text-muted-foreground" id="rule-label">Scope rule</span>
-                  <div className="inline-flex rounded-lg border bg-muted p-0.5" role="group" aria-labelledby="rule-label">
-                    {(["AND", "OR"] as const).map((r) => (
-                      <Button key={r} size="sm" variant={detail.run.scopeRule === r ? "default" : "ghost"} aria-pressed={detail.run.scopeRule === r}
-                        disabled={busy || !mayRun || detail.run.status !== "draft"} onClick={() => void setRule(r)} className="w-16">
-                        {r}
-                      </Button>
-                    ))}
+                <div className="ml-auto flex flex-col items-end gap-1">
+                  <div className="flex items-center gap-3">
+                    <span className="text-sm text-muted-foreground" id="rule-label">Scope rule</span>
+                    <div className="inline-flex rounded-lg border bg-muted p-0.5" role="group" aria-labelledby="rule-label" title={ruleWhy || undefined}>
+                      {(["AND", "OR"] as const).map((r) => (
+                        <Button key={r} size="sm" variant={detail.run.scopeRule === r ? "default" : "ghost"} aria-pressed={detail.run.scopeRule === r}
+                          disabled={!!ruleWhy || ruleBusy !== null} onClick={() => void setRule(r)} className="w-16">
+                          {ruleBusy === r ? <Loader2 className="animate-spin" /> : r}
+                        </Button>
+                      ))}
+                    </div>
                   </div>
+                  <Why>{ruleWhy}</Why>
                 </div>
               </>
             )}
@@ -205,6 +242,8 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
 
       {detail && (
         <>
+          <Workflow detail={detail} role={role} onDone={reload} onError={setError} />
+
           <div className="grid gap-4 lg:grid-cols-2">
             {(["AND", "OR"] as const).map((r) => {
               const side = r === "AND" ? detail.comparison.and : detail.comparison.or;
@@ -220,9 +259,12 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
                     </CardTitle>
                     <CardDescription>{tests.join(r === "AND" ? " and " : " or ")}</CardDescription>
                   </CardHeader>
-                  <CardContent className="grid grid-cols-2 gap-4">
-                    <Stat label="Suppliers in scope" value={num(side.suppliers)} />
-                    <Stat label="PO value covered" value={side.poValuePct === null ? "–" : `${side.poValuePct.toLocaleString("id-ID")}%`} sub={rp(side.poValue)} />
+                  <CardContent className="space-y-4">
+                    <div className="grid grid-cols-2 gap-4">
+                      <Stat label="Suppliers in scope" value={num(side.suppliers)} />
+                      <Stat label="PO value covered" value={side.poValuePct === null ? "–" : `${side.poValuePct.toLocaleString("id-ID")}%`} sub={rp(side.poValue)} />
+                    </div>
+                    <GradeCounts rows={detail.suppliers.filter((x) => (r === "AND" ? x.inAnd : x.inOr))} />
                   </CardContent>
                 </Card>
               );
@@ -236,12 +278,13 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
           <ScoreSpread rows={lists.inScope} settings={detail.run.settings} rule={detail.run.scopeRule} />
 
           <Tabs value={tab} onValueChange={setTab} className="gap-4">
-            <TabsList className="h-auto flex-wrap justify-start gap-2 bg-transparent p-0">
+            <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
               <Chip value="in" label="In scope" count={lists.inScope.length} />
               <Chip value="onlyOr" label="Only OR adds" count={lists.onlyOr.length} />
               <Chip value="out" label="Out of scope" count={lists.out.length} />
               <Chip value="waiting" label="Not counted yet" count={lists.waitingCount} />
               <Chip value="nonStandard" label="Non-standard prices" count={lists.nonStandardCount} tone={lists.nonStandardCount ? "warn" : undefined} />
+              <Chip value="review" label="Review" count={detail.review.openFlags + detail.review.exclusions + detail.review.realPriceChanges} tone={detail.review.openHolds ? "warn" : undefined} />
               <Chip value="issues" label="Data issues" count={detail.issues.length} tone={detail.issues.length ? "warn" : undefined} />
             </TabsList>
             <TabsContent value="in">
@@ -266,12 +309,16 @@ export function RunScreen({ role, initialRunId = null }: { role: Role; initialRu
             </TabsContent>
             <TabsContent value="nonStandard">
               <Section title="Non-standard price review list"
-                description={`PO lines in the period with a unit price more than ${detail.run.settings.price.nonStandardPct}% above or below the item median (item + UoM, all suppliers, the period and the ${detail.run.settings.price.baseLookbackMonths} months before). They are not scored. Flagging a real price change and excluding lines come in the next release.`}>
-                {nonStandard === null ? <Loading /> : <NonStandardTable lines={nonStandard} runId={detail.run.id}
+                description={`PO lines in the period with a unit price more than ${detail.run.settings.price.nonStandardPct}% above or below the item median (item + UoM, all suppliers, the period and the ${detail.run.settings.price.baseLookbackMonths} months before). They are not scored, unless the evaluator marks the line a real price change: then it is scored against its base price like any other line.`}>
+                {nonStandard === null ? <Loading /> : <NonStandardTable lines={nonStandard} runId={detail.run.id} mayReview={mayReview} onDone={reload} onError={setError}
                   onDownload={() => saveCsv(`${detail.run.period}_v${detail.run.version}_non_standard_prices.csv`,
                     ["vendor_code", "name", "po_no", "line_no", "po_date", "item_code", "uom", "qty", "unit_price", "item_median", "diff_from_median_pct"],
                     nonStandard.map((l) => [l.vendorCode ?? "", l.name ?? "", l.poNo, l.lineNo, l.poDate, l.itemCode, l.uom, l.qty, l.unitPrice ?? "", l.medianPrice ?? "", l.diffFromMedianPct ?? ""]))} />}
               </Section>
+            </TabsContent>
+            <TabsContent value="review">
+              {review === null ? <Card><CardContent><Loading /></CardContent></Card>
+                : <ReviewPanel lists={review} detail={detail} mayReview={mayReview} onDone={reload} onError={setError} />}
             </TabsContent>
             <TabsContent value="issues">
               <Section title="Data issues" description="Data the run could not use. Fix the source and run again.">
@@ -338,11 +385,11 @@ function ScoreSpread({ rows, settings, rule }: { rows: SupplierRow[]; settings: 
       <CardHeader>
         <CardTitle>Scores across the {num(rows.length)} suppliers in scope ({rule})</CardTitle>
         <CardDescription>
-          Good at or above grade B ({settings.gradeBands.B ?? 80}), watch from grade D ({settings.gradeBands.D ?? 60}), poor below; n/a has no data yet. Grades themselves come with the total in the next release.
+          Good at or above grade B ({settings.gradeBands.B ?? 80}), watch from grade D ({settings.gradeBands.D ?? 60}), poor below; n/a has no data yet. Total = the scores weighted by the settings, over the scores that have data.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 md:grid-cols-2">
-        {METRICS.map((m) => {
+        {[...METRICS, { id: "total", label: "Total" } as const].map((m) => {
           const counts = Object.fromEntries(tones.map((t) => [t, 0])) as Record<Tone, number>;
           for (const r of rows) counts[scoreTone(r[m.id], settings.gradeBands)]++;
           const scored = rows.map((r) => r[m.id]).filter((v): v is number => v !== null);
@@ -401,10 +448,19 @@ function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = fa
     ...(out
       ? [{ id: "reason", header: "Reason", wrap: true, cell: (r: SupplierRow) => <span className="text-muted-foreground">{r.reason ?? ""}</span> }]
       : [...scoreCols, {
-        id: "flags", header: "Flags", sort: (r: SupplierRow) => r.priceNonStandard + r.deliveryWaiting,
+        id: "total", header: "Total", align: "center" as const, sort: (r: SupplierRow) => r.total,
+        cell: (r: SupplierRow) => (r.inOr ? <ScorePill value={r.total} bands={bands} reason={r.naReasons?.total} /> : null),
+      }, {
+        id: "grade", header: "Grade", align: "center" as const, sort: (r: SupplierRow) => r.grade ?? "Z",
+        cell: (r: SupplierRow) => (r.inOr ? <GradePill grade={r.grade} title={r.action ?? r.naReasons?.total} /> : null),
+      }, {
+        id: "flags", header: "Review", sort: (r: SupplierRow) => r.openFlags * 1000 + r.priceNonStandard + r.exclusions,
         cell: (r: SupplierRow) => (
           <div className="flex gap-1">
-            {r.priceNonStandard > 0 && <Pill tone="warn" icon={<Flag />} title={`${r.priceNonStandard} non-standard price lines on the review list`} className="nums">{r.priceNonStandard}</Pill>}
+            {r.openHolds > 0 && <Pill tone="bad" icon={<Ban />} title={`${r.openHolds} "hold from scoring" flag(s) open: no total until cleared`} className="nums">{r.openHolds} hold</Pill>}
+            {r.openFlags - r.openHolds > 0 && <Pill tone="info" icon={<Flag />} title={`${r.openFlags - r.openHolds} open flag(s) to check`} className="nums">{r.openFlags - r.openHolds}</Pill>}
+            {r.exclusions > 0 && <Pill tone="neutral" title={`${r.exclusions} line(s) excluded with a reason`} className="nums">{r.exclusions} excl.</Pill>}
+            {r.priceNonStandard > 0 && <Pill tone="warn" icon={<TriangleAlert />} title={`${r.priceNonStandard} non-standard price lines on the review list`} className="nums">{r.priceNonStandard}</Pill>}
             {r.deliveryWaiting > 0 && <Pill tone="neutral" title={`${r.deliveryWaiting} Delivery lines not counted yet`} className="nums">{r.deliveryWaiting} waiting</Pill>}
           </div>
         ),
@@ -441,8 +497,31 @@ function WaitingTable({ lines, runId }: { lines: DeliveryLine[]; runId: number }
   );
 }
 
-function NonStandardTable({ lines, runId, onDownload }: { lines: PriceLine[]; runId: number; onDownload: () => void }) {
+function NonStandardTable({ lines, runId, onDownload, mayReview, onDone, onError }: {
+  lines: PriceLine[]; runId: number; onDownload: () => void; mayReview: boolean; onDone: (m?: string) => Promise<void>; onError: (m: string) => void;
+}) {
+  const [marking, setMarking] = useState<PriceLine | null>(null);
+  const real = (l: PriceLine) => l.flags?.some((f) => f.type === "real_price_change") ?? false;
+  async function undo(l: PriceLine) {
+    try {
+      await api("/api/runs", { method: "POST", body: { action: "realPriceChange", lineId: l.id, on: false } });
+      await onDone(`PO ${l.poNo}/${l.lineNo} is back on the review list, not scored.`);
+    } catch (e) { onError((e as Error).message); }
+  }
   return (
+    <>
+    <ReasonDialog open={marking !== null} onOpenChange={(v) => { if (!v) setMarking(null); }}
+      title="Mark as a real price change" confirm="Mark and score"
+      description={marking && (marking.ifReal
+        ? `PO ${marking.poNo}/${marking.lineNo} will be scored against its base price ${fmt(marking.ifReal.basePrice)} (${marking.ifReal.baseMonth}): change ${fmt(marking.ifReal.changePct)}%, allowance ${fmt(marking.ifReal.allowancePct)}%, ${marking.ifReal.points} points.`
+        : `PO ${marking.poNo}/${marking.lineNo} has no base price to score against${marking.ifRealWhy ? `: ${marking.ifRealWhy}` : ""}. It stays unscored.`)}
+      label="Why is this a real price change? (kept in the audit trail)"
+      onConfirm={async (reason) => {
+        await api("/api/runs", { method: "POST", body: { action: "realPriceChange", lineId: marking!.id, on: true, reason } });
+        await onDone(`PO ${marking!.poNo}/${marking!.lineNo} marked as a real price change and scored.`);
+      }} />
+    {!mayReview && <p className="mb-2 text-xs text-muted-foreground">Only the evaluator can mark a real price change, on a draft run.</p>}
+
     <DataTable rows={lines} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Non-standard prices" empty="No non-standard price in this run."
       search={(l) => `${l.vendorCode} ${l.name} ${l.poNo} ${l.itemCode}`} searchPlaceholder="Search supplier, PO or item"
       toolbar={<Button variant="outline" size="sm" className="bg-card" disabled={lines.length === 0} onClick={onDownload}><Download /> Download for Excel</Button>}
@@ -459,6 +538,250 @@ function NonStandardTable({ lines, runId, onDownload }: { lines: PriceLine[]; ru
         { id: "diff", header: "vs median", align: "right", sort: (l) => Math.abs(l.diffFromMedianPct ?? 0), cell: (l) => (
           <Pill tone="warn" icon={<Flag />} className="nums">{l.diffFromMedianPct === undefined ? "–" : `${l.diffFromMedianPct > 0 ? "+" : ""}${fmt(l.diffFromMedianPct)}%`}</Pill>
         ) },
+        { id: "real", header: "Real price change?", sort: (l) => (real(l) ? 1 : 0), cell: (l) => real(l)
+          ? <div className="flex items-center gap-1"><Pill tone="info" icon={<Check />} title={l.flags?.find((f) => f.type === "real_price_change")?.note ?? undefined}>Scored{l.ifReal ? ` · ${l.ifReal.points} pts` : ""}</Pill>
+              {mayReview && <Button variant="ghost" size="icon-sm" aria-label={`Undo real price change on ${l.poNo}/${l.lineNo}`} title="Undo" onClick={() => void undo(l)}><Undo2 /></Button>}</div>
+          : mayReview && l.id !== undefined
+            ? <Button variant="outline" size="sm" className="bg-card" disabled={!l.ifReal} title={l.ifReal ? undefined : l.ifRealWhy ?? "No base price"} onClick={() => setMarking(l)}>Mark real</Button>
+            : <span className="text-xs text-muted-foreground">{l.ifReal ? "No" : "No base"}</span> },
       ]} />
+    </>
+  );
+}
+
+/** Grade counts A to E for a set of suppliers (n/a = no total yet, e.g. held by a flag). */
+function GradeCounts({ rows }: { rows: SupplierRow[] }) {
+  const c: Record<string, number> = { A: 0, B: 0, C: 0, D: 0, E: 0, "n/a": 0 };
+  for (const r of rows) c[r.grade ?? "n/a"]!++;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="Grades">
+      {Object.entries(c).map(([g, n]) => (
+        <span key={g} className="nums inline-flex items-center gap-1 rounded-md border bg-card px-1.5 py-0.5">
+          <span className={`size-2 rounded-full ${TONE_BAR[GRADE_TONE[g] ?? "neutral"]}`} />{g} {n}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Where the run stands, who acts next, and that person's buttons (SPEC 3.9). */
+function Workflow({ detail, role, onDone, onError }: { detail: RunDetail; role: Role; onDone: (m?: string) => Promise<void>; onError: (m: string) => void }) {
+  const { run, review } = detail;
+  const [busy, setBusy] = useState(false);
+  const [sendBack, setSendBack] = useState(false);
+  const [approve, setApprove] = useState(false);
+  const isEvaluator = can(role, "runs.create");
+  const isHead = can(role, "runs.approve");
+  async function submit() {
+    setBusy(true);
+    try {
+      await api("/api/runs", { method: "POST", body: { action: "submit", runId: run.id } });
+      await onDone("Submitted. The Div. Head can now approve and lock it, or send it back.");
+    } catch (e) { onError((e as Error).message); } finally { setBusy(false); }
+  }
+  const submitWhy = review.openHolds ? `Clear the ${review.openHolds} "hold from scoring" flag${review.openHolds === 1 ? "" : "s"} in Review first.` : "";
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Where this run stands</CardTitle>
+        <CardDescription>
+          {run.status === "locked" && `Approved and locked by ${run.approvedBy ?? "?"}${run.lockedAt ? `, ${when(run.lockedAt)}` : ""}. Submitted by ${run.submittedBy ?? "?"}.`}
+          {run.status === "submitted" && `Submitted by ${run.submittedBy ?? "?"}${run.submittedAt ? `, ${when(run.submittedAt)}` : ""}.`}
+          {run.status === "draft" && (run.sentBackBy
+            ? `Sent back by ${run.sentBackBy}${run.sentBackAt ? `, ${when(run.sentBackAt)}` : ""}: see the note in Review.`
+            : "Draft: the evaluator can still change the rule, exclude lines and clear flags.")}
+          {run.trialRound && " Trial round: grade E gets an improvement letter, not removal."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <StepBar status={run.status} review={review} role={role} />
+        {(run.status === "draft" && isEvaluator) && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button disabled={busy || !!submitWhy} onClick={() => void submit()}>{busy ? <Loader2 className="animate-spin" /> : <Send />} Submit for approval</Button>
+            <Why>{submitWhy || `${review.exclusions} exclusion${review.exclusions === 1 ? "" : "s"}, ${review.openFlags} open flag${review.openFlags === 1 ? "" : "s"}: the Div. Head sees them all before approving.`}</Why>
+          </div>
+        )}
+        {(run.status === "submitted" && isHead) && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={() => setApprove(true)}><Lock /> Approve and lock…</Button>
+            <Button variant="outline" className="bg-card" onClick={() => setSendBack(true)}><RotateCcw /> Send back…</Button>
+          </div>
+        )}
+        {run.status === "draft" && !isEvaluator && <Why>Only the evaluator can review and submit a draft.</Why>}
+        {run.status === "submitted" && !isHead && <Why>Only the Div. Head can approve, lock or send back.</Why>}
+      </CardContent>
+      <ReasonDialog open={sendBack} onOpenChange={setSendBack} title="Send back to the evaluator" confirm="Send back"
+        description="The run goes back to draft. The note is kept with the run and in the audit trail."
+        label="What should change?"
+        onConfirm={async (note) => {
+          await api("/api/runs", { method: "POST", body: { action: "sendBack", runId: run.id, note } });
+          await onDone("Sent back to the evaluator as a draft.");
+        }} />
+      {approve && <ApproveDialog detail={detail} onClose={() => setApprove(false)} onDone={onDone} />}
+    </Card>
+  );
+}
+
+/** The approval: every exclusion with its reason, the flags and the notes, then Approve and lock. */
+function ApproveDialog({ detail, onClose, onDone }: { detail: RunDetail; onClose: () => void; onDone: (m?: string) => Promise<void> }) {
+  const [lists, setLists] = useState<ReviewLists | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { api<ReviewLists>(`/api/runs?run=${detail.run.id}&review=1`).then(setLists).catch((e) => setError(e.message)); }, [detail.run.id]);
+  async function go() {
+    if (!lists) return;
+    setBusy(true); setError("");
+    try {
+      await api("/api/runs", { method: "POST", body: { action: "approve", runId: detail.run.id, exclusionsSeen: lists.exclusions.length } });
+      onClose();
+      await onDone(`${detail.run.period} version ${detail.run.version} is approved and locked. Buyers and management can now see it.`);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+  const graded = detail.suppliers.filter((x) => x.inScope);
+  return (
+    <Dialog open onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>Approve and lock {detail.run.period} · version {detail.run.version}</DialogTitle>
+          <DialogDescription>Once locked, the run never changes. A correction needs a new run (a new version).</DialogDescription>
+        </DialogHeader>
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        {!lists ? <Loading /> : (
+          <div className="space-y-4 text-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <span>{num(graded.length)} suppliers in scope ({detail.run.scopeRule})</span>
+              <GradeCounts rows={graded} />
+            </div>
+            <div className="space-y-2">
+              <div className="font-medium">Exclusions ({lists.exclusions.length})</div>
+              {lists.exclusions.length === 0 ? <p className="text-muted-foreground">No line is excluded.</p> : (
+                <ul className="divide-y rounded-lg border">
+                  {lists.exclusions.map((e) => (
+                    <li key={e.lineId} className="px-3 py-2">
+                      <div><span className="font-mono text-xs">{e.vendorCode}</span> {e.name} · {e.metric} · PO {e.poNo}/{e.lineNo} · <span className="font-mono text-xs">{e.itemCode}</span></div>
+                      <div className="text-muted-foreground">“{e.reason}” — {e.by}, {when(e.at)}</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="space-y-1">
+              <div className="font-medium">Flags</div>
+              <p className="text-muted-foreground">
+                {lists.flags.filter((f) => f.status === "open").length} open, {lists.flags.filter((f) => f.status === "cleared").length} cleared with a note,
+                {" "}{lists.flags.filter((f) => f.type === "real_price_change").length} real price changes. Details in the Review tab.
+              </p>
+            </div>
+            {lists.notes.length > 0 && (
+              <div className="space-y-1">
+                <div className="font-medium">Notes ({lists.notes.length})</div>
+                <ul className="space-y-1 text-muted-foreground">{lists.notes.slice(0, 5).map((n) => <li key={n.id}>“{n.note}” — {n.by}</li>)}</ul>
+              </div>
+            )}
+            <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-1" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+              <span>I have checked every exclusion and flag above.</span>
+            </label>
+          </div>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button disabled={!lists || !checked || busy} onClick={() => void go()}>{busy ? <Loader2 className="animate-spin" /> : <Lock />} Approve and lock</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The Review tab: flags (clear with a note), exclusions (restore), notes (add). */
+function ReviewPanel({ lists, detail, mayReview, onDone, onError }: {
+  lists: ReviewLists; detail: RunDetail; mayReview: boolean; onDone: (m?: string) => Promise<void>; onError: (m: string) => void;
+}) {
+  const [clearing, setClearing] = useState<FlagItem | null>(null);
+  const [noting, setNoting] = useState(false);
+  const runId = detail.run.id;
+  const ruleFlags = lists.flags.filter((f) => f.type === "rule");
+  const realChanges = lists.flags.filter((f) => f.type === "real_price_change");
+  async function restore(lineId: number, label: string) {
+    try {
+      await api("/api/runs", { method: "POST", body: { action: "restore", lineId } });
+      await onDone(`${label} is counted again; the scores are recomputed.`);
+    } catch (e) { onError((e as Error).message); }
+  }
+  const where = (f: { supplierId: number | null; vendorCode: string | null; name: string | null }) => f.supplierId
+    ? <a className="hover:underline" href={supplierHref(runId, f.supplierId)}><span className="font-mono text-xs text-muted-foreground">{f.vendorCode}</span> {f.name}</a>
+    : <span className="text-muted-foreground">Whole run</span>;
+  return (
+    <div className="space-y-4">
+      {!mayReview && <p className="text-sm text-muted-foreground">Read only: {detail.run.status === "draft" ? "only the evaluator changes the review." : "the run is no longer a draft."}</p>}
+      <Section title={`Flags (${ruleFlags.length})`}
+        description={`Raised by the flag rules in Settings when the run was made. A "hold from scoring" flag keeps the supplier's total and grade (or the line) out until it is cleared with a note; submit waits for it. Other flags are for checking.`}>
+        <DataTable rows={ruleFlags} rowKey={(f) => f.id} label="Flags" empty="No flag rule matched in this run."
+          search={(f) => `${f.vendorCode} ${f.name} ${f.ruleName} ${f.poNo ?? ""}`} searchPlaceholder="Search supplier, rule or PO"
+          columns={[
+            { id: "status", header: "Status", sort: (f) => (f.status === "open" ? 0 : 1), cell: (f) => f.status === "open"
+              ? <Pill tone={f.holds ? "bad" : "info"} icon={f.holds ? <Ban /> : <Flag />}>{f.holds ? "Open · holds" : "Open"}</Pill>
+              : <Pill tone="good" icon={<Check />} title={`${f.clearedBy ?? ""}${f.clearedAt ? `, ${when(f.clearedAt)}` : ""}`}>Cleared</Pill> },
+            { id: "supplier", header: "Supplier", sort: (f) => f.name, cell: where },
+            { id: "rule", header: "Rule", wrap: true, cell: (f) => <span><span className="font-medium">{f.ruleName}</span> <span className="text-muted-foreground">{f.condition}</span></span> },
+            { id: "line", header: "Line", cell: (f) => f.poNo ? <span className="font-mono text-xs">{f.metric} · {f.poNo}/{f.lineNo}</span> : <span className="text-xs text-muted-foreground">Supplier</span> },
+            { id: "note", header: "Note", wrap: true, cell: (f) => <span className="text-muted-foreground">{f.note ?? ""}</span> },
+            { id: "act", header: <span className="sr-only">Action</span>, cell: (f) => f.status === "open" && mayReview
+              ? <Button variant="outline" size="sm" className="bg-card" onClick={() => setClearing(f)}>Clear…</Button> : null },
+          ]} />
+      </Section>
+      <Section title={`Excluded lines (${lists.exclusions.length})`} description="Lines left out of Delivery or Price, each with a reason. Exclude a line from the supplier's page. The Div. Head sees every one before approving.">
+        <DataTable rows={lists.exclusions} rowKey={(e) => e.lineId} label="Excluded lines" empty="No line is excluded."
+          columns={[
+            { id: "supplier", header: "Supplier", sort: (e) => e.name, cell: (e) => where(e) },
+            { id: "line", header: "Line", cell: (e) => <span className="font-mono text-xs">{e.metric} · {e.poNo}/{e.lineNo} · {e.itemCode}</span> },
+            { id: "reason", header: "Reason", wrap: true, cell: (e) => e.reason },
+            { id: "by", header: "By", cell: (e) => <span className="text-muted-foreground">{e.by}, {when(e.at)}</span> },
+            { id: "act", header: <span className="sr-only">Action</span>, cell: (e) => mayReview
+              ? <Button variant="outline" size="sm" className="bg-card" onClick={() => void restore(e.lineId, `PO ${e.poNo}/${e.lineNo}`)}><Undo2 /> Restore</Button> : null },
+          ]} />
+      </Section>
+      {realChanges.length > 0 && (
+        <Section title={`Real price changes (${realChanges.length})`} description="Non-standard price lines the evaluator confirmed as real; they are scored against their base price.">
+          <ul className="divide-y rounded-lg border text-sm">
+            {realChanges.map((f) => <li key={f.id} className="px-3 py-2">{where(f)} · <span className="font-mono text-xs">PO {f.poNo}/{f.lineNo} · {f.itemCode}</span> <span className="text-muted-foreground">“{f.note}”</span></li>)}
+          </ul>
+        </Section>
+      )}
+      <Card>
+        <CardHeader className="flex flex-row items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <CardTitle>Notes ({lists.notes.length})</CardTitle>
+            <CardDescription>Comments on the run, kept with it. Send-back notes appear here too.</CardDescription>
+          </div>
+          {mayReview && <Button variant="outline" size="sm" className="bg-card" onClick={() => setNoting(true)}><MessageSquarePlus /> Add note</Button>}
+        </CardHeader>
+        <CardContent>
+          {lists.notes.length === 0 ? <p className="text-sm text-muted-foreground">No notes yet.</p> : (
+            <ul className="divide-y text-sm">
+              {lists.notes.map((n) => (
+                <li key={n.id} className="py-2">
+                  <div>{n.note}</div>
+                  <div className="text-xs text-muted-foreground">{n.by}, {when(n.at)}{n.name ? ` · ${n.vendorCode} ${n.name}` : ""}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+      <ReasonDialog open={clearing !== null} onOpenChange={(v) => { if (!v) setClearing(null); }} title="Clear the flag" confirm="Clear flag"
+        description={clearing && `${clearing.ruleName ?? "Flag"} on ${clearing.vendorCode} ${clearing.name}${clearing.poNo ? `, PO ${clearing.poNo}/${clearing.lineNo}` : ""}.${clearing.holds ? " The supplier gets its total and grade again." : ""}`}
+        label="Why is it cleared? (kept in the audit trail)"
+        onConfirm={async (note) => {
+          await api("/api/runs", { method: "POST", body: { action: "clearFlag", flagId: clearing!.id, note } });
+          await onDone("Flag cleared; the scores are recomputed.");
+        }} />
+      <ReasonDialog open={noting} onOpenChange={setNoting} title="Add a note to the run" confirm="Add note" label="Note"
+        onConfirm={async (note) => {
+          await api("/api/runs", { method: "POST", body: { action: "addNote", runId, note } });
+          await onDone("Note added.");
+        }} />
+    </div>
   );
 }
