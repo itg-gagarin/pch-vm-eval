@@ -49,7 +49,7 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 10 | A change in the Delivery Google Sheet appears after the next sync | | | | |
 | 10 | n8n batch without a valid API key is refused; a valid one lands in the upload tables | | | | |
 | 10 | Every sync appears in the sync log | partly (each batch is in the upload log as "NCF platform") | Claude | 15 Dec 2026 | |
-| 11 | H1 2026 recompute: 0 mismatches against the Excel prototype | not yet (masked copy, 15 Dec 2026): scope, PO value, Price 0 mismatches; Quality 1 (Q-39, flagged); Responsiveness 59, all the no-NCF rule (Q-39); Delivery: Q-13 and Q-37 | Claude | 15 Dec 2026 | PRD deliverable 2 |
+| 11 | H1 2026 recompute: 0 mismatches against the Excel prototype | not yet (masked copy, 15 Dec 2026): scope, PO value, Price 0 mismatches; Quality 1 (Q-39, flagged); Responsiveness 59, all the no-NCF rule (Q-39, answered: keep 100, accepted difference); Delivery: Q-13 and Q-37 | Claude | 15 Dec 2026 | PRD deliverable 2 |
 | 11 | Database restore test passes | | | | Level 3 |
 
 UAT exit (FD section 14): no open Critical or High defect, pass rate at least 95%, Medium only with an approved workaround.

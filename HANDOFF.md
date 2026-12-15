@@ -29,14 +29,14 @@ Slices 1 to 8 are built (slice 6 without the NCF sync) and live on https://pch-v
 4. When Q-34 arrives: build the NCF platform sync. Then slice 9 (reports and PDF scorecard).
 5. Account owner: delete the old Neon project `integra-pch-vm`.
 
-## Decisions made (all in `docs/DECISIONS.md`, 15 Dec 2026)
+## Decisions made
+- Q-39: no NCF → Responsiveness 100, as SPEC (user, 15 Dec 2026; owner to confirm). (all in `docs/DECISIONS.md`, 15 Dec 2026)
 - Masked showcase data on production (breaks section 6 for SHOW codes; until 21 Dec 2026).
 - Price change rounded like the Excel; functions in Singapore; Q-13 = not counted.
 - Redesign: Dashboard, read-only Master data, role menus, step bar, showcase role switch; AND/OR switch flips at once.
 - Slice 8 interim rules = SPEC Q-38 (pending owner).
 
 ## Open questions for the owner
-- Q-39 Responsiveness with no NCF: 100 (SPEC, WOZ) or n/a (Excel)? 13 grades depend on it.
 - Q-38 slice 8 rules; OPEN-3; Q-09 send back; Q-37 receipts returning more than received.
 - Q-34 NCF platform API details; Q-01, OPEN-1, OPEN-2, Q-05, Q-06, Q-11, Q-14, Q-20 to Q-36.
 - Whether 21 Dec 2026 holds.
