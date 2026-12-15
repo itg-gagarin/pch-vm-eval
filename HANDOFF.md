@@ -1,82 +1,57 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 15 Dec 2026, 02:05 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 2, uploads with preview, plus shadcn restyle
+Written: 15 Dec 2026, 02:30 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 3, settings and flag rules
 
 ## Where we are
-Slices 1 and 2 are built and both sit in pull request 1, which has not been reviewed yet. On the preview link an evaluator opens "Upload and preview" and works through these steps:
-- pick the data type and download its template;
-- load a CSV file and preview it: every row is checked, and bad rows are listed with their spreadsheet row number;
-- save the clean rows, or discard the preview.
-
-The upload log lists every upload, saved or not. Loading the same file twice changes nothing.
+Slices 1, 2 and 3 are built and live on production (dummy login until 21 Dec 2026); none is reviewed yet. In the new "Settings" screen, the evaluator creates a period and works on its draft settings:
+- weights, grades, scoring tables, scope, price and calendar;
+- the formula for each score;
+- vendor-group Show / Score switches;
+- flag rules.
+The Div. Head approves the draft. Approved settings are read-only, and "New draft from this" starts a copy. Every role can read Settings.
 
 ## Done this session
-- **Production showcase (exception in DECISIONS, chosen by the user):**
-  - `main` was fast-forwarded to this branch without review; production build is READY;
-  - production shows the dummy login until 21 Dec 2026 (`SHOWCASE_DUMMY_LOGIN_UNTIL`), then it closes by itself;
-  - I set `AUTH_PROVIDER=dev` and `SHOWCASE_DUMMY_LOGIN_UNTIL=2026-12-21` for production.
-- **Restyle with shadcn/ui** (Radix, Tailwind v4, Nova style), on every screen:
-  - side menu, account menu with sign-out, cards, tables and badges;
-  - behaviour unchanged; browser checks pass (upload flow 17/17, users and audit actions).
-- Slice 2 (F-01; REQ-001 to REQ-006): uploads of suppliers, items, PO lines, GRPO receipts, lead times and holidays.
-- The preview checks each row for:
-  - missing columns;
-  - empty or badly written numbers and dates;
-  - unknown vendor or item codes (the app never creates codes);
-  - duplicates;
-  - PO or GRPO lines that disagree with each other;
-  - receipts on another supplier's PO;
-  - returns larger than the receipt.
-- The preview tries the real save and undoes it, so its new / changed / unchanged counts are exact.
-- Save is refused if the file differs from the one previewed.
-- Upload log with row errors. Saves, discards and rejected files are written to the audit trail.
-- Migration 0005 is applied to Neon `dev` by the preview build.
-- Tests: 96 automatic tests pass, CI is green, and a local browser walkthrough passed 17 of 17 checks.
-- Volume test, local only, 15,000 PO lines and 18,000 receipts: each preview and each save took under 0.6 s.
-- Fixed a slow receipt preview right after a big PO load (7.6 s down to 0.5 s) by refreshing database statistics after each save.
-- Pull request 1 title and description now cover slice 2.
+- Production on the new Neon project `pch-vm-eval`, with the dummy login; `AUTH_SECRET` was generated and stored by the session (exception in DECISIONS).
+- Slice 3 (F-02, F-03 switches, F-11; REQ-007, REQ-009, REQ-023):
+  - migration 0006: one draft per period; approval fields; the database refuses any change to approved settings; six built-in formulas;
+  - defaults from SPEC 3.3 to 3.7. Grade bands, working week and Price formula stay empty and block approval until the owner decides;
+  - each new period gets the rule "SAP return with no NCF" and copies the latest approved settings;
+  - flag rules: listed suppliers / items / vendor groups, price change, Delivery or Quality below x, SAP return with no NCF. "Preview matches" counts the PO lines a listed rule catches and names codes that are not loaded yet;
+  - every change goes to the audit trail with before and after;
+  - snapshot function for runs (slice 4 uses it).
+- Tests: 118 automatic tests pass. A local browser walkthrough passed 18 of 18 checks (evaluator edits, Div. Head approves, buyer reads only, audit).
 
 ## Not finished
-- The slice 1 and slice 2 checks in `docs/TEST.md` still need a person to tick them on the preview link.
-- Speed with a full-size file has not been checked on Neon itself; only locally.
-- NCF export fallback: moved to slice 10, pending the owner's OK.
+- Slice 3 "done when" checks only take full effect once runs exist (slices 4, 7, 8); see `docs/TEST.md` notes.
+- No person has tried slices 1 to 3 on the live link yet.
 
 ## Next steps (in order)
-0. Production works: https://pch-vm-eval-gagarin.vercel.app (dummy login until 21 Dec 2026). Database: Neon project `pch-vm-eval` (`main` = production, `dev` = preview). `AUTH_SECRET` was generated by the session (exception in DECISIONS). Account owner: delete the old Neon project `integra-pch-vm`; decide on Neon's automatic preview branches (DECISIONS, pending).
-1. Kelvin: compare the upload columns (Upload screen, "Columns of this file") with the real SAP exports, and send one masked header row per file (Q-20). Adjust `api/_lib/uploads/templates.ts` if needed.
-2. Owner or key user: on the preview link, load made-up files in order (suppliers, items, PO lines, GRPO). Tick the slice 1 and 2 rows in `docs/TEST.md`.
-3. Review: pull request 1 shows "merged" (the production push contained its commits, unreviewed). Reviewers review the commits on `main`; new work goes in a new pull request.
-4. Owner: answer Q-21 to Q-25 (below), Q-02 (company login), Q-17, and OPEN-1 to OPEN-4 / Q-01 before the engine slices.
-5. Build slice 3: settings, formula variants, vendor-group Show / Score switches, flag rules.
+1. Owner or Kelvin: on https://pch-vm-eval-gagarin.vercel.app sign in as evaluator, open Settings, create 2027-H1, fill grade bands, working week and Price formula with the agreed values, then approve as Div. Head. Tick slice 3 rows in `docs/TEST.md`.
+2. Owner: answer Q-01 (grade bands), OPEN-1 (Price formula), OPEN-2 (working week), Q-26 to Q-29; then Q-20 to Q-25.
+3. Reviewers: review the commits on `main` (pull request 1 shows "merged" without review).
+4. Account owner: delete the old Neon project `integra-pch-vm`; decide on Neon's automatic preview branches.
+5. Build slice 4: scope with AND / OR comparison and out-of-scope list (uses `buildSnapshot` in `api/_lib/settings/store.ts`).
 
 ## Decisions made (all in `docs/DECISIONS.md`, 15 Dec 2026)
-- CSV only, no Excel library (pending owner).
-- The preview tries the save and undoes it; save checks that it gets the same file.
-- An empty optional cell keeps the value already saved (pending owner).
-- NCF export moved to slice 10 (pending owner).
-- Statistics are refreshed after each save.
-- The upload function may run up to 60 s.
+- Settings approval flow: one draft per period; the Div. Head approves; approved settings are locked (pending owner, Q-26).
+- Undecided values stay empty and block approval; no guessed defaults.
+- Formulas come only from migrations; Price is not pre-selected (OPEN-1).
+- Flag rules store master-data codes as text; unknown codes are accepted with a warning.
 
 ## Open questions for the owner
-- Q-20 upload column names (Kelvin).
-- Q-21 receipts without a PO are refused. Is that right?
-- Q-22 month-first dates from English Excel would be misread without warning.
-- Q-23 save the clean rows (as now), or refuse the whole file?
-- Q-24 lines deleted in SAP are never removed by an upload.
-- Q-25 should the Div. Head, management or Admin see the upload log on screen?
-- Still open from before: Q-02, Q-16, Q-17, the access-table differences from the ERD, the SAP amounts copy, and whether 21 Dec 2026 holds.
+- Q-26: the approval flow, and whether Admin should edit settings.
+- Q-27: flag rule details (target per condition, price base, which score).
+- Q-28: Show off with Score on.
+- Q-29: default points and tables to match the Excel prototype.
+- Still open: Q-01, OPEN-1, OPEN-2, Q-02 (company login), Q-17, Q-20 to Q-25, and whether 21 Dec 2026 holds.
 
 ## Watch out
-- Production runs unreviewed code with a dummy login: anyone with the link can sign in as Admin once the wall is lifted. Made-up data only. Every push of this branch to `main` publishes to production.
-- The dummy login must be replaced before go-live. It is refused in production already.
-- The repository is public: never commit the Excel prototype, SAP or NCF exports, or any real data file. Test files must be made up.
-- Uploads are capped at 4 MB (Vercel's limit is about 4.5 MB, needs verification). A period's PO file is about 1.3 MB in the template layout.
-- Vercel Hobby allows about 12 API functions (needs verification); the app uses 5.
-- Vercel's build log shows harmless TypeScript "type definition" messages.
+- Production runs unreviewed code with a dummy login: anyone with the link can sign in as Admin. Made-up data only. Every push of this branch to `main` publishes to production.
+- The repository is public: never commit the Excel prototype, SAP or NCF exports, or any real data file.
+- Vercel Hobby allows about 12 API functions (needs verification); the app uses 6.
 - Tests wipe the database in TEST_DATABASE_URL.
-- The Vercel token lives only in the "itg" cloud environment settings.
 
 ## Uncommitted work
 - none
 
 ## Links
-- Preview: https://pch-vm-eval-git-claude-modest-fermi-m1dfua-gagarin.vercel.app (Vercel login needed) · Pull request: https://github.com/itg-gagarin/pch-vm-eval/pull/1
+- Live: https://pch-vm-eval-gagarin.vercel.app · Preview: https://pch-vm-eval-git-claude-modest-fermi-m1dfua-gagarin.vercel.app (Vercel login needed) · Pull request: https://github.com/itg-gagarin/pch-vm-eval/pull/1
