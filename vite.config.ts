@@ -1,5 +1,7 @@
 import { defineConfig, type Plugin, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -69,6 +71,7 @@ function vercelApiDev(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), vercelApiDev()],
+  plugins: [react(), tailwindcss(), vercelApiDev()],
+  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: { port: 5173 },
 });

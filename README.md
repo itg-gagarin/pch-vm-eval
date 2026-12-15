@@ -55,6 +55,7 @@ Tests that need a database are skipped when `TEST_DATABASE_URL` is not set. The 
 | Folder | What is in it |
 |---|---|
 | `src/` | Screens (React + TypeScript, built by Vite) |
+| `src/components/ui/` | shadcn/ui components (buttons, cards, tables, menus). Add more with `npx shadcn@latest add <name>` |
 | `api/` | API functions (Vercel Functions). Files starting with `_` are helpers, not endpoints |
 | `api/_lib/uploads/` | Upload templates (column names), CSV reading, row checks and the save. Change column names in `templates.ts` only |
 | `db/migrations/` | Database structure, one numbered SQL file per change (`npm run db:migrate`) |

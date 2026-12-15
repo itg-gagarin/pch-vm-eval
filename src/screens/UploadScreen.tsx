@@ -1,10 +1,19 @@
 // Upload and preview (F-01; REQ-001 to REQ-006). Evaluators upload; the log below is for every
 // role that may read data. Flow: choose the data type, pick a CSV file, Preview, then Save or Discard.
 import { Fragment, useEffect, useState } from "react";
+import { ChevronDown, ChevronRight, Download, FileSpreadsheet, ListChecks, Save, X } from "lucide-react";
 import { api, ApiError } from "../api";
-import {
-  LOAD_ORDER, MAX_FILE_CHARS, TEMPLATES, templateHeader, type DataType,
-} from "../../api/_lib/uploads/templates";
+import { LOAD_ORDER, MAX_FILE_CHARS, TEMPLATES, templateHeader, type DataType } from "../../api/_lib/uploads/templates";
+import { Message, PageHeader, num, when } from "@/components/page";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 interface Report {
   batchId: number;
@@ -36,17 +45,22 @@ interface LogRow {
   started_at: string;
   created_by: string;
 }
+type NumberFormat = "auto" | "id" | "en";
 
 const TABLE_LABELS: Record<string, string> = {
   vendor_group: "Vendor groups", supplier: "Suppliers", item: "Items", purchase_order: "POs", po_line: "PO lines",
   grpo: "GRPOs", grpo_line: "GRPO lines", lead_time: "Lead times", holiday: "Holidays",
 };
-const STATUS_LABELS: Record<string, string> = { preview: "Preview (not saved)", saved: "Saved", failed: "Rejected", discarded: "Discarded" };
 
-function when(iso: string): string {
-  return new Date(iso).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short" });
+function StatusBadge({ status }: { status: string }) {
+  switch (status) {
+    case "saved": return <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">Saved</Badge>;
+    case "failed": return <Badge variant="destructive">Rejected</Badge>;
+    case "preview": return <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">Preview (not saved)</Badge>;
+    case "discarded": return <Badge variant="secondary">Discarded</Badge>;
+    default: return <Badge variant="outline">{status}</Badge>;
+  }
 }
-const n = (v: number) => v.toLocaleString("id-ID");
 
 /** Excel saves "CSV UTF-8" as UTF-8 and plain "CSV" in the Windows code page; read both. */
 async function readText(file: File): Promise<string> {
@@ -70,7 +84,7 @@ function downloadTemplate(type: DataType, delimiter: ";" | ",") {
 export function UploadScreen({ canUpload }: { canUpload: boolean }) {
   const [dataType, setDataType] = useState<DataType>("supplier");
   const [file, setFile] = useState<{ name: string; content: string } | null>(null);
-  const [numberFormat, setNumberFormat] = useState<"auto" | "id" | "en">("auto");
+  const [numberFormat, setNumberFormat] = useState<NumberFormat>("auto");
   const [report, setReport] = useState<Report | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -106,7 +120,7 @@ export function UploadScreen({ canUpload }: { canUpload: boolean }) {
       const body = { action, dataType, fileName: file.name, content: file.content, numberFormat, batchId: report?.batchId };
       const r = await api<Report>("/api/uploads", { method: "POST", body });
       setReport(r);
-      if (action === "save") setNotice(`Saved ${n(r.rowsOk)} rows as upload #${r.batchId}.`);
+      if (action === "save") setNotice(`Saved ${num(r.rowsOk)} rows as upload #${r.batchId}.`);
     } catch (e) {
       // A rejected file (422) still comes with its full report: show it.
       if (e instanceof ApiError && e.status === 422 && e.body) setReport(e.body as Report);
@@ -142,154 +156,268 @@ export function UploadScreen({ canUpload }: { canUpload: boolean }) {
 
   return (
     <>
-      <h1>Upload and preview</h1>
-      {error && <p className="bad">{error}</p>}
-      {notice && <p className="good">{notice}</p>}
+      <PageHeader title="Upload and preview" description="Load SAP data from CSV files. Every file is checked and previewed before anything is saved." />
+      <Message kind="error">{error}</Message>
+      <Message kind="success">{notice}</Message>
 
       {canUpload && (
-        <section>
-          <h2>1. Choose what the file holds</h2>
-          <div className="row">
-            <select value={dataType} onChange={(e) => { setDataType(e.target.value as DataType); reset(); }} aria-label="Data type">
-              {LOAD_ORDER.map((t, i) => <option key={t} value={t}>{i + 1}. {TEMPLATES[t].label}</option>)}
-            </select>
-            <button onClick={() => downloadTemplate(dataType, ";")}>Template (Excel Indonesia, ;)</button>
-            <button onClick={() => downloadTemplate(dataType, ",")}>Template (comma)</button>
-          </div>
-          <p className="muted">{template.help} Load files in the order of the list: later files look up codes from earlier ones.</p>
-          <details>
-            <summary>Columns of this file</summary>
-            <table>
-              <thead><tr><th>Column</th><th>Needed</th><th>What goes in it</th><th>Example</th></tr></thead>
-              <tbody>
-                {template.columns.map((c) => (
-                  <tr key={c.name}><td><code>{c.name}</code></td><td>{c.required ? "Yes" : "Optional"}</td><td>{c.help}</td><td>{c.example}</td></tr>
-                ))}
-              </tbody>
-            </table>
-            <p className="muted">Save the sheet from Excel as CSV. Dates: dd/mm/yyyy or yyyy-mm-dd. An empty optional cell keeps the value already saved.</p>
-          </details>
+        <Card>
+          <CardHeader>
+            <CardTitle>New upload</CardTitle>
+            <CardDescription>Load files in the order of the list: later files look up codes from earlier ones.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-6">
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid gap-2">
+                <Label>1. What the file holds</Label>
+                <Select value={dataType} onValueChange={(v) => { setDataType(v as DataType); reset(); }}>
+                  <SelectTrigger className="w-full" aria-label="Data type"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {LOAD_ORDER.map((t, i) => <SelectItem key={t} value={t}>{i + 1}. {TEMPLATES[t].label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">{template.help}</p>
+              </div>
+              <div className="grid gap-2">
+                <Label>Template</Label>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" onClick={() => downloadTemplate(dataType, ";")}><Download /> Template (Excel Indonesia, ;)</Button>
+                  <Button variant="outline" onClick={() => downloadTemplate(dataType, ",")}><Download /> Template (comma)</Button>
+                </div>
+                <p className="text-xs text-muted-foreground">Column names only. Fill it in Excel, then "Save As &gt; CSV".</p>
+              </div>
+            </div>
 
-          <h2 style={{ marginTop: 16 }}>2. Pick the file and preview it</h2>
-          <div className="row">
-            <input type="file" accept=".csv,.txt,text/csv" aria-label="CSV file" onChange={(e) => void pickFile(e.target.files?.[0])} />
-            <select value={numberFormat} onChange={(e) => { setNumberFormat(e.target.value as "auto" | "id" | "en"); setReport(null); }} aria-label="Number format">
-              <option value="auto">Numbers: decide from the file</option>
-              <option value="id">Numbers: Indonesian 1.234,56</option>
-              <option value="en">Numbers: English 1,234.56</option>
-            </select>
-            <button onClick={() => void send("preview")} disabled={!file || busy}>{busy ? "Working..." : "Preview"}</button>
-          </div>
-        </section>
+            <Collapsible>
+              <CollapsibleTrigger asChild>
+                <Button variant="ghost" size="sm" className="group -ml-2">
+                  <ChevronRight className="transition-transform group-data-[state=open]:rotate-90" /> Columns of this file
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="pt-2">
+                <div className="rounded-lg border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow><TableHead>Column</TableHead><TableHead>Needed</TableHead><TableHead>What goes in it</TableHead><TableHead>Example</TableHead></TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {template.columns.map((c) => (
+                        <TableRow key={c.name}>
+                          <TableCell className="font-mono text-xs">{c.name}</TableCell>
+                          <TableCell>{c.required ? <Badge>Required</Badge> : <Badge variant="secondary">Optional</Badge>}</TableCell>
+                          <TableCell className="whitespace-normal">{c.help}</TableCell>
+                          <TableCell className="text-muted-foreground">{c.example}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">Dates: dd/mm/yyyy or yyyy-mm-dd. An empty optional cell keeps the value already saved.</p>
+              </CollapsibleContent>
+            </Collapsible>
+
+            <div className="grid gap-4 md:grid-cols-[1fr_auto_auto] md:items-end">
+              <div className="grid gap-2">
+                <Label htmlFor="upload-file">2. CSV file</Label>
+                <Input id="upload-file" type="file" accept=".csv,.txt,text/csv" aria-label="CSV file" onChange={(e) => void pickFile(e.target.files?.[0])} />
+              </div>
+              <div className="grid gap-2">
+                <Label>Numbers</Label>
+                <Select value={numberFormat} onValueChange={(v) => { setNumberFormat(v as NumberFormat); setReport(null); }}>
+                  <SelectTrigger className="w-full md:w-60" aria-label="Number format"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Decide from the file</SelectItem>
+                    <SelectItem value="id">Indonesian 1.234,56</SelectItem>
+                    <SelectItem value="en">English 1,234.56</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button onClick={() => void send("preview")} disabled={!file || busy}>
+                <ListChecks /> {busy ? "Working…" : "Preview"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       )}
 
       {report && <PreviewReport report={report} busy={busy} onSave={() => void send("save")} onDiscard={() => void discard()} />}
 
-      <section>
-        <h2>Upload log</h2>
-        <p className="muted">Every upload, saved or not, newest first.</p>
-        <table>
-          <thead><tr><th>#</th><th>When</th><th>Who</th><th>Data</th><th>File</th><th>Status</th><th>Rows</th><th>Errors</th></tr></thead>
-          <tbody>
-            {log.map((b) => (
-              <Fragment key={b.id}>
-                <tr>
-                  <td>{b.id}</td>
-                  <td>{when(b.started_at)}</td>
-                  <td>{b.created_by}</td>
-                  <td>{b.data_type === "ncf" ? "NCF" : TEMPLATES[b.data_type].label}</td>
-                  <td>{b.file_name ?? b.channel}</td>
-                  <td>{STATUS_LABELS[b.status] ?? b.status}</td>
-                  <td>{n(b.rows_ok)} of {n(b.rows_total)} clean</td>
-                  <td>{b.rows_error > 0 || b.status === "failed"
-                    ? <button className="link" onClick={() => void showLogErrors(b.id)}>{openLog === b.id ? "Hide" : `Show (${n(b.rows_error)} ${b.rows_error === 1 ? "row" : "rows"})`}</button>
-                    : "None"}</td>
-                </tr>
-                {openLog === b.id && (
-                  <tr className="detail"><td colSpan={8}><ErrorTable errors={logErrors} /></td></tr>
-                )}
-              </Fragment>
-            ))}
-            {log.length === 0 && <tr><td colSpan={8} className="muted">No uploads yet.</td></tr>}
-          </tbody>
-        </table>
-      </section>
+      <Card>
+        <CardHeader>
+          <CardTitle>Upload log</CardTitle>
+          <CardDescription>Every upload, saved or not, newest first.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>#</TableHead><TableHead>When</TableHead><TableHead>Who</TableHead><TableHead>Data</TableHead>
+                <TableHead>File</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Clean rows</TableHead><TableHead>Errors</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {log.map((b) => (
+                <Fragment key={b.id}>
+                  <TableRow>
+                    <TableCell className="text-muted-foreground">{b.id}</TableCell>
+                    <TableCell className="whitespace-nowrap">{when(b.started_at)}</TableCell>
+                    <TableCell>{b.created_by}</TableCell>
+                    <TableCell>{b.data_type === "ncf" ? "NCF" : TEMPLATES[b.data_type].label}</TableCell>
+                    <TableCell className="max-w-48 truncate" title={b.file_name ?? b.channel}>{b.file_name ?? b.channel}</TableCell>
+                    <TableCell><StatusBadge status={b.status} /></TableCell>
+                    <TableCell className="text-right tabular-nums">{num(b.rows_ok)} of {num(b.rows_total)}</TableCell>
+                    <TableCell>
+                      {b.rows_error > 0 || b.status === "failed" ? (
+                        <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => void showLogErrors(b.id)}>
+                          {openLog === b.id ? <ChevronDown /> : <ChevronRight />}
+                          {openLog === b.id ? "Hide" : `Show (${num(b.rows_error)} ${b.rows_error === 1 ? "row" : "rows"})`}
+                        </Button>
+                      ) : <span className="text-muted-foreground">None</span>}
+                    </TableCell>
+                  </TableRow>
+                  {openLog === b.id && (
+                    <TableRow className="bg-muted/50 hover:bg-muted/50" data-detail>
+                      <TableCell colSpan={8}><ErrorTable errors={logErrors} /></TableCell>
+                    </TableRow>
+                  )}
+                </Fragment>
+              ))}
+              {log.length === 0 && (
+                <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">No uploads yet.</TableCell></TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
     </>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: number; tone?: "good" | "bad" }) {
+  const color = tone === "good" ? "text-emerald-600" : tone === "bad" && value > 0 ? "text-destructive" : "";
+  return (
+    <div className="rounded-lg border bg-background p-4">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={`text-2xl font-semibold tabular-nums ${color}`}>{num(value)}</div>
+    </div>
   );
 }
 
 function PreviewReport({ report: r, busy, onSave, onDiscard }: { report: Report; busy: boolean; onSave: () => void; onDiscard: () => void }) {
   const columns = TEMPLATES[r.dataType].columns.map((c) => c.name);
+  const title = r.status === "saved" ? "Saved" : r.status === "failed" ? "File rejected" : "Preview";
   return (
-    <section>
-      <h2>
-        {r.status === "saved" ? "Saved" : r.status === "failed" ? "File rejected" : "Preview"}: {r.fileName}
-      </h2>
-      {r.missingColumns.length > 0 && (
-        <p className="bad">Missing column{r.missingColumns.length > 1 ? "s" : ""}: {r.missingColumns.join(", ")}. Nothing can be saved until the header has {r.missingColumns.length > 1 ? "them" : "it"}.</p>
-      )}
-      <p>
-        {n(r.rowsTotal)} rows read: <span className="good">{n(r.rowsOk)} clean</span>
-        {r.rowsError > 0 && <>, <span className="bad">{n(r.rowsError)} with errors (not saved)</span></>}.
-        {" "}Columns split by <code>{r.delimiter === "\t" ? "tab" : r.delimiter}</code>; numbers read as {r.numberFormat === "id" ? "Indonesian (1.234,56)" : "English (1,234.56)"}.
-      </p>
-      {r.ignoredColumns.length > 0 && <p className="muted">Columns not used: {r.ignoredColumns.join(", ")}.</p>}
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <FileSpreadsheet className="size-4 text-muted-foreground" />
+          <span>{title}: {r.fileName}</span>
+          <StatusBadge status={r.status} />
+        </CardTitle>
+        <CardDescription>
+          Columns split by <code className="rounded bg-muted px-1">{r.delimiter === "\t" ? "tab" : r.delimiter}</code>;
+          numbers read as {r.numberFormat === "id" ? "Indonesian (1.234,56)" : "English (1,234.56)"}.
+          {r.ignoredColumns.length > 0 && <> Columns not used: {r.ignoredColumns.join(", ")}.</>}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        {r.missingColumns.length > 0 && (
+          <Alert variant="destructive">
+            <X />
+            <AlertTitle>Missing column{r.missingColumns.length > 1 ? "s" : ""}: {r.missingColumns.join(", ")}</AlertTitle>
+            <AlertDescription>Nothing can be saved until the header has {r.missingColumns.length > 1 ? "them" : "it"}.</AlertDescription>
+          </Alert>
+        )}
 
-      {Object.keys(r.tables).length > 0 && (
-        <table className="narrow">
-          <thead><tr><th>{r.status === "saved" ? "Saved into" : "Saving would change"}</th><th>New</th><th>Changed</th><th>Unchanged</th></tr></thead>
-          <tbody>
-            {Object.entries(r.tables).map(([t, c]) => (
-              <tr key={t}><td>{TABLE_LABELS[t] ?? t}</td><td>{n(c.new)}</td><td>{n(c.changed)}</td><td>{n(c.unchanged)}</td></tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-
-      {r.status === "preview" && (
-        <div className="row" style={{ marginTop: 12 }}>
-          <button onClick={onSave} disabled={busy || r.rowsOk === 0}>
-            Save {n(r.rowsOk)} clean rows{r.rowsError > 0 ? ` (skip ${n(r.rowsError)} with errors)` : ""}
-          </button>
-          <button onClick={onDiscard} disabled={busy}>Discard</button>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Stat label="Rows read" value={r.rowsTotal} />
+          <Stat label="Clean rows" value={r.rowsOk} tone="good" />
+          <Stat label="Rows with errors (not saved)" value={r.rowsError} tone="bad" />
         </div>
-      )}
 
-      {r.errors.length > 0 && (
-        <>
-          <h3>Row errors{r.errorsTotal > r.errors.length ? ` (first ${n(r.errors.length)} of ${n(r.errorsTotal)}; all are in the upload log)` : ""}</h3>
-          <p className="muted">Row numbers are the spreadsheet's: the header is row 1. Fix these rows in the file and upload it again; rows already saved stay unchanged.</p>
-          <ErrorTable errors={r.errors} />
-        </>
-      )}
-
-      {r.sample.length > 0 && (
-        <>
-          <h3>First clean rows, as the app read them</h3>
-          <p className="muted">Check that numbers and dates look right before saving.</p>
-          <div className="scroll">
-            <table>
-              <thead><tr><th>Row</th>{columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
-              <tbody>
-                {r.sample.map((row) => (
-                  <tr key={String(row.rowNo)}><td>{row.rowNo}</td>{columns.map((c) => <td key={c}>{row[c] ?? ""}</td>)}</tr>
+        {Object.keys(r.tables).length > 0 && (
+          <div className="rounded-lg border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{r.status === "saved" ? "Saved into" : "Saving would change"}</TableHead>
+                  <TableHead className="text-right">New</TableHead><TableHead className="text-right">Changed</TableHead><TableHead className="text-right">Unchanged</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {Object.entries(r.tables).map(([t, c]) => (
+                  <TableRow key={t}>
+                    <TableCell>{TABLE_LABELS[t] ?? t}</TableCell>
+                    <TableCell className="text-right tabular-nums">{num(c.new)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{num(c.changed)}</TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">{num(c.unchanged)}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
-        </>
-      )}
-    </section>
+        )}
+
+        {r.status === "preview" && (
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={onSave} disabled={busy || r.rowsOk === 0}>
+              <Save /> Save {num(r.rowsOk)} clean rows{r.rowsError > 0 ? ` (skip ${num(r.rowsError)} with errors)` : ""}
+            </Button>
+            <Button variant="outline" onClick={onDiscard} disabled={busy}>Discard</Button>
+          </div>
+        )}
+
+        {r.errors.length > 0 && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-medium">
+              Row errors{r.errorsTotal > r.errors.length ? ` (first ${num(r.errors.length)} of ${num(r.errorsTotal)}; all are in the upload log)` : ""}
+            </h3>
+            <p className="text-xs text-muted-foreground">Row numbers are the spreadsheet's: the header is row 1. Fix these rows in the file and upload it again; rows already saved stay unchanged.</p>
+            <div className="rounded-lg border"><ErrorTable errors={r.errors} /></div>
+          </div>
+        )}
+
+        {r.sample.length > 0 && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-medium">First clean rows, as the app read them</h3>
+            <p className="text-xs text-muted-foreground">Check that numbers and dates look right before saving.</p>
+            <div className="rounded-lg border">
+              <Table>
+                <TableHeader>
+                  <TableRow><TableHead>Row</TableHead>{columns.map((c) => <TableHead key={c} className="font-mono text-xs">{c}</TableHead>)}</TableRow>
+                </TableHeader>
+                <TableBody>
+                  {r.sample.map((row) => (
+                    <TableRow key={String(row.rowNo)}>
+                      <TableCell className="text-muted-foreground">{row.rowNo}</TableCell>
+                      {columns.map((c) => <TableCell key={c} className="tabular-nums">{row[c] ?? ""}</TableCell>)}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
 function ErrorTable({ errors }: { errors: RowError[] }) {
   return (
-    <table>
-      <thead><tr><th>Row</th><th>Column</th><th>Problem</th></tr></thead>
-      <tbody>
-        {errors.map((e, i) => <tr key={i}><td>{e.rowNo}</td><td>{e.column ?? ""}</td><td>{e.message}</td></tr>)}
-      </tbody>
-    </table>
+    <Table>
+      <TableHeader>
+        <TableRow><TableHead className="w-16">Row</TableHead><TableHead className="w-40">Column</TableHead><TableHead>Problem</TableHead></TableRow>
+      </TableHeader>
+      <TableBody>
+        {errors.map((e, i) => (
+          <TableRow key={i}>
+            <TableCell className="tabular-nums">{e.rowNo}</TableCell>
+            <TableCell className="font-mono text-xs">{e.column ?? ""}</TableCell>
+            <TableCell className="whitespace-normal">{e.message}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
 }

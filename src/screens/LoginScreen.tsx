@@ -1,10 +1,16 @@
 import { useState } from "react";
+import { ChevronRight, ClipboardCheck, FlaskConical } from "lucide-react";
 import { api } from "../api";
 import { ROLE_LABELS, type Role } from "../../api/_lib/permissions";
+import { Message } from "@/components/page";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export interface LoginInfo {
   provider: "dev" | "none";
   dummyUsers: { email: string; name: string; role: Role }[];
+  /** Set only in production while the showcase exception is open (docs/DECISIONS.md). */
+  showcaseUntil: string | null;
 }
 
 export function LoginScreen({ login, onSignedIn }: { login: LoginInfo; onSignedIn: () => void }) {
@@ -25,33 +31,60 @@ export function LoginScreen({ login, onSignedIn }: { login: LoginInfo; onSignedI
   };
 
   return (
-    <main>
-      <h1>Supplier Evaluation</h1>
-      <p className="sub">VMS Release 1 · PCH-VM</p>
-      {login.provider === "dev" ? (
-        <section>
-          <h2>Sign in (dummy login)</h2>
-          <p className="warn">
-            Development only: made-up users, no password. The company login replaces this before go-live.
-          </p>
-          <ul className="choices">
-            {login.dummyUsers.map((u) => (
-              <li key={u.email}>
-                <button disabled={busy} onClick={() => signIn(u.email)}>
-                  {ROLE_LABELS[u.role]}
-                </button>
-                <span className="muted">{u.name} · {u.email}</span>
-              </li>
-            ))}
-          </ul>
-          {error && <p className="bad">{error}</p>}
-        </section>
-      ) : (
-        <section>
-          <h2>Sign-in is not set up yet</h2>
-          <p>The company login (SPEC Q-02) is not connected in this environment.</p>
-        </section>
-      )}
-    </main>
+    <div className="flex min-h-svh items-center justify-center bg-muted/40 p-6">
+      <div className="w-full max-w-md space-y-6">
+        <div className="flex items-center gap-3">
+          <div className="flex size-10 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <ClipboardCheck className="size-5" />
+          </div>
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight">Supplier Evaluation</h1>
+            <p className="text-sm text-muted-foreground">VMS Release 1 · PCH-VM</p>
+          </div>
+        </div>
+
+        {login.provider === "dev" ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Sign in</CardTitle>
+              <CardDescription>Choose a made-up user. Each one has a different role.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <Alert className="border-amber-300 bg-amber-50 text-amber-900">
+                <FlaskConical />
+                <AlertTitle>{login.showcaseUntil ? `Showcase until ${login.showcaseUntil}` : "Dummy login"}</AlertTitle>
+                <AlertDescription className="text-amber-900/80">
+                  No password; made-up data only. The company login replaces this before go-live.
+                </AlertDescription>
+              </Alert>
+              <div className="divide-y rounded-lg border">
+                {login.dummyUsers.map((u) => (
+                  <button
+                    key={u.email}
+                    disabled={busy}
+                    onClick={() => void signIn(u.email)}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-muted disabled:opacity-50"
+                  >
+                    <span className="flex-1">
+                      <span className="block text-sm font-medium">{ROLE_LABELS[u.role]}</span>
+                      <span className="block text-xs text-muted-foreground">{u.name} · {u.email}</span>
+                    </span>
+                    <ChevronRight className="size-4 text-muted-foreground" />
+                  </button>
+                ))}
+              </div>
+              <Message kind="error">{error}</Message>
+            </CardContent>
+          </Card>
+        ) : (
+          <Card>
+            <CardHeader>
+              <CardTitle>Sign-in is not set up yet</CardTitle>
+              <CardDescription>The company login (SPEC Q-02) is not connected in this environment.</CardDescription>
+            </CardHeader>
+          </Card>
+        )}
+      </div>
+    </div>
   );
 }

@@ -17,7 +17,9 @@
     "forceConsistentCasingInFileNames": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    // "@/..." means "src/..." (shadcn/ui components live in src/components/ui).
+    "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src", "api", "db", "scripts", "tests", "vite.config.ts", "vitest.config.ts"]
 }
