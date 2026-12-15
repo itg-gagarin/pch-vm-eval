@@ -37,7 +37,7 @@ npm run db:migrate
 npm run dev
 ```
 
-Open http://localhost:5173 and sign in with a dummy user (one per role). Admin manages users under "Users and roles"; every change appears in "Audit trail". The evaluator loads data under "Upload and preview": CSV files, in the order of the list (suppliers, items, PO lines, GRPO, lead times, holidays). Use made-up data only. Scoring settings are under "Settings": the evaluator creates a period (a draft), edits it, and the Div. Head approves it. `npm run dev` serves both the screens (`src/`) and the API functions (`api/`) the way Vercel will.
+Open http://localhost:5173 and sign in with a dummy user (one per role). Admin manages users under "Users and roles"; every change appears in "Audit trail". The evaluator loads data under "Upload and preview": CSV files, in the order of the list (suppliers, items, PO lines, GRPO, lead times, holidays). Use made-up data only. Scoring settings are under "Settings": the evaluator creates a period (a draft), edits it, and the Div. Head approves it. Then "Runs and scope" → Run computes which suppliers are in scope under AND and OR. `npm run dev` serves both the screens (`src/`) and the API functions (`api/`) the way Vercel will.
 
 Checks, the same ones the CI runs on every pull request:
 

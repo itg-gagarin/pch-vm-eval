@@ -28,6 +28,11 @@ describe("screens per role (SPEC section 4)", () => {
     for (const r of ["evaluator", "div_head", "buyer", "management", "admin"] as const) expect(canOpen(r, "settings")).toBe(true);
   });
 
+  it("runs: evaluator, Div. Head and Admin; buyers and management see locked runs in reports only", () => {
+    for (const r of ["evaluator", "div_head", "admin"] as const) expect(canOpen(r, "runs")).toBe(true);
+    for (const r of ["buyer", "management"] as const) expect(canOpen(r, "runs")).toBe(false);
+  });
+
   it("an unknown screen address opens nothing", () => {
     expect(canOpen("admin", "settings-hack")).toBe(false);
   });

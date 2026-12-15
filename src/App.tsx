@@ -10,6 +10,7 @@ import { UsersScreen } from "./screens/UsersScreen";
 import { AuditScreen } from "./screens/AuditScreen";
 import { UploadScreen } from "./screens/UploadScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
+import { RunScreen } from "./screens/RunScreen";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -162,6 +163,8 @@ export function App() {
             <UsersScreen me={user} />
           ) : route === "audit" ? (
             <AuditScreen />
+          ) : route === "runs" ? (
+            <RunScreen role={user.role} />
           ) : route === "settings" ? (
             <SettingsScreen role={user.role} />
           ) : route === "upload" ? (

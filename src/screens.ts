@@ -12,6 +12,7 @@ export const SCREENS: ScreenInfo[] = [
   { id: "home", title: "Home", permission: null },
   { id: "upload", title: "Upload and preview", permission: "data.upload" },
   { id: "settings", title: "Settings", permission: "settings.read" },
+  { id: "runs", title: "Runs and scope", permission: "runs.read_all" }, // SPEC 4: evaluator, Div. Head (and Admin, who reads all runs)
   { id: "users", title: "Users and roles", permission: "users.manage" },
   { id: "audit", title: "Audit trail", permission: null }, // checked below: read_all or read_own
 ];

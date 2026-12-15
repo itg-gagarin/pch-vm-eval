@@ -1,0 +1,243 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { GET, POST } from "../api/runs";
+import { POST as settings } from "../api/settings";
+import { compare, decideScope } from "../api/_lib/runs/scope";
+import { DEFAULT_PARAMETERS } from "../api/_lib/settings/parameters";
+import { AS, freshDatabase, req, signIn, sql } from "./helpers";
+import { TEST_DATABASE_URL } from "./setup-db";
+
+// Slice 4 (F-03; REQ-008, SPEC 3.3). Every code, name and amount below is made up.
+
+const scope = DEFAULT_PARAMETERS.scope; // Rp 50,000,000 and 10 receipt lines, both on
+
+describe("scope rules (pure)", () => {
+  it("AND needs both tests, OR either; the reason names each failed test", () => {
+    expect(decideScope({ poValue: 60_000_000, grpoLines: 12, groupName: "G" }, scope, true)).toEqual({ inAnd: true, inOr: true, reason: null });
+    expect(decideScope({ poValue: 60_000_000, grpoLines: 4, groupName: "G" }, scope, true))
+      .toEqual({ inAnd: false, inOr: true, reason: "4 receipt lines, below 10" });
+    expect(decideScope({ poValue: 12_500_000, grpoLines: 0, groupName: "G" }, scope, true))
+      .toEqual({ inAnd: false, inOr: false, reason: "PO value Rp 12.500.000 is below Rp 50.000.000; No receipt (GRPO) lines in the period" });
+  });
+
+  it("the limits themselves pass: exactly Rp 50,000,000 and exactly 10 lines", () => {
+    expect(decideScope({ poValue: 50_000_000, grpoLines: 10, groupName: "G" }, scope, true).inAnd).toBe(true);
+    expect(decideScope({ poValue: 49_999_999, grpoLines: 9, groupName: "G" }, scope, true).inOr).toBe(false);
+  });
+
+  it("with one test switched off, only the other counts, and AND equals OR", () => {
+    const poOnly = { ...scope, grpoLines: { on: false, min: 10 } };
+    expect(decideScope({ poValue: 60_000_000, grpoLines: 0, groupName: "G" }, poOnly, true)).toEqual({ inAnd: true, inOr: true, reason: null });
+    expect(decideScope({ poValue: 1, grpoLines: 50, groupName: "G" }, poOnly, true)).toMatchObject({ inAnd: false, inOr: false });
+  });
+
+  it("Score off for the vendor group: out of scope under both rules, with that reason", () => {
+    expect(decideScope({ poValue: 900_000_000, grpoLines: 99, groupName: "V. Import Timber" }, scope, false))
+      .toEqual({ inAnd: false, inOr: false, reason: "Vendor group V. Import Timber: Score is switched off" });
+  });
+
+  it("coverage is measured against the PO value of scored groups", () => {
+    const c = compare([
+      { poValue: 700, inAnd: true, inOr: true, groupScored: true },
+      { poValue: 200, inAnd: false, inOr: true, groupScored: true },
+      { poValue: 100, inAnd: false, inOr: false, groupScored: true },
+      { poValue: 5000, inAnd: false, inOr: false, groupScored: false },
+    ]);
+    expect(c).toEqual({ totalPoValue: 1000, and: { suppliers: 1, poValue: 700, poValuePct: 70 }, or: { suppliers: 2, poValue: 900, poValuePct: 90 } });
+  });
+});
+
+describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
+  let evaluator = "";
+  let divHead = "";
+  let periodId = 0;
+  let runId = 0;
+
+  const post = async (body: Record<string, unknown>, cookie = evaluator) => {
+    const res = await POST(req("/api/runs", { method: "POST", cookie, body }));
+    return { status: res.status, body: await res.json() };
+  };
+  const setAction = async (body: Record<string, unknown>, cookie = evaluator) => {
+    const res = await settings(req("/api/settings", { method: "POST", cookie, body }));
+    return { status: res.status, body: await res.json() };
+  };
+  const detail = async (id: number, cookie = evaluator) => GET(req(`/api/runs?run=${id}`, { cookie }));
+
+  /** Adds a PO dated `date` with one line worth `value`, and `receipts` GRPO lines dated `grDate`. */
+  async function purchase(vendor: string, poNo: string, date: string, value: number, receipts = 0, grDate = date, currency = "IDR", status = "Closed") {
+    const po = (await sql(
+      `insert into purchase_order (po_no, po_date, supplier_id, currency, doc_status, created_by, updated_by)
+       select $1, $2, id, $3, $4, 't', 't' from supplier where vendor_code = $5 returning id`,
+      [poNo, date, currency, status, vendor],
+    )).rows[0].id;
+    const line = (await sql(
+      `insert into po_line (purchase_order_id, line_no, item_id, qty, uom, line_total, created_by, updated_by)
+       select $1, 0, id, 100, 'PCS', $2, 't', 't' from item limit 1 returning id`,
+      [po, value],
+    )).rows[0].id;
+    if (receipts > 0) {
+      const gr = (await sql(
+        `insert into grpo (grpo_no, grpo_date, supplier_id, created_by, updated_by)
+         select $1, $2, id, 't', 't' from supplier where vendor_code = $3 returning id`,
+        [`GR-${poNo}`, grDate, vendor],
+      )).rows[0].id;
+      await sql(
+        `insert into grpo_line (grpo_id, line_no, po_line_id, qty, created_by, updated_by)
+         select $1, n, $2, 1, 't', 't' from generate_series(0, $3 - 1) n`,
+        [gr, line, receipts],
+      );
+    }
+  }
+
+  beforeAll(async () => {
+    await freshDatabase();
+    evaluator = await signIn(AS.evaluator);
+    divHead = await signIn(AS.divHead);
+    await sql(`insert into vendor_group (code, name, created_by, updated_by) values
+                 ('G10', 'V. Local Material', 't', 't'), ('G90', 'V. Import Timber', 't', 't')`);
+    await sql(`insert into supplier (vendor_code, name, vendor_group_id, created_by, updated_by)
+               select v.code, v.name, g.id, 't', 't' from (values
+                 ('VA', 'PT Alpha', 'G10'), ('VB', 'PT Beta', 'G10'), ('VC', 'PT Gamma', 'G10'),
+                 ('VD', 'PT Delta', 'G10'), ('VT', 'PT Timber', 'G90'), ('VQ', 'PT Quiet', 'G10')) v(code, name, grp)
+               join vendor_group g on g.code = v.grp`);
+    await sql(`insert into item (item_code, description, created_by, updated_by) values ('IT-1', 'Item', 't', 't')`);
+    // 2027-H1 = Jan to Jun 2027.
+    await purchase("VA", "PO-A1", "2027-02-01", 80_000_000, 12);                // AND and OR
+    await purchase("VB", "PO-B1", "2027-03-01", 60_000_000, 3);                 // OR only (few receipts)
+    await purchase("VC", "PO-C1", "2027-04-01", 5_000_000, 15);                 // OR only (small value)
+    await purchase("VD", "PO-D1", "2027-05-01", 10_000_000, 2);                 // out of scope
+    await purchase("VD", "PO-D2", "2027-05-02", 99_000_000, 0, "2027-05-02", "USD"); // USD: not counted (Q-05)
+    await purchase("VD", "PO-D3", "2027-05-03", 99_000_000, 0, "2027-05-03", "IDR", "Cancelled"); // cancelled: not counted
+    await purchase("VT", "PO-T1", "2027-02-10", 500_000_000, 20);               // Score off below
+    await purchase("VQ", "PO-Q1", "2026-12-20", 70_000_000, 11, "2027-01-05");  // PO before the period; receipts inside
+  });
+
+  it("refuses a run until the period's settings are approved, and only the evaluator runs", async () => {
+    const created = await setAction({ action: "createPeriod", code: "2027-H1" });
+    periodId = created.body.set.period.id;
+    const r = await post({ action: "create", periodId });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(/not approved yet/);
+
+    // Approve settings with test values for the open decisions, and Score off for G90.
+    const setId = created.body.set.id;
+    const p = JSON.parse(JSON.stringify(DEFAULT_PARAMETERS));
+    p.gradeBands = { A: 90, B: 80, C: 70, D: 60 };
+    p.calendar.workingWeek = "mon-fri";
+    expect((await setAction({ action: "saveParameters", setId, parameters: p })).status).toBe(200);
+    const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
+    await setAction({ action: "chooseVariant", setId, metric: "price", variantId: Number(price) });
+    const g90 = (await sql("select id from vendor_group where code = 'G90'")).rows[0].id;
+    await setAction({ action: "setVendorGroup", setId, vendorGroupId: Number(g90), show: true, score: false });
+    expect((await setAction({ action: "approve", setId }, divHead)).status).toBe(200);
+
+    for (const who of [AS.divHead, AS.buyer, AS.management, AS.admin]) {
+      expect((await post({ action: "create", periodId }, await signIn(who))).status).toBe(403);
+    }
+  });
+
+  it("a run computes scope for every supplier with activity in the period", async () => {
+    const r = await post({ action: "create", periodId });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    runId = r.body.runId;
+    const res = await detail(runId);
+    expect(res.status).toBe(200);
+    const d = await res.json();
+    expect(d.run).toMatchObject({ period: "2027-H1", version: 1, status: "draft", jobStatus: "done", scopeRule: "AND" });
+    const by = Object.fromEntries(d.suppliers.map((s: { vendorCode: string }) => [s.vendorCode, s]));
+    expect(Object.keys(by).sort()).toEqual(["VA", "VB", "VC", "VD", "VQ", "VT"]);
+    expect(by.VA).toMatchObject({ poValue: 80_000_000, grpoLines: 12, inAnd: true, inOr: true, inScope: true, reason: null });
+    expect(by.VB).toMatchObject({ inAnd: false, inOr: true, inScope: false, reason: "3 receipt lines, below 10" });
+    expect(by.VC).toMatchObject({ inAnd: false, inOr: true, reason: "PO value Rp 5.000.000 is below Rp 50.000.000" });
+    // USD and cancelled POs are not in the PO value.
+    expect(by.VD).toMatchObject({ poValue: 10_000_000, grpoLines: 2, inAnd: false, inOr: false });
+    // PO dated before the period: no PO value; its receipts in the period still count.
+    expect(by.VQ).toMatchObject({ poValue: 0, grpoLines: 11, inAnd: false, inOr: true, reason: "No PO value in the period" });
+    expect(by.VT).toMatchObject({ inAnd: false, inOr: false, reason: "Vendor group V. Import Timber: Score is switched off" });
+  });
+
+  // SPEC 5, slice 4 checks (on made-up data; the H1 2026 numbers need the real data, see TEST.md).
+  it("the comparison shows suppliers and PO value covered under AND and OR", async () => {
+    const d = await (await detail(runId)).json();
+    // Scored groups' PO value: 80 + 60 + 5 + 10 + 0 million = 155 million.
+    expect(d.comparison).toEqual({
+      totalPoValue: 155_000_000,
+      and: { suppliers: 1, poValue: 80_000_000, poValuePct: 51.6 },
+      or: { suppliers: 4, poValue: 145_000_000, poValuePct: 93.5 },
+    });
+    const onlyOr = d.suppliers.filter((s: { inAnd: boolean; inOr: boolean }) => s.inOr && !s.inAnd).map((s: { vendorCode: string }) => s.vendorCode).sort();
+    expect(onlyOr).toEqual(["VB", "VC", "VQ"]);
+  });
+
+  it("every out-of-scope supplier has a reason", async () => {
+    const d = await (await detail(runId)).json();
+    for (const rule of ["AND", "OR"] as const) {
+      const out = d.suppliers.filter((s: { inAnd: boolean; inOr: boolean }) => !(rule === "AND" ? s.inAnd : s.inOr));
+      expect(out.length).toBeGreaterThan(0);
+      for (const s of out) expect(s.reason, s.vendorCode).toMatch(/\S/);
+    }
+  });
+
+  it("non-IDR POs are listed as data issues of the run (Q-05)", async () => {
+    const d = await (await detail(runId)).json();
+    expect(d.issues).toHaveLength(1);
+    expect(d.issues[0]).toMatchObject({ type: "currency_not_converted", table: "purchase_order" });
+    expect(d.issues[0].message).toMatch(/PO-D2 \(VD\) is in USD/);
+  });
+
+  it("flipping AND / OR changes who is in scope, is audited, and only works on drafts", async () => {
+    expect((await post({ action: "setScopeRule", runId, rule: "XOR" })).status).toBe(400);
+    expect((await post({ action: "setScopeRule", runId, rule: "OR" })).status).toBe(200);
+    const d = await (await detail(runId)).json();
+    expect(d.run.scopeRule).toBe("OR");
+    expect(d.suppliers.filter((s: { inScope: boolean }) => s.inScope).length).toBe(4);
+    const a = (await sql("select before, after from audit_log where action = 'run.scope_rule'")).rows[0];
+    expect(a.before).toEqual({ scopeRule: "AND" });
+    expect(a.after).toEqual({ scopeRule: "OR", suppliersChanged: 3 });
+
+    await sql("update score_run set status = 'submitted', submitted_by = (select id from app_user limit 1), submitted_at = now() where id = $1", [runId]);
+    expect((await post({ action: "setScopeRule", runId, rule: "AND" })).status).toBe(409);
+    await sql("update score_run set status = 'draft', submitted_by = null, submitted_at = null where id = $1", [runId]);
+  });
+
+  it("the run keeps the settings it used: later settings changes do not reach it", async () => {
+    const before = await (await detail(runId)).json();
+    const approved = (await sql("select id from setting_set where status = 'approved'")).rows[0].id;
+    const draft = await setAction({ action: "newDraft", fromSetId: Number(approved) });
+    const p = draft.body.set.parameters;
+    p.scope.poValue.minIdr = 1;
+    expect((await setAction({ action: "saveParameters", setId: draft.body.set.id, parameters: p })).status).toBe(200);
+    const after = await (await detail(runId)).json();
+    expect(after.suppliers).toEqual(before.suppliers);
+    expect(after.run.settings.scope.poValue.minIdr).toBe(50_000_000);
+  });
+
+  it("a second run is version 2; the run log is audited", async () => {
+    const r = await post({ action: "create", periodId });
+    expect(r.status).toBe(201);
+    const list = await (await GET(req("/api/runs", { cookie: evaluator }))).json();
+    expect(list.runs.map((x: { version: number }) => x.version)).toEqual([2, 1]);
+    expect(list.periods).toEqual([{ id: periodId, code: "2027-H1", hasApprovedSettings: true }]);
+    const audit = (await sql("select after from audit_log where action = 'run.create' order by id")).rows;
+    expect(audit).toHaveLength(2);
+    expect(audit[0].after).toMatchObject({ period: "2027-H1", version: 1, suppliers: 6, inScopeAnd: 1, inScopeOr: 4, dataIssues: 1 });
+  });
+
+  it("viewers see locked runs only; draft runs answer 'does not exist' to them", async () => {
+    const buyer = await signIn(AS.buyer);
+    const list = await (await GET(req("/api/runs", { cookie: buyer }))).json();
+    expect(list.runs).toEqual([]);
+    expect(list.periods).toEqual([]);
+    expect((await detail(runId, buyer)).status).toBe(404);
+    expect((await detail(runId, divHead)).status).toBe(200);
+    expect((await GET(req("/api/runs"))).status).toBe(401);
+  });
+
+  it("a locked run cannot change its scope rule, even in the database", async () => {
+    const user = (await sql("select id from app_user where email = $1", [AS.divHead])).rows[0].id;
+    await sql(`update score_run set status = 'locked', submitted_by = $2, submitted_at = now(), approved_by = $2, locked_at = now() where id = $1`, [runId, user]);
+    expect((await post({ action: "setScopeRule", runId, rule: "AND" })).status).toBe(409);
+    await expect(sql("update supplier_score set in_scope = false where score_run_id = $1", [runId])).rejects.toThrow(/locked/);
+    const buyer = await signIn(AS.buyer);
+    expect((await detail(runId, buyer)).status).toBe(200);
+  });
+});

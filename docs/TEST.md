@@ -15,9 +15,9 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 3 | Changing draft settings does not change a locked run | | | | WOZ S2 (17 Dec, planned). Built so far: approved settings cannot change (app and database refuse it; automatic test), a run copies them as a snapshot (automatic test). Locked runs arrive in slice 8; check again then. Try: approve, then New draft from this, change a weight → the approved version still shows the old value |
 | 3 | Score off for a vendor group removes it from scoring; Show keeps it in lists | | | | WOZ: accepted with changes. Switches built, saved and audited (automatic test, local browser check). Their effect on scoring arrives with runs (slice 4); check again then |
 | 3 | A "listed supplier" flag rule marks that supplier's lines | | | | WOZ S2 (17 Dec, planned). Rule saved; Preview matches shows how many PO lines of the period it catches and which codes are not loaded (automatic test, local browser check). Flags on lines arrive with runs (slices 7 and 8) |
-| 4 | H1 2026, all groups: AND = 119 suppliers (73.1%); OR = 254 (97.6%) | | | | WOZ: accepted with changes |
-| 4 | The comparison lists the suppliers only OR adds | | | | |
-| 4 | Every out-of-scope supplier has a reason | | | | |
+| 4 | H1 2026, all groups: AND = 119 suppliers (73.1%); OR = 254 (97.6%) | | | | WOZ: accepted with changes. Cannot be checked yet: needs the real H1 2026 data (Q-11; the repository is public, so never in tests). Rules tested on made-up data (exact limits, switched-off tests, Score off, cancelled and USD POs, PO before the period). If the numbers differ, check Q-05 (currency) and Q-06 (date basis) first |
+| 4 | The comparison lists the suppliers only OR adds | | | | Automatic test and local browser check pass. Try: Runs and scope → Run → tab "Only OR adds" |
+| 4 | Every out-of-scope supplier has a reason | | | | Automatic test (AND and OR) and local browser check pass (231 rows, all with a reason; Download for Excel works) |
 | 5 | ASIATECH: line with no GRPO not counted; Delivery = 13 of 14 = 92.9 | | | | WOZ: accepted with changes |
 | 5 | 94% of qty by the due date fails; 95% passes | | | | |
 | 5 | A 16-day lead-time estimate is rounded up to 21 | | | | |
