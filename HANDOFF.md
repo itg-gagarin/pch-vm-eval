@@ -1,47 +1,70 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 14 Dec 2026 · Branch: claude/modest-fermi-m1dfua · Step: 4-5 (build and test) · Slice: 1 and 0b (database schema)
+Written: 15 Dec 2026, 01:25 UTC · Branch: claude/modest-fermi-m1dfua · Step: 4-5 (build and test) · Slice: 2, uploads with preview (slice 1 and the database also still in review)
 
 ## Where we are
-Slice 1 is built and in pull request 1. On the preview link you sign in with a dummy user (one per role, no password). The menu shows only the screens your role may open. The Admin adds users, changes roles and removes or restores users. Every change appears in the Audit trail with before and after. The plan was approved by the owner on 14 Dec 2026. The full database from `docs/ERD.md` v1.1 (migrations 0003 and 0004) is in place on Neon `dev`; no screen uses the new tables yet.
+Slices 1 and 2 are built and both sit in pull request 1, which has not been reviewed yet. On the preview link an evaluator opens "Upload and preview" and works through these steps:
+- pick the data type and download its template;
+- load a CSV file and preview it: every row is checked, and bad rows are listed with their spreadsheet row number;
+- save the clean rows, or discard the preview.
+
+The upload log lists every upload, saved or not. Loading the same file twice changes nothing.
 
 ## Done this session
-- Setup: starter kit, skeleton, CI, Vercel project `pch-vm-eval` (team `gagarin`), Neon project `integra-pch-vm` (Singapore; branch `dev` for preview, `main` for production), `main` branch, production builds only from `main`.
-- Slice 1 (F-10; REQ-022):
-  - users and roles: one role per user, from SPEC section 1;
-  - add-only audit trail, refused by the database if anyone tries to change or delete it;
-  - dummy login, refused in Vercel production;
-  - role check on every API (users, audit, uploads);
-  - screens: sign-in, home, users and roles, audit trail, and an upload placeholder (evaluators only).
-- 49 automatic tests pass. A browser walkthrough on a local copy passed 9 of 9 checks (buyer refused on upload; evaluator sees own audit; Admin edits users; last Admin protected; before / after shown).
-- Database from `docs/ERD.md`: 27 new tables with unique keys, allowed values, an index on every link, locked-run protection and insert-only import errors. Then optimized (ERD v1.1, migration 0004): run id on each line result, partial and query-shaped indexes, flags tied to their own run, period dates from the code, extra quantity checks. 22 schema tests. Access tables kept as slice 1 built them (differences listed in DECISIONS).
-- Vercel Preview and Development have `AUTH_PROVIDER=dev` and their own `AUTH_SECRET`. Production has neither.
+- Slice 2 (F-01; REQ-001 to REQ-006): uploads of suppliers, items, PO lines, GRPO receipts, lead times and holidays.
+- The preview checks each row for:
+  - missing columns;
+  - empty or badly written numbers and dates;
+  - unknown vendor or item codes (the app never creates codes);
+  - duplicates;
+  - PO or GRPO lines that disagree with each other;
+  - receipts on another supplier's PO;
+  - returns larger than the receipt.
+- The preview tries the real save and undoes it, so its new / changed / unchanged counts are exact.
+- Save is refused if the file differs from the one previewed.
+- Upload log with row errors. Saves, discards and rejected files are written to the audit trail.
+- Migration 0005 is applied to Neon `dev` by the preview build.
+- Tests: 96 automatic tests pass, CI is green, and a local browser walkthrough passed 17 of 17 checks.
+- Volume test, local only, 15,000 PO lines and 18,000 receipts: each preview and each save took under 0.6 s.
+- Fixed a slow receipt preview right after a big PO load (7.6 s down to 0.5 s) by refreshing database statistics after each save.
+- Pull request 1 title and description now cover slice 2.
 
 ## Not finished
-- Slice 1 checks in `docs/TEST.md` need a person to tick them on the preview link.
-- "Viewers see only locked runs": the rule is built and tested, but runs only exist from slice 4. Check again then.
-- Production: no `DATABASE_URL`, no login. The account owner sets production settings (CLAUDE.md section 5).
+- The slice 1 and slice 2 checks in `docs/TEST.md` still need a person to tick them on the preview link.
+- Speed with a full-size file has not been checked on Neon itself; only locally.
+- NCF export fallback: moved to slice 10, pending the owner's OK.
 
 ## Next steps (in order)
-1. Owner or key user: open the preview link, sign in as each role, tick the slice 1 rows in `docs/TEST.md`.
-2. Review pull request 1 (Level 3: a second Claude Code session plus the named reviewer), then merge.
-3. Owner: answer Q-02 (company login) and Q-17 (audit deletion); answer OPEN-1 to OPEN-4 and Q-01 to Q-19 before the engine slices.
-4. Owner: decide the access-table differences from the ERD, the SAP-amounts copy (DECISIONS, pending), and the two questions at the end of `docs/ERD.md` (several locked versions per period; several approved setting sets).
-5. Build slice 2 (uploads with preview) on the new tables.
+1. Kelvin: compare the upload columns (Upload screen, "Columns of this file") with the real SAP exports, and send one masked header row per file (Q-20). Adjust `api/_lib/uploads/templates.ts` if needed.
+2. Owner or key user: on the preview link, load made-up files in order (suppliers, items, PO lines, GRPO). Tick the slice 1 and 2 rows in `docs/TEST.md`.
+3. Review pull request 1 (Level 3: a second Claude Code session plus the named reviewer), then merge.
+4. Owner: answer Q-21 to Q-25 (below), Q-02 (company login), Q-17, and OPEN-1 to OPEN-4 / Q-01 before the engine slices.
+5. Build slice 3: settings, formula variants, vendor-group Show / Score switches, flag rules.
 
-## Decisions made
-- Dummy login until Q-02; add-only audit trail (pending Q-17); one role per user; signed session cookie (all in `docs/DECISIONS.md`, 14 Dec 2026).
+## Decisions made (all in `docs/DECISIONS.md`, 15 Dec 2026)
+- CSV only, no Excel library (pending owner).
+- The preview tries the save and undoes it; save checks that it gets the same file.
+- An empty optional cell keeps the value already saved (pending owner).
+- NCF export moved to slice 10 (pending owner).
+- Statistics are refreshed after each save.
+- The upload function may run up to 60 s.
 
 ## Open questions for the owner
-- Q-02 company login; Q-17 audit deletion; Q-16 whether Admin edits scoring settings.
-- All other SPEC open questions; whether 21 Dec 2026 holds (PLAN risks).
+- Q-20 upload column names (Kelvin).
+- Q-21 receipts without a PO are refused. Is that right?
+- Q-22 month-first dates from English Excel would be misread without warning.
+- Q-23 save the clean rows (as now), or refuse the whole file?
+- Q-24 lines deleted in SAP are never removed by an upload.
+- Q-25 should the Div. Head, management or Admin see the upload log on screen?
+- Still open from before: Q-02, Q-16, Q-17, the access-table differences from the ERD, the SAP amounts copy, and whether 21 Dec 2026 holds.
 
 ## Watch out
-- The dummy login must be gone before go-live. It is refused in production, but the real login has to exist first.
-- Vercel Hobby allows about 12 API functions (needs verification); slice 1 uses 5. See PLAN risks.
-- The repository is public by the owner's decision: never commit the Excel prototype, SAP or NCF exports, or any real data file.
-- The Vercel token for this cloud environment is a network secret in the "itg" environment settings, not in any file.
-- Vercel's build log shows two harmless TypeScript messages about type definitions while it converts `api/`.
-- Tests wipe the database in TEST_DATABASE_URL. Never point it at real data.
+- The dummy login must be replaced before go-live. It is refused in production already.
+- The repository is public: never commit the Excel prototype, SAP or NCF exports, or any real data file. Test files must be made up.
+- Uploads are capped at 4 MB (Vercel's limit is about 4.5 MB, needs verification). A period's PO file is about 1.3 MB in the template layout.
+- Vercel Hobby allows about 12 API functions (needs verification); the app uses 5.
+- Vercel's build log shows harmless TypeScript "type definition" messages.
+- Tests wipe the database in TEST_DATABASE_URL.
+- The Vercel token lives only in the "itg" cloud environment settings.
 
 ## Uncommitted work
 - none
