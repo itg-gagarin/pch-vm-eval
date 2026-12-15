@@ -18,9 +18,9 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 4 | H1 2026, all groups: AND = 119 suppliers (73.1%); OR = 254 (97.6%) | | | | WOZ: accepted with changes. Cannot be checked yet: needs the real H1 2026 data (Q-11; the repository is public, so never in tests). Rules tested on made-up data (exact limits, switched-off tests, Score off, cancelled and USD POs, PO before the period). If the numbers differ, check Q-05 (currency) and Q-06 (date basis) first |
 | 4 | The comparison lists the suppliers only OR adds | | | | Automatic test and local browser check pass. Try: Runs and scope → Run → tab "Only OR adds" |
 | 4 | Every out-of-scope supplier has a reason | | | | Automatic test (AND and OR) and local browser check pass (231 rows, all with a reason; Download for Excel works) |
-| 5 | ASIATECH: line with no GRPO not counted; Delivery = 13 of 14 = 92.9 | | | | WOZ: accepted with changes |
-| 5 | 94% of qty by the due date fails; 95% passes | | | | |
-| 5 | A 16-day lead-time estimate is rounded up to 21 | | | | |
+| 5 | ASIATECH: line with no GRPO not counted; Delivery = 13 of 14 = 92.9 | | | | WOZ: accepted with changes. Made-up twin passes (automatic test: 13 of 14 = 92.9, line without GRPO "not counted yet"). The real ASIATECH check needs H1 2026 data (Q-11). Try: Runs and scope → click a supplier → Delivery lines |
+| 5 | 94% of qty by the due date fails; 95% passes | | | | Automatic test passes (also 95% of 7 = 6.65) |
+| 5 | A 16-day lead-time estimate is rounded up to 21 | | | | Automatic tests pass (rule and in a run: item median 16 → 21). Drill-down shows the estimates used |
 | 6 | ASIATECH Quality = 50 | | | | WOZ: accepted |
 | 6 | KOHLER (on GRPO, no NCF): Quality 100, Responsiveness 100 | | | | WOZ: accepted |
 | 6 | No GRPO in period: Quality and Responsiveness n/a | | | | |

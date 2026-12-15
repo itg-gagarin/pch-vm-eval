@@ -3,6 +3,7 @@
 // suppliers only OR adds, the in-scope list, the out-of-scope list with reasons, and data issues.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Download, Lock, Pencil, Play, Send } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
 import { Message, PageHeader, num, when } from "@/components/page";
@@ -22,7 +23,24 @@ interface Side { suppliers: number; poValue: number; poValuePct: number | null }
 interface SupplierRow {
   supplierId: number; vendorCode: string; name: string; groupCode: string; groupName: string;
   poValue: number; grpoLines: number; inAnd: boolean; inOr: boolean; inScope: boolean; reason: string | null; groupScored: boolean;
+  delivery: number | null; deliveryCounted: number; deliveryWaiting: number; naReasons: Record<string, string>;
 }
+/** One line result of the drill-down (slice 5: Delivery). */
+interface DeliveryLine {
+  metric: string; status: "counted" | "not_counted_yet"; points: number | null;
+  poNo: string; lineNo: number; itemCode: string; poDate: string; requiredDate: string | null;
+  leadTimeDays: number | null; leadTimeSource: string; dueDate: string | null;
+  qtyOrdered: number; qtyByDue: number | null; pctByDue: number | null; reason?: string;
+  vendorCode?: string; name?: string;
+}
+interface Estimate { itemCode: string | null; poCount: number; medianDays: number; roundedDays: number }
+
+const SOURCE_LABELS: Record<string, string> = {
+  agreed_item: "agreed (item)", agreed_supplier: "agreed (supplier)", estimate_item: "estimate (item)",
+  estimate_supplier: "estimate (supplier)", none: "none",
+};
+const score = (v: number | null) => (v === null ? "n/a" : (Math.round(v * 10) / 10).toLocaleString("id-ID"));
+
 interface RunDetail {
   run: {
     id: number; period: string; version: number; status: Status; jobStatus: string; scopeRule: Rule; settingSetId: number;
@@ -70,6 +88,8 @@ export function RunScreen({ role }: { role: Role }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [openSupplier, setOpenSupplier] = useState<SupplierRow | null>(null);
+  const [waiting, setWaiting] = useState<DeliveryLine[] | null>(null);
 
   async function loadList(select?: number) {
     const r = await api<{ runs: RunListItem[]; periods: PeriodItem[] }>("/api/runs");
@@ -81,6 +101,7 @@ export function RunScreen({ role }: { role: Role }) {
   useEffect(() => { loadList().catch((e) => setError(e.message)); }, []);
   useEffect(() => {
     if (runId === null) { setDetail(null); return; }
+    setWaiting(null);
     api<RunDetail>(`/api/runs?run=${runId}`).then(setDetail).catch((e) => setError(e.message));
   }, [runId]);
 
@@ -89,7 +110,7 @@ export function RunScreen({ role }: { role: Role }) {
     try {
       const r = await api<{ runId: number }>("/api/runs", { method: "POST", body: { action: "create", periodId: Number(periodId) } });
       await loadList(r.runId);
-      setNotice("Run finished. Scope is computed; scores follow in the next releases.");
+      setNotice("Run finished: scope and Delivery are computed. Quality, Responsiveness and Price follow in the next releases.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -118,6 +139,7 @@ export function RunScreen({ role }: { role: Role }) {
       onlyOr: s.filter((x) => x.inOr && !x.inAnd),
       inScope: s.filter((x) => x.inScope),
       out: s.filter((x) => !x.inScope),
+      waitingCount: s.reduce((n, x) => n + (x.deliveryWaiting ?? 0), 0),
     };
   }, [detail]);
 
@@ -229,22 +251,42 @@ export function RunScreen({ role }: { role: Role }) {
             {detail.hiddenSuppliers > 0 && ` ${detail.hiddenSuppliers} suppliers of groups with Show off are counted but not listed.`}
           </p>
 
-          <Tabs defaultValue="onlyOr">
+          <Tabs defaultValue="in" onValueChange={(v) => {
+            if (v === "waiting" && waiting === null) {
+              api<{ lines: DeliveryLine[] }>(`/api/runs?run=${detail.run.id}&lines=not_counted_yet`).then((r) => setWaiting(r.lines)).catch((e) => setError(e.message));
+            }
+          }}>
             <TabsList className="flex h-auto flex-wrap">
-              <TabsTrigger value="onlyOr">Only OR adds ({lists.onlyOr.length})</TabsTrigger>
               <TabsTrigger value="in">In scope ({lists.inScope.length})</TabsTrigger>
+              <TabsTrigger value="onlyOr">Only OR adds ({lists.onlyOr.length})</TabsTrigger>
               <TabsTrigger value="out">Out of scope ({lists.out.length})</TabsTrigger>
+              <TabsTrigger value="waiting">Not counted yet ({num(lists.waitingCount)})</TabsTrigger>
               <TabsTrigger value="issues">Data issues ({detail.issues.length})</TabsTrigger>
             </TabsList>
             <TabsContent value="onlyOr">
-              <SupplierTable rows={lists.onlyOr} empty="OR adds no supplier to AND." caption="Suppliers that pass one test but not both: in scope under OR only." />
+              <SupplierTable onOpen={setOpenSupplier} rows={lists.onlyOr} empty="OR adds no supplier to AND." caption="Suppliers that pass one test but not both: in scope under OR only." />
             </TabsContent>
             <TabsContent value="in">
-              <SupplierTable rows={lists.inScope} empty="No supplier is in scope under this rule." caption={`In scope under ${detail.run.scopeRule}.`} />
+              <SupplierTable onOpen={setOpenSupplier} rows={lists.inScope} empty="No supplier is in scope under this rule." caption={`In scope under ${detail.run.scopeRule}.`} />
             </TabsContent>
             <TabsContent value="out">
-              <SupplierTable rows={lists.out} empty="Every listed supplier is in scope." caption={`Not scored under ${detail.run.scopeRule}, with the reason.`}
+              <SupplierTable onOpen={setOpenSupplier} rows={lists.out} empty="Every listed supplier is in scope." caption={`Not scored under ${detail.run.scopeRule}, with the reason.`}
                 action={<Button variant="outline" size="sm" disabled={lists.out.length === 0} onClick={() => downloadCsv(`${detail.run.period}_v${detail.run.version}`, lists.out, detail.run.scopeRule)}><Download /> Download for Excel</Button>} />
+            </TabsContent>
+            <TabsContent value="waiting">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Lines not counted yet</CardTitle>
+                  <CardDescription>
+                    PO lines due in the period that do not count for Delivery yet: no GRPO, the PO is not Closed, or there is no due date (SPEC 3.4). Run again after loading new data.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {waiting === null ? <p className="text-sm text-muted-foreground">Loading…</p> : waiting.length === 0 ? <p className="text-sm text-muted-foreground">Every line due in the period is counted.</p> : (
+                    <LineTable lines={waiting} withSupplier />
+                  )}
+                </CardContent>
+              </Card>
             </TabsContent>
             <TabsContent value="issues">
               <Card>
@@ -262,7 +304,82 @@ export function RunScreen({ role }: { role: Role }) {
           </Tabs>
         </>
       )}
+      {openSupplier && detail && <SupplierDialog runId={detail.run.id} supplier={openSupplier} onClose={() => setOpenSupplier(null)} />}
     </div>
+  );
+}
+
+/** Drill-down: one supplier's Delivery lines and the lead-time estimates the run used. */
+function SupplierDialog({ runId, supplier, onClose }: { runId: number; supplier: SupplierRow; onClose: () => void }) {
+  const [data, setData] = useState<{ lines: DeliveryLine[]; estimates: Estimate[] } | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<{ lines: DeliveryLine[]; estimates: Estimate[] }>(`/api/runs?run=${runId}&supplier=${supplier.supplierId}`).then(setData).catch((e) => setError(e.message));
+  }, [runId, supplier.supplierId]);
+  const delivery = data?.lines.filter((l) => l.metric === "delivery") ?? [];
+  const good = delivery.filter((l) => l.points === 1).length;
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-5xl">
+        <DialogHeader>
+          <DialogTitle>{supplier.name} <span className="font-mono text-sm font-normal text-muted-foreground">{supplier.vendorCode}</span></DialogTitle>
+          <DialogDescription>{supplier.groupName} · PO value {rp(supplier.poValue)} · {num(supplier.grpoLines)} receipt lines</DialogDescription>
+        </DialogHeader>
+        <Message kind="error">{error}</Message>
+        <div className="flex flex-wrap items-end gap-6">
+          <Stat label="Delivery" value={score(supplier.delivery)}
+            sub={supplier.delivery === null ? (supplier.naReasons.delivery ?? (supplier.inOr ? "" : "Not in scope")) : `${good} of ${supplier.deliveryCounted} lines on time and complete`} />
+          {supplier.deliveryWaiting > 0 && <Stat label="Not counted yet" value={num(supplier.deliveryWaiting)} sub="lines" />}
+        </div>
+        {data && data.estimates.length > 0 && (
+          <div className="space-y-1">
+            <h3 className="text-sm font-medium">Lead-time estimates used (no agreed lead time)</h3>
+            <p className="text-sm text-muted-foreground">
+              {data.estimates.map((e) => `${e.itemCode ?? "all items"}: median ${num(e.medianDays)} days over ${e.poCount} POs → ${e.roundedDays} days`).join(" · ")}
+            </p>
+          </div>
+        )}
+        {data === null ? <p className="text-sm text-muted-foreground">Loading…</p> : delivery.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No Delivery lines for this supplier in this run.</p>
+        ) : <LineTable lines={delivery} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function LineTable({ lines, withSupplier = false }: { lines: DeliveryLine[]; withSupplier?: boolean }) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          {withSupplier && <TableHead>Vendor</TableHead>}
+          <TableHead>PO</TableHead><TableHead>Item</TableHead><TableHead>PO date</TableHead><TableHead>Required</TableHead>
+          <TableHead>Lead time</TableHead><TableHead>Due</TableHead>
+          <TableHead className="text-right">Ordered</TableHead><TableHead className="text-right">By due</TableHead><TableHead>Result</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {lines.map((l, i) => (
+          <TableRow key={i}>
+            {withSupplier && <TableCell className="font-mono text-xs" title={l.name}>{l.vendorCode}</TableCell>}
+            <TableCell className="whitespace-nowrap">{l.poNo} <span className="text-muted-foreground">/{l.lineNo}</span></TableCell>
+            <TableCell className="font-mono text-xs">{l.itemCode}</TableCell>
+            <TableCell className="tabular-nums">{l.poDate}</TableCell>
+            <TableCell className="tabular-nums">{l.requiredDate ?? "–"}</TableCell>
+            <TableCell className="whitespace-nowrap">{l.leadTimeDays === null ? "–" : `${l.leadTimeDays} d`} <span className="text-xs text-muted-foreground">{SOURCE_LABELS[l.leadTimeSource] ?? l.leadTimeSource}</span></TableCell>
+            <TableCell className="tabular-nums">{l.dueDate ?? "–"}</TableCell>
+            <TableCell className="text-right tabular-nums">{num(l.qtyOrdered)}</TableCell>
+            <TableCell className="text-right tabular-nums">{l.qtyByDue === null ? "–" : `${num(l.qtyByDue)} (${num(l.pctByDue ?? 0)}%)`}</TableCell>
+            <TableCell className="whitespace-normal">
+              {l.status === "not_counted_yet"
+                ? <span className="text-amber-800">Not counted yet: {l.reason}</span>
+                : l.points === 1 ? <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">On time and complete</Badge>
+                : <Badge variant="outline" className="border-red-200 bg-red-50 text-red-700">Late or short</Badge>}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
@@ -280,7 +397,7 @@ function YesNo({ v }: { v: boolean }) {
   return v ? <span className="text-emerald-700">Yes</span> : <span className="text-muted-foreground">No</span>;
 }
 
-function SupplierTable({ rows, empty, caption, action }: { rows: SupplierRow[]; empty: string; caption: string; action?: ReactNode }) {
+function SupplierTable({ rows, empty, caption, action, onOpen }: { rows: SupplierRow[]; empty: string; caption: string; action?: ReactNode; onOpen: (r: SupplierRow) => void }) {
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
@@ -294,19 +411,24 @@ function SupplierTable({ rows, empty, caption, action }: { rows: SupplierRow[]; 
               <TableRow>
                 <TableHead>Vendor</TableHead><TableHead>Name</TableHead><TableHead>Vendor group</TableHead>
                 <TableHead className="text-right">PO value</TableHead><TableHead className="text-right">Receipt lines</TableHead>
-                <TableHead>AND</TableHead><TableHead>OR</TableHead><TableHead>Reason</TableHead>
+                <TableHead>AND</TableHead><TableHead>OR</TableHead><TableHead className="text-right">Delivery</TableHead><TableHead>Reason</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.map((r) => (
                 <TableRow key={r.supplierId}>
                   <TableCell className="font-mono text-xs">{r.vendorCode}</TableCell>
-                  <TableCell>{r.name}</TableCell>
+                  <TableCell>
+                    <button type="button" className="text-left underline-offset-4 hover:underline" onClick={() => onOpen(r)}>{r.name}</button>
+                  </TableCell>
                   <TableCell>{r.groupName}</TableCell>
                   <TableCell className="text-right tabular-nums">{rp(r.poValue)}</TableCell>
                   <TableCell className="text-right tabular-nums">{num(r.grpoLines)}</TableCell>
                   <TableCell><YesNo v={r.inAnd} /></TableCell>
                   <TableCell><YesNo v={r.inOr} /></TableCell>
+                  <TableCell className="text-right tabular-nums" title={r.delivery === null ? r.naReasons?.delivery : `${r.deliveryCounted} lines counted`}>
+                    {r.inOr ? score(r.delivery) : ""}
+                  </TableCell>
                   <TableCell className="max-w-sm text-sm whitespace-normal text-muted-foreground">{r.reason ?? ""}</TableCell>
                 </TableRow>
               ))}

@@ -179,9 +179,10 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
 
   it("non-IDR POs are listed as data issues of the run (Q-05)", async () => {
     const d = await (await detail(runId)).json();
-    expect(d.issues).toHaveLength(1);
-    expect(d.issues[0]).toMatchObject({ type: "currency_not_converted", table: "purchase_order" });
-    expect(d.issues[0].message).toMatch(/PO-D2 \(VD\) is in USD/);
+    const currency = d.issues.filter((i: { type: string }) => i.type === "currency_not_converted");
+    expect(currency).toHaveLength(1);
+    expect(currency[0]).toMatchObject({ table: "purchase_order" });
+    expect(currency[0].message).toMatch(/PO-D2 \(VD\) is in USD/);
   });
 
   it("flipping AND / OR changes who is in scope, is audited, and only works on drafts", async () => {
@@ -220,6 +221,7 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     const audit = (await sql("select after from audit_log where action = 'run.create' order by id")).rows;
     expect(audit).toHaveLength(2);
     expect(audit[0].after).toMatchObject({ period: "2027-H1", version: 1, suppliers: 6, inScopeAnd: 1, inScopeOr: 4, dataIssues: 1 });
+    expect(audit[0].after.delivery).toMatchObject({ lines: expect.any(Number) });
   });
 
   it("viewers see locked runs only; draft runs answer 'does not exist' to them", async () => {
