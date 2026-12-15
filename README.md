@@ -37,7 +37,7 @@ npm run db:migrate
 npm run dev
 ```
 
-Open http://localhost:5173 and sign in with a dummy user (one per role). Admin manages users under "Users and roles"; every change appears in "Audit trail". `npm run dev` serves both the screens (`src/`) and the API functions (`api/`) the way Vercel will.
+Open http://localhost:5173 and sign in with a dummy user (one per role). Admin manages users under "Users and roles"; every change appears in "Audit trail". The evaluator loads data under "Upload and preview": CSV files, in the order of the list (suppliers, items, PO lines, GRPO, lead times, holidays). Use made-up data only. `npm run dev` serves both the screens (`src/`) and the API functions (`api/`) the way Vercel will.
 
 Checks, the same ones the CI runs on every pull request:
 
@@ -56,6 +56,7 @@ Tests that need a database are skipped when `TEST_DATABASE_URL` is not set. The 
 |---|---|
 | `src/` | Screens (React + TypeScript, built by Vite) |
 | `api/` | API functions (Vercel Functions). Files starting with `_` are helpers, not endpoints |
+| `api/_lib/uploads/` | Upload templates (column names), CSV reading, row checks and the save. Change column names in `templates.ts` only |
 | `db/migrations/` | Database structure, one numbered SQL file per change (`npm run db:migrate`) |
 | `scripts/` | Command-line jobs (migrations now; feeds and long runs later, run by GitHub Actions) |
 | `tests/` | Automatic tests (`npm test`) |

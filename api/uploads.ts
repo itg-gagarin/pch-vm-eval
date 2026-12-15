@@ -1,14 +1,224 @@
-// /api/uploads (F-01; REQ-001 to REQ-006). The role check is in place now (slice 1);
-// the upload itself arrives in slice 2. Buyers have no access to data load; management may read.
-import { requirePermission } from "./_lib/auth.js";
-import { HttpError, handle } from "./_lib/http.js";
+// /api/uploads (F-01; REQ-001 to REQ-006): upload a CSV file, preview it, save the clean rows.
+//
+//   GET                  upload log, newest first (data.read: evaluator, Div. Head, management, Admin)
+//   GET ?id=123          one upload with all its row errors (data.read)
+//   POST action=preview  check the file, try the save and undo it, keep the result in the log (data.upload)
+//   POST action=save     save the clean rows of a previewed file as one batch (data.upload)
+//   POST action=discard  close a preview without saving (data.upload)
+//
+// One endpoint for all of this, to stay under the Vercel Hobby limit on functions (docs/PLAN.md).
+import { createHash } from "node:crypto";
+import type pg from "pg";
+import { requirePermission, type CurrentUser } from "./_lib/auth.js";
+import { inTransaction, writeAudit } from "./_lib/audit.js";
+import { getPool } from "./_lib/db.js";
+import { HttpError, handle, json, readJson } from "./_lib/http.js";
+import { MAX_FILE_CHARS, TEMPLATES, isDataType, type DataType } from "./_lib/uploads/templates.js";
+import { checkFile, type CheckResult, type RowError } from "./_lib/uploads/validate.js";
+import { saveRows, type TableCounts } from "./_lib/uploads/save.js";
+import type { NumberFormat } from "./_lib/uploads/parse.js";
+
+/** How many row errors one answer carries; the rest are in the log (GET ?id=). */
+const ERRORS_SHOWN = 200;
+const SAMPLE_ROWS = 10;
+const ERRORS_IN_DETAIL = 5000;
 
 export const GET = handle(async (request) => {
   await requirePermission(request, "data.read");
-  throw new HttpError(501, "The upload log arrives in slice 2.");
+  const url = new URL(request.url);
+  const db = getPool();
+  const id = url.searchParams.get("id");
+  if (id !== null) {
+    if (!/^\d+$/.test(id)) throw new HttpError(400, "The upload id must be a number.");
+    const b = await db.query(`${BATCH_SELECT} where b.id = $1 and b.deleted_at is null`, [id]);
+    if (!b.rows[0]) throw new HttpError(404, "This upload does not exist.");
+    const e = await db.query(
+      "select row_no, column_name, message from import_row_error where import_batch_id = $1 order by row_no, id limit $2",
+      [id, ERRORS_IN_DETAIL],
+    );
+    return json({ upload: b.rows[0], errors: e.rows.map(toError), errorsShown: e.rows.length });
+  }
+  const r = await db.query(`${BATCH_SELECT} where b.deleted_at is null order by b.started_at desc, b.id desc limit 100`);
+  return json({ uploads: r.rows });
 });
 
+const BATCH_SELECT = `
+  select b.id, b.channel, b.data_type, b.file_name, b.status, b.rows_total, b.rows_ok, b.rows_error,
+         b.started_at, b.finished_at, b.created_by, b.updated_by, b.summary
+    from import_batch b`;
+
+const toError = (r: { row_no: number; column_name: string | null; message: string }): RowError =>
+  ({ rowNo: r.row_no, column: r.column_name, message: r.message });
+
 export const POST = handle(async (request) => {
-  await requirePermission(request, "data.upload");
-  throw new HttpError(501, "Uploads arrive in slice 2.");
+  const user = await requirePermission(request, "data.upload");
+  const body = await readJson(request);
+  switch (body.action) {
+    case "preview": return preview(user, readFile(body));
+    case "save": return save(user, readFile(body), readBatchId(body));
+    case "discard": return discard(user, readBatchId(body));
+    default: throw new HttpError(400, 'Say what to do: action "preview", "save" or "discard".');
+  }
 });
+
+interface FileInput {
+  dataType: DataType;
+  fileName: string;
+  content: string;
+  numberFormat: NumberFormat | "auto";
+  sha256: string;
+}
+
+function readFile(body: Record<string, unknown>): FileInput {
+  const { dataType, fileName, content, numberFormat = "auto" } = body;
+  if (!isDataType(dataType)) throw new HttpError(400, `Choose what the file holds: ${Object.keys(TEMPLATES).join(", ")}.`);
+  if (typeof content !== "string") throw new HttpError(400, "The file content is missing.");
+  if (content.length > MAX_FILE_CHARS) {
+    throw new HttpError(413, "The file is larger than 4 MB. Split it (for example by month) and upload the parts one after another.");
+  }
+  if (numberFormat !== "auto" && numberFormat !== "id" && numberFormat !== "en") {
+    throw new HttpError(400, 'The number format must be "auto", "id" or "en".');
+  }
+  const name = typeof fileName === "string" && fileName.trim() ? fileName.trim().slice(0, 200) : "upload.csv";
+  // The fingerprint covers everything that changes the result, so save can prove it saves what was previewed.
+  const sha256 = createHash("sha256").update(`${dataType}\n${numberFormat}\n${content}`).digest("hex");
+  return { dataType, fileName: name, content, numberFormat, sha256 };
+}
+
+function readBatchId(body: Record<string, unknown>): number {
+  const id = Number(body.batchId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new HttpError(400, "Say which preview: batchId is missing.");
+  return id;
+}
+
+/** What the screen needs to show for a checked file. */
+function report(batchId: number, status: string, file: FileInput, check: CheckResult, tables: TableCounts) {
+  return {
+    batchId,
+    status,
+    dataType: file.dataType,
+    fileName: file.fileName,
+    delimiter: check.delimiter,
+    numberFormat: check.numberFormat,
+    missingColumns: check.missingColumns,
+    ignoredColumns: check.ignoredColumns,
+    rowsTotal: check.rowsTotal,
+    rowsOk: check.rows.length,
+    rowsError: check.rowsError,
+    tables,
+    errors: check.errors.slice(0, ERRORS_SHOWN),
+    errorsTotal: check.errors.length,
+    sample: check.rows.slice(0, SAMPLE_ROWS),
+  };
+}
+
+function summary(check: CheckResult, tables: TableCounts) {
+  return {
+    delimiter: check.delimiter,
+    numberFormat: check.numberFormat,
+    missingColumns: check.missingColumns,
+    ignoredColumns: check.ignoredColumns,
+    tables,
+  };
+}
+
+async function saveErrors(db: pg.ClientBase, batchId: number, errors: RowError[], user: string): Promise<void> {
+  if (errors.length === 0) return;
+  await db.query(
+    `insert into import_row_error (import_batch_id, row_no, column_name, message, created_by, updated_by)
+     select $1, t.row_no, t.col, t.msg, $5, $5 from unnest($2::int[], $3::text[], $4::text[]) as t(row_no, col, msg)`,
+    [batchId, errors.map((e) => e.rowNo), errors.map((e) => e.column), errors.map((e) => e.message), user],
+  );
+}
+
+/**
+ * Preview: check the file, then run the real save and undo it (a savepoint), so the counts of
+ * new / changed / unchanged rows are exact and any database rule fires now rather than at save.
+ * The batch and its row errors are kept, so every upload shows in the log, saved or not.
+ */
+async function preview(user: CurrentUser, file: FileInput) {
+  const out = await inTransaction(async (db) => {
+    const check = await checkFile(db, file.dataType, file.content, file.numberFormat);
+    const failed = check.missingColumns.length > 0 || check.rows.length === 0;
+    const b = await db.query(
+      `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by)
+       values ('upload', $1, $2, $3, $4, $5, $6, $7, case when $3 = 'failed' then now() end, $8, $8) returning id`,
+      [file.dataType, file.fileName, failed ? "failed" : "preview", check.rowsTotal, check.rows.length, check.rowsError, file.sha256, user.email],
+    );
+    const batchId = Number(b.rows[0].id);
+    await saveErrors(db, batchId, check.errors, user.email);
+
+    let tables: TableCounts = {};
+    if (!failed) {
+      await db.query("savepoint preview");
+      try {
+        tables = await saveRows(db, check, batchId, user.email);
+      } catch (err) {
+        // A database rule the checks did not foresee: show it now, so the save cannot fail later.
+        await db.query("rollback to savepoint preview");
+        const message = `The database refused the rows: ${(err as Error).message}. Tell the app builder; nothing was saved.`;
+        check.errors.unshift({ rowNo: 1, column: null, message });
+        await saveErrors(db, batchId, [check.errors[0]], user.email);
+        await db.query("update import_batch set status = 'failed', finished_at = now() where id = $1", [batchId]);
+        await db.query("update import_batch set summary = $2 where id = $1", [batchId, JSON.stringify(summary(check, {}))]);
+        return report(batchId, "failed", file, check, {});
+      }
+      await db.query("rollback to savepoint preview");
+    }
+    await db.query("update import_batch set summary = $2 where id = $1", [batchId, JSON.stringify(summary(check, tables))]);
+    if (failed) {
+      await writeAudit(db, user, { action: "upload.failed", entity: "import_batch", entityId: batchId, after: { dataType: file.dataType, fileName: file.fileName, missingColumns: check.missingColumns } });
+    }
+    return report(batchId, failed ? "failed" : "preview", file, check, tables);
+  });
+  // A file that cannot be saved at all (missing column, no clean rows) answers 422, with the full report.
+  return json(out, out.status === "failed" ? 422 : 200);
+}
+
+/** Save: the same file again, checked again; its clean rows are written as one batch. */
+async function save(user: CurrentUser, file: FileInput, batchId: number) {
+  const out = await inTransaction(async (db) => {
+    const b = await db.query(
+      "select status, data_type, file_sha256, rows_ok, rows_error, created_by from import_batch where id = $1 and deleted_at is null for update",
+      [batchId],
+    );
+    const batch = b.rows[0];
+    if (!batch) throw new HttpError(404, "This preview does not exist. Preview the file again.");
+    if (batch.status !== "preview") throw new HttpError(409, `This upload is already ${batch.status}. Preview the file again to load it.`);
+    if (batch.created_by !== user.email) throw new HttpError(403, "Only the person who previewed this file can save it.");
+    if (batch.file_sha256 !== file.sha256 || batch.data_type !== file.dataType) {
+      throw new HttpError(409, "This is not the file that was previewed (the file, its type or the number format changed). Preview it again.");
+    }
+
+    // Check again: the database may have changed since the preview (another upload, a feed).
+    const check = await checkFile(db, file.dataType, file.content, file.numberFormat);
+    if (check.rows.length !== batch.rows_ok || check.rowsError !== batch.rows_error) {
+      throw new HttpError(409, "The data in the app changed since this preview, so the result would differ. Preview the file again.");
+    }
+    const tables = await saveRows(db, check, batchId, user.email);
+    await db.query(
+      "update import_batch set status = 'saved', finished_at = now(), summary = $2, updated_by = $3 where id = $1",
+      [batchId, JSON.stringify(summary(check, tables)), user.email],
+    );
+    await writeAudit(db, user, {
+      action: "upload.save", entity: "import_batch", entityId: batchId,
+      before: { status: "preview" },
+      after: { status: "saved", dataType: file.dataType, fileName: file.fileName, rowsOk: check.rows.length, rowsError: check.rowsError, tables },
+    });
+    return report(batchId, "saved", file, check, tables);
+  });
+  return json(out);
+}
+
+async function discard(user: CurrentUser, batchId: number) {
+  await inTransaction(async (db) => {
+    const r = await db.query(
+      `update import_batch set status = 'discarded', finished_at = now(), updated_by = $2
+        where id = $1 and status = 'preview' and created_by = $2 and deleted_at is null returning id`,
+      [batchId, user.email],
+    );
+    if (!r.rows[0]) throw new HttpError(409, "Only an open preview of your own can be discarded.");
+    await writeAudit(db, user, { action: "upload.discard", entity: "import_batch", entityId: batchId, before: { status: "preview" }, after: { status: "discarded" } });
+  });
+  return json({ batchId, status: "discarded" });
+}

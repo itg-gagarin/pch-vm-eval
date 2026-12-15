@@ -49,3 +49,12 @@ tr.removed td { color: #9aa5b1; }
 tr.detail td { background: #f7f8fa; }
 .diff { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 pre { margin: 4px 0 0; white-space: pre-wrap; font-size: 0.8rem; }
+
+/* Slice 2: upload preview */
+h3 { font-size: 0.95rem; margin: 16px 0 4px; }
+table.narrow { width: auto; min-width: 360px; }
+.scroll { overflow-x: auto; }
+details { margin: 8px 0; }
+details summary { cursor: pointer; color: #2563eb; }
+button:disabled { opacity: 0.5; cursor: default; }
+.scroll td, .scroll th { white-space: nowrap; }

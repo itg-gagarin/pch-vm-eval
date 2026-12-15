@@ -1,6 +1,7 @@
 // Calls the app's API and turns errors into plain messages for the screen.
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  /** body: the full answer, for errors that still carry a result (a rejected upload's report). */
+  constructor(public status: number, message: string, public body: unknown = null) {
     super(message);
   }
 }
@@ -20,8 +21,9 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     /* not JSON */
   }
   if (!res.ok) {
-    const message = (data as { error?: string } | null)?.error ?? `The server answered ${res.status}.`;
-    throw new ApiError(res.status, message);
+    const message = (data as { error?: string } | null)?.error
+      ?? (res.status === 413 ? "The file is too large to send. Split it and upload the parts one after another." : `The server answered ${res.status}.`);
+    throw new ApiError(res.status, message, data);
   }
   return data as T;
 }

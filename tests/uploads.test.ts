@@ -1,34 +1,278 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { GET, POST } from "../api/uploads";
-import { AS, freshDatabase, req, signIn } from "./helpers";
+import { AS, freshDatabase, req, signIn, sql } from "./helpers";
 import { TEST_DATABASE_URL } from "./setup-db";
 
-// Slice 1 check: "A buyer cannot open the upload screen or call the upload API."
-describe.skipIf(!TEST_DATABASE_URL)("upload API role check (/api/uploads)", () => {
-  beforeAll(freshDatabase);
+// Slice 2 (F-01; REQ-001 to REQ-006). Every code and name below is made up.
 
-  it("a buyer cannot call the upload API (403), nor read the upload log", async () => {
-    const cookie = await signIn(AS.buyer);
-    expect((await POST(req("/api/uploads", { method: "POST", cookie, body: {} }))).status).toBe(403);
-    expect((await GET(req("/api/uploads", { cookie }))).status).toBe(403);
+type Report = {
+  batchId: number;
+  status: string;
+  rowsTotal: number;
+  rowsOk: number;
+  rowsError: number;
+  missingColumns: string[];
+  ignoredColumns: string[];
+  numberFormat: string;
+  tables: Record<string, { new: number; changed: number; unchanged: number }>;
+  errors: { rowNo: number; column: string | null; message: string }[];
+  sample: Record<string, unknown>[];
+  error?: string;
+};
+
+let cookie = "";
+
+async function call(body: Record<string, unknown>, who = cookie): Promise<{ status: number; body: Report }> {
+  const res = await POST(req("/api/uploads", { method: "POST", cookie: who, body }));
+  return { status: res.status, body: (await res.json()) as Report };
+}
+const preview = (dataType: string, content: string, numberFormat = "auto", fileName = `${dataType}.csv`) =>
+  call({ action: "preview", dataType, content, numberFormat, fileName });
+const saveFile = (batchId: number, dataType: string, content: string, numberFormat = "auto") =>
+  call({ action: "save", batchId, dataType, content, numberFormat, fileName: `${dataType}.csv` });
+
+/** Preview then save; fails the test if either step does not succeed. */
+async function load(dataType: string, content: string): Promise<Report> {
+  const p = await preview(dataType, content);
+  expect(p.status, JSON.stringify(p.body)).toBe(200);
+  const s = await saveFile(p.body.batchId, dataType, content);
+  expect(s.status, JSON.stringify(s.body)).toBe(200);
+  return s.body;
+}
+
+const count = async (table: string) => Number((await sql(`select count(*) from ${table}`)).rows[0].count);
+
+const SUPPLIERS = [
+  "vendor_code;name;vendor_group_code;vendor_group_name",
+  "VT001;PT Uji Satu;G10;Raw Material Local",
+  "VT002;PT Uji Dua;G20;Raw Material Import",
+].join("\n");
+
+const ITEMS = ["item_code;description;inventory_uom", "IT-01;Test resin;KG", "IT-02;Test bag;PCS"].join("\n");
+
+// Indonesian Excel style: ";" and 12.500.000,00
+const PO = [
+  "po_no;line_no;po_date;vendor_code;item_code;qty;uom;line_total;currency;doc_status;sap_doc_entry",
+  "PT-9001;0;05/01/2026;VT001;IT-01;1.000;KG;12.500.000,00;IDR;Open;501",
+  "PT-9001;1;05/01/2026;VT001;IT-02;250;PCS;1.250.000,50;IDR;Open;501",
+  "PT-9002;0;10/01/2026;VT002;IT-01;400,5;KG;3.000,00;usd;closed;",
+].join("\n");
+
+describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
+  beforeAll(async () => {
+    await freshDatabase();
+    cookie = await signIn(AS.evaluator);
   });
 
-  it("management may read but not upload; Div. Head and Admin cannot upload", async () => {
-    const m = await signIn(AS.management);
-    expect((await GET(req("/api/uploads", { cookie: m }))).status).toBe(501); // allowed; built in slice 2
-    expect((await POST(req("/api/uploads", { method: "POST", cookie: m, body: {} }))).status).toBe(403);
-    for (const who of [AS.divHead, AS.admin]) {
-      const c = await signIn(who);
-      expect((await POST(req("/api/uploads", { method: "POST", cookie: c, body: {} }))).status).toBe(403);
-    }
+  describe("who may use it", () => {
+    it("a buyer can neither upload nor read the log", async () => {
+      const b = await signIn(AS.buyer);
+      expect((await call({ action: "preview" }, b)).status).toBe(403);
+      expect((await GET(req("/api/uploads", { cookie: b }))).status).toBe(403);
+    });
+
+    it("management, Div. Head and Admin can read the log but not upload", async () => {
+      for (const who of [AS.management, AS.divHead, AS.admin]) {
+        const c = await signIn(who);
+        expect((await GET(req("/api/uploads", { cookie: c }))).status).toBe(200);
+        expect((await call({ action: "preview" }, c)).status).toBe(403);
+      }
+    });
+
+    it("nobody signed in: 401", async () => {
+      expect((await call({ action: "preview" }, "")).status).toBe(401);
+    });
   });
 
-  it("the evaluator passes the role check (upload itself comes in slice 2)", async () => {
-    const cookie = await signIn(AS.evaluator);
-    expect((await POST(req("/api/uploads", { method: "POST", cookie, body: {} }))).status).toBe(501);
+  it("done when: a file with a missing column is rejected in the preview, with the column named", async () => {
+    const r = await preview("supplier", "vendor_code;name;vendor_group_code\nVT009;PT X;G10");
+    expect(r.status).toBe(422);
+    expect(r.body.status).toBe("failed");
+    expect(r.body.missingColumns).toEqual(["vendor_group_name"]);
+    expect(r.body.errors[0].message).toContain('"vendor_group_name"');
+    expect(await count("supplier")).toBe(0);
   });
 
-  it("nobody signed in: 401", async () => {
-    expect((await POST(req("/api/uploads", { method: "POST", body: {} }))).status).toBe(401);
+  it("a preview changes no data, and shows exactly what a save would do", async () => {
+    const p = await preview("supplier", SUPPLIERS);
+    expect(p.status).toBe(200);
+    expect(p.body).toMatchObject({ status: "preview", rowsTotal: 2, rowsOk: 2, rowsError: 0 });
+    expect(p.body.tables.supplier).toEqual({ new: 2, changed: 0, unchanged: 0 });
+    expect(p.body.tables.vendor_group).toEqual({ new: 2, changed: 0, unchanged: 0 });
+    expect(await count("supplier")).toBe(0);
+    expect(await count("vendor_group")).toBe(0);
+
+    const s = await saveFile(p.body.batchId, "supplier", SUPPLIERS);
+    expect(s.status).toBe(200);
+    expect(s.body.tables.supplier).toEqual({ new: 2, changed: 0, unchanged: 0 });
+    const groups = await sql("select code, country_type from vendor_group order by code");
+    expect(groups.rows).toEqual([{ code: "G10", country_type: "Local" }, { code: "G20", country_type: "Import" }]);
+  });
+
+  it("save is refused for a file that differs from the preview (409), and for a closed preview", async () => {
+    const p = await preview("item", ITEMS);
+    const changed = await saveFile(p.body.batchId, "item", ITEMS + "\nIT-03;Sneaked in;KG");
+    expect(changed.status).toBe(409);
+    expect(await count("item")).toBe(0);
+    const other = await saveFile(p.body.batchId, "item", ITEMS, "en");
+    expect(other.status).toBe(409); // number format changed
+    expect((await saveFile(p.body.batchId, "item", ITEMS)).status).toBe(200);
+    expect((await saveFile(p.body.batchId, "item", ITEMS)).status).toBe(409); // already saved
+    expect(await count("item")).toBe(2);
+  });
+
+  it("reads Indonesian numbers and day-first dates, and normalises status and currency", async () => {
+    const r = await load("po", PO);
+    expect(r.numberFormat).toBe("id");
+    expect(r.tables.purchase_order).toEqual({ new: 2, changed: 0, unchanged: 0 });
+    expect(r.tables.po_line).toEqual({ new: 3, changed: 0, unchanged: 0 });
+    const lines = await sql(
+      `select po.po_no, po.po_date::text, po.currency, po.doc_status, po.sap_doc_entry, pl.line_no, pl.qty::text, pl.line_total::text
+         from po_line pl join purchase_order po on po.id = pl.purchase_order_id order by po.po_no, pl.line_no`,
+    );
+    expect(lines.rows[0]).toMatchObject({ po_no: "PT-9001", po_date: "2026-01-05", qty: "1000.0000", line_total: "12500000.0000", sap_doc_entry: 501 });
+    expect(lines.rows[2]).toMatchObject({ po_no: "PT-9002", currency: "USD", doc_status: "Closed", qty: "400.5000", sap_doc_entry: null });
+  });
+
+  it("done when: loading the same PO file twice leaves the row count and values unchanged", async () => {
+    const snapshot = () => sql("select po_line.*, purchase_order.updated_at as po_updated from po_line join purchase_order on purchase_order.id = purchase_order_id order by po_line.id");
+    const before = await snapshot();
+    const r = await load("po", PO);
+    expect(r.tables.po_line).toEqual({ new: 0, changed: 0, unchanged: 3 });
+    expect(r.tables.purchase_order).toEqual({ new: 0, changed: 0, unchanged: 2 });
+    const after = await snapshot();
+    expect(after.rows).toEqual(before.rows); // same rows, same values, not even updated_at moved
+  });
+
+  it("a changed value is updated in place, and an empty optional cell keeps the saved SAP DocEntry", async () => {
+    const changed = PO.replace("12.500.000,00", "13.000.000,00").replace(/;501$/gm, ";");
+    const r = await load("po", changed);
+    expect(r.tables.po_line).toEqual({ new: 0, changed: 1, unchanged: 2 });
+    const row = await sql("select line_total::text, sap_doc_entry from po_line join purchase_order po on po.id = purchase_order_id where po_no = 'PT-9001' and line_no = 0");
+    expect(row.rows[0]).toEqual({ line_total: "13000000.0000", sap_doc_entry: 501 });
+    expect(await count("po_line")).toBe(3);
+  });
+
+  it("done when: rows with an unknown vendor code or a bad date are listed in the preview and not saved", async () => {
+    const file = [
+      "po_no;line_no;po_date;vendor_code;item_code;qty;uom;line_total;currency;doc_status",
+      "PT-9100;0;12/02/2026;VT001;IT-01;10;KG;100,00;IDR;Open",
+      "PT-9101;0;12/02/2026;NOPE-1;IT-01;10;KG;100,00;IDR;Open",
+      "PT-9102;0;31/02/2026;VT001;IT-01;10;KG;100,00;IDR;Open",
+      "PT-9103;0;12/02/2026;VT001;IT-99;12.5;KG;100,00;IDR;Maybe",
+    ].join("\n");
+    const p = await preview("po", file);
+    expect(p.body).toMatchObject({ rowsTotal: 4, rowsOk: 1, rowsError: 3 });
+    const at = (row: number) => p.body.errors.filter((e) => e.rowNo === row).map((e) => `${e.column}: ${e.message}`);
+    expect(at(3).join()).toContain('vendor_code: Unknown vendor code "NOPE-1"');
+    expect(at(4).join()).toContain('po_date: "31/02/2026" is not a valid date');
+    expect(at(5)).toHaveLength(3); // number written the English way, unknown item and a bad status: all listed
+    await saveFile(p.body.batchId, "po", file);
+    const saved = await sql("select po_no from purchase_order where po_no like 'PT-91%' order by po_no");
+    expect(saved.rows.map((x) => x.po_no)).toEqual(["PT-9100"]);
+    const stored = await sql("select row_no, column_name from import_row_error where import_batch_id = $1 order by row_no, id", [p.body.batchId]);
+    expect(stored.rows.map((x) => x.row_no)).toEqual([3, 4, 5, 5, 5]);
+  });
+
+  it("duplicate keys and PO lines that disagree on the PO's own fields are errors on every row concerned", async () => {
+    const file = [
+      "po_no;line_no;po_date;vendor_code;item_code;qty;uom;line_total;currency;doc_status",
+      "PT-9200;0;12/02/2026;VT001;IT-01;10;KG;100;IDR;Open",
+      "PT-9200;0;12/02/2026;VT001;IT-02;10;PCS;100;IDR;Open",
+      "PT-9201;0;12/02/2026;VT001;IT-01;10;KG;100;IDR;Open",
+      "PT-9201;1;13/02/2026;VT002;IT-01;10;KG;100;IDR;Open",
+      "PT-9202;0;12/02/2026;VT001;IT-01;10;KG;100;IDR;Open",
+    ].join("\n");
+    const p = await preview("po", file);
+    expect(p.body.rowsOk).toBe(1);
+    expect(p.body.errors.find((e) => e.rowNo === 2)?.message).toContain("Same po_no + line_no as row 3");
+    expect(p.body.errors.find((e) => e.rowNo === 4)?.message).toContain("PO PT-9201 has different po_date, vendor_code");
+    await call({ action: "discard", batchId: p.body.batchId });
+  });
+
+  it("a missing column with the wrong file type, extra columns and a file with only bad rows", async () => {
+    const wrong = await preview("grpo", PO);
+    expect(wrong.status).toBe(422);
+    expect(wrong.body.missingColumns).toContain("grpo_no");
+    const extra = await preview("holiday", "date;name;remarks\n01/01/2026;Tahun Baru;x");
+    expect(extra.body.ignoredColumns).toEqual(["remarks"]);
+    const allBad = await preview("holiday", "date;name\n32/01/2026;Bad day");
+    expect(allBad.status).toBe(422);
+    expect(allBad.body.rowsOk).toBe(0);
+  });
+
+  describe("receipts, lead times and holidays", () => {
+    const GRPO = [
+      "grpo_no,line_no,grpo_date,vendor_code,po_no,po_line_no,qty,returned_qty",
+      "GT-7001,0,2026-01-20,VT001,PT-9001,0,400,10",
+      "GT-7001,1,2026-01-20,VT001,PT-9001,1,250,",
+      "GT-7002,0,2026-01-21,VT001,PT-9002,0,400.5,0",
+      "GT-7003,0,2026-01-22,VT001,PT-9001,7,5,0",
+      "GT-7004,0,2026-01-22,VT001,PT-9001,0,5,6",
+    ].join("\n");
+
+    it("checks the PO line exists, belongs to the same supplier, and returns are not more than receipts", async () => {
+      const p = await preview("grpo", GRPO);
+      expect(p.body.numberFormat).toBe("en");
+      expect(p.body.rowsOk).toBe(2);
+      const msg = (row: number) => p.body.errors.filter((e) => e.rowNo === row).map((e) => e.message).join(" | ");
+      expect(msg(4)).toContain("PO PT-9002 belongs to supplier VT002, not VT001");
+      expect(msg(5)).toContain("PO PT-9001 line 7 is not loaded");
+      expect(msg(6)).toContain("returned quantity is more than the received quantity");
+      const s = await saveFile(p.body.batchId, "grpo", GRPO);
+      expect(s.body.tables).toEqual({ grpo: { new: 1, changed: 0, unchanged: 0 }, grpo_line: { new: 2, changed: 0, unchanged: 0 } });
+      const lines = await sql("select line_no, returned_qty::text from grpo_line order by line_no");
+      expect(lines.rows).toEqual([{ line_no: 0, returned_qty: "10.0000" }, { line_no: 1, returned_qty: "0.0000" }]);
+    });
+
+    it("a receipt file without a returned_qty column keeps the returned quantities already saved", async () => {
+      const file = "grpo_no,line_no,grpo_date,vendor_code,po_no,po_line_no,qty\nGT-7001,0,2026-01-20,VT001,PT-9001,0,400";
+      const r = await load("grpo", file);
+      expect(r.tables.grpo_line).toEqual({ new: 0, changed: 0, unchanged: 1 });
+      expect((await sql("select returned_qty::text from grpo_line where line_no = 0")).rows[0].returned_qty).toBe("10.0000");
+    });
+
+    it("lead times: an empty item code means all items of the supplier; reloading changes nothing", async () => {
+      const file = "vendor_code;item_code;lead_time_days;valid_from\nVT001;;14;01/01/2026\nVT001;IT-01;7;01/01/2026\nVT002;IT-01;0;01/01/2026";
+      const p = await preview("lead_time", file);
+      expect(p.body.errors.map((e) => e.message)).toEqual(["The lead time must be at least 1 day."]);
+      await saveFile(p.body.batchId, "lead_time", file);
+      expect((await sql("select count(*) from lead_time where item_id is null")).rows[0].count).toBe("1");
+      const again = await preview("lead_time", file);
+      expect(again.body.tables.lead_time).toEqual({ new: 0, changed: 0, unchanged: 2 });
+    });
+
+    it("holidays", async () => {
+      const r = await load("holiday", "date;name\n01/01/2026;Tahun Baru\n2026-03-20;Hari Raya");
+      expect(r.tables.holiday).toEqual({ new: 2, changed: 0, unchanged: 0 });
+    });
+  });
+
+  it("done when: every upload appears in the upload log, saved or not, with its errors", async () => {
+    const res = await GET(req("/api/uploads", { cookie }));
+    const log = (await res.json()) as { uploads: { id: string; status: string; data_type: string; created_by: string; rows_error: number }[] };
+    const batches = Number((await sql("select count(*) from import_batch")).rows[0].count);
+    expect(log.uploads).toHaveLength(batches);
+    expect(new Set(log.uploads.map((u) => u.status))).toEqual(new Set(["failed", "preview", "saved", "discarded"]));
+    expect(log.uploads.every((u) => u.created_by === AS.evaluator)).toBe(true);
+
+    const failed = log.uploads.find((u) => u.status === "failed")!;
+    const detail = await (await GET(req(`/api/uploads?id=${failed.id}`, { cookie }))).json();
+    expect(detail.errors.length).toBeGreaterThan(0);
+  });
+
+  it("every save and discard writes an audit entry", async () => {
+    const a = await sql("select action, count(*)::int as n from audit_log where entity = 'import_batch' group by action order by action");
+    const by = Object.fromEntries(a.rows.map((r) => [r.action, r.n]));
+    const saved = Number((await sql("select count(*) from import_batch where status = 'saved'")).rows[0].count);
+    expect(by["upload.save"]).toBe(saved);
+    expect(by["upload.discard"]).toBe(1);
+    expect(by["upload.failed"]).toBeGreaterThan(0);
+  });
+
+  it("only an open preview of your own can be discarded", async () => {
+    const saved = (await sql("select id from import_batch where status = 'saved' limit 1")).rows[0].id;
+    expect((await call({ action: "discard", batchId: Number(saved) })).status).toBe(409);
+    expect((await call({ action: "explode" })).status).toBe(400);
   });
 });

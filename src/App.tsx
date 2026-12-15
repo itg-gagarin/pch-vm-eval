@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
-import { ROLE_LABELS, type Role } from "../api/_lib/permissions";
+import { ROLE_LABELS, can, type Role } from "../api/_lib/permissions";
 import { canOpen, screensFor } from "./screens";
 import { LoginScreen, type LoginInfo } from "./screens/LoginScreen";
 import { HomeScreen } from "./screens/HomeScreen";
@@ -76,7 +76,7 @@ export function App() {
         ) : route === "audit" ? (
           <AuditScreen />
         ) : route === "upload" ? (
-          <UploadScreen />
+          <UploadScreen canUpload={can(user.role, "data.upload")} />
         ) : (
           <HomeScreen user={user} />
         )}

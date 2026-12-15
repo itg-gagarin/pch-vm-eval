@@ -1,0 +1,126 @@
+// Upload templates (F-01; REQ-001 to REQ-004): one CSV layout per data type.
+// Shared by the API (to check files) and the Upload screen (help text, template download).
+//
+// The column names are this app's own, chosen so a user can map a SAP export onto them.
+// They still need confirming with the key user against real SAP B1 exports (docs/SPEC.md Q-20).
+// Change them here only: the checks, the screen and the template download all read this file.
+
+export const DATA_TYPES = ["supplier", "item", "po", "grpo", "lead_time", "holiday"] as const;
+export type DataType = (typeof DATA_TYPES)[number];
+
+export function isDataType(v: unknown): v is DataType {
+  return typeof v === "string" && (DATA_TYPES as readonly string[]).includes(v);
+}
+
+/** text: any text. int: whole number. number: decimal number. date: a calendar date. */
+export type ColumnKind = "text" | "int" | "number" | "date";
+
+export interface Column {
+  name: string;
+  required: boolean;
+  kind: ColumnKind;
+  help: string;
+  example: string;
+}
+
+export interface Template {
+  label: string;
+  /** Load order and what the file replaces, in plain words. */
+  help: string;
+  columns: Column[];
+}
+
+const col = (name: string, required: boolean, kind: ColumnKind, help: string, example: string): Column => ({
+  name, required, kind, help, example,
+});
+
+export const TEMPLATES: Record<DataType, Template> = {
+  supplier: {
+    label: "Suppliers",
+    help: "Load first. One row per supplier. Codes come from SAP; the app never creates its own codes.",
+    columns: [
+      col("vendor_code", true, "text", "SAP vendor code (CardCode)", "V00123"),
+      col("name", true, "text", "Supplier name", "PT Contoh Abadi"),
+      col("vendor_group_code", true, "text", "SAP vendor group code", "101"),
+      col("vendor_group_name", true, "text", "SAP vendor group name. A name with \"Import\" makes the group Import, otherwise Local.", "Raw Material Import"),
+    ],
+  },
+  item: {
+    label: "Items",
+    help: "Load before PO lines. One row per item.",
+    columns: [
+      col("item_code", true, "text", "SAP item code (ItemCode)", "RM-0001"),
+      col("description", true, "text", "Item description", "Resin A 25 kg"),
+      col("inventory_uom", false, "text", "Inventory unit of measure", "KG"),
+      col("item_group", false, "text", "SAP item group", "Resin"),
+    ],
+  },
+  po: {
+    label: "PO lines",
+    help: "Load after suppliers and items. One row per PO line; the PO's own fields repeat on each of its lines and must agree.",
+    columns: [
+      col("po_no", true, "text", "PO number (SAP DocNum)", "4500012345"),
+      col("line_no", true, "int", "Line number in the PO (SAP LineNum, may start at 0)", "0"),
+      col("po_date", true, "date", "PO date", "05/01/2026"),
+      col("vendor_code", true, "text", "Supplier's SAP vendor code; must already be loaded", "V00123"),
+      col("item_code", true, "text", "SAP item code; must already be loaded", "RM-0001"),
+      col("qty", true, "number", "Ordered quantity", "1.000"),
+      col("uom", true, "text", "Unit of measure of the line", "KG"),
+      col("line_total", true, "number", "Line amount in the PO currency", "12.500.000,00"),
+      col("currency", true, "text", "PO currency, 3 letters", "IDR"),
+      col("doc_status", true, "text", "PO status: Open, Closed or Cancelled", "Open"),
+      col("line_status", false, "text", "Line status: Open or Closed", "Closed"),
+      col("required_date", false, "date", "Delivery date asked on the line", "20/01/2026"),
+      col("sap_doc_entry", false, "int", "SAP DocEntry of the PO, if the export has it", "10234"),
+    ],
+  },
+  grpo: {
+    label: "GRPO receipts",
+    help: "Load after the PO lines they receive. One row per receipt line.",
+    columns: [
+      col("grpo_no", true, "text", "GRPO number (SAP DocNum)", "5000001234"),
+      col("line_no", true, "int", "Line number in the GRPO", "0"),
+      col("grpo_date", true, "date", "Receipt date", "18/01/2026"),
+      col("vendor_code", true, "text", "Supplier's SAP vendor code; must match the PO's supplier", "V00123"),
+      col("po_no", true, "text", "PO number this line receives; must already be loaded", "4500012345"),
+      col("po_line_no", true, "int", "PO line number this line receives", "0"),
+      col("qty", true, "number", "Received quantity", "400"),
+      col("returned_qty", false, "number", "Quantity returned to the supplier (empty = 0)", "0"),
+      col("sap_doc_entry", false, "int", "SAP DocEntry of the GRPO, if the export has it", "20456"),
+    ],
+  },
+  lead_time: {
+    label: "Lead times",
+    help: "Load after suppliers and items. Leave item_code empty for a lead time that covers all the supplier's items.",
+    columns: [
+      col("vendor_code", true, "text", "Supplier's SAP vendor code", "V00123"),
+      col("item_code", false, "text", "SAP item code, or empty for all items", "RM-0001"),
+      col("lead_time_days", true, "int", "Agreed lead time in days, more than 0", "14"),
+      col("valid_from", true, "date", "First day this lead time applies", "01/01/2026"),
+    ],
+  },
+  holiday: {
+    label: "Holidays",
+    help: "Public and company holidays, used to count working days. Load any time.",
+    columns: [
+      col("date", true, "date", "Holiday date", "01/01/2026"),
+      col("name", true, "text", "Holiday name", "Tahun Baru"),
+    ],
+  },
+};
+
+/** The order the screen suggests, because later files look up codes from earlier ones. */
+export const LOAD_ORDER: DataType[] = ["supplier", "item", "po", "grpo", "lead_time", "holiday"];
+
+/** Biggest file accepted, in characters. Vercel refuses request bodies above about 4.5 MB. */
+export const MAX_FILE_CHARS = 4_000_000;
+
+/** Header line for the template download: column names only, never sample data. */
+export function templateHeader(type: DataType, delimiter: ";" | ","): string {
+  return TEMPLATES[type].columns.map((c) => c.name).join(delimiter) + "\r\n";
+}
+
+/** Turns a header cell into a column name: "Vendor Code" and "vendor_code" both match. */
+export function normalizeHeader(h: string): string {
+  return h.trim().toLowerCase().replace(/[\s-]+/g, "_");
+}

@@ -5,13 +5,13 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 
 | Slice | Check (from SPEC.md) | Result (pass/fail) | Tested by | Date | Notes |
 |---|---|---|---|---|---|
-| 1 | A buyer cannot open the upload screen or call the upload API | | | | Automatic tests pass (uploads, screens). Upload screen itself is a placeholder until slice 2 |
+| 1 | A buyer cannot open the upload screen or call the upload API | | | | Automatic tests pass (uploads, screens). Local browser check passes (slice 2) |
 | 1 | A buyer or management viewer sees only locked runs | | | | Rule built and tested; runs appear in slice 4, check again then |
 | 1 | Every save writes an audit entry with user, time, before and after | | | | Automatic test passes (users). Try on preview: Admin changes a role, then Audit trail → Before / after |
-| 2 | A file with a missing column is rejected in the preview, with the column named | | | | WOZ S2 (17 Dec, planned) |
-| 2 | Rows with an unknown vendor code or a bad date are listed and not saved | | | | |
-| 2 | Loading the same PO file twice changes nothing | | | | |
-| 2 | Every upload appears in the upload log | | | | |
+| 2 | A file with a missing column is rejected in the preview, with the column named | | | | WOZ S2 (17 Dec, planned). Automatic test and local browser check pass. Try: PO lines file without `doc_status` → "File rejected", "Missing column: doc_status" |
+| 2 | Rows with an unknown vendor code or a bad date are listed and not saved | | | | Automatic test and local browser check pass. Try: a PO line with vendor `NOPE-1` and one dated 31/02/2026 → both listed with their row number; Save keeps the others only | |
+| 2 | Loading the same PO file twice changes nothing | | | | Automatic test (row count, values and update times identical) and local browser check pass. Try: preview the same file again → PO lines all "Unchanged" | |
+| 2 | Every upload appears in the upload log | | | | Automatic test and local browser check pass: saved, rejected, discarded and open previews all listed, with their row errors | |
 | 3 | Changing draft settings does not change a locked run | | | | WOZ S2 (17 Dec, planned) |
 | 3 | Score off for a vendor group removes it from scoring; Show keeps it in lists | | | | WOZ: accepted with changes |
 | 3 | A "listed supplier" flag rule marks that supplier's lines | | | | WOZ S2 (17 Dec, planned) |

@@ -1,0 +1,233 @@
+// Writes the clean rows of a file into the data tables (F-01; REQ-003, REQ-004).
+//
+// Every write is an "upsert by key": a new key is added, a known key is updated only if a
+// value really changed, and an identical row is left alone. So loading the same file twice
+// changes nothing (SPEC 3.1). The counts that come back feed the preview and the upload log.
+//
+// Optional columns: when the file has no such column, or the cell is empty, the value
+// already saved is kept (a SAP DocEntry from a feed is never wiped by a plain upload).
+// The one exception is returned_qty: when the file has that column, an empty cell means 0.
+import type pg from "pg";
+import type { DataType } from "./templates.js";
+import type { CheckResult, Row, Value } from "./validate.js";
+
+export interface TableCount {
+  new: number;
+  changed: number;
+  unchanged: number;
+}
+export type TableCounts = Record<string, TableCount>;
+
+interface Ctx {
+  db: pg.ClientBase;
+  batchId: number;
+  user: string;
+}
+
+/** Writes check.rows (the rows with no error). Call inside a transaction. */
+export async function saveRows(db: pg.ClientBase, check: CheckResult, batchId: number, user: string): Promise<TableCounts> {
+  const ctx: Ctx = { db, batchId, user };
+  const rows = check.rows;
+  if (rows.length === 0) return {};
+  const writers: Record<DataType, () => Promise<TableCounts>> = {
+    supplier: () => saveSuppliers(ctx, rows),
+    item: () => saveItems(ctx, rows),
+    po: () => savePurchaseOrders(ctx, rows),
+    grpo: () => saveReceipts(ctx, rows, check.presentColumns.includes("returned_qty")),
+    lead_time: () => saveLeadTimes(ctx, rows),
+    holiday: () => saveHolidays(ctx, rows),
+  };
+  const counts = await writers[check.dataType]();
+  // Refresh the table statistics the database uses to plan its queries. After a big load
+  // they are out of date until the background job catches up, and the next upload's checks
+  // (for example receipts looking up 15,000 fresh PO lines) can take many times longer.
+  const changed = Object.entries(counts).filter(([, c]) => c.new + c.changed > 0).map(([t]) => t);
+  // Only a speed-up: if it fails (for example a database login without the right), the save goes on.
+  if (changed.length > 0) {
+    await db.query("savepoint refresh_stats");
+    try {
+      await db.query(`analyze ${changed.join(", ")}`);
+      await db.query("release savepoint refresh_stats");
+    } catch {
+      await db.query("rollback to savepoint refresh_stats");
+    }
+  }
+  return counts;
+}
+
+const col = (rows: Row[], k: string): Value[] => rows.map((r) => r[k]);
+
+/** One row per document: the first clean row of each (the checks made sure they agree). */
+function firstPer(rows: Row[], k: string): Row[] {
+  const seen = new Map<Value, Row>();
+  for (const r of rows) if (!seen.has(r[k])) seen.set(r[k], r);
+  return [...seen.values()];
+}
+
+/**
+ * Runs an "insert ... on conflict do update ... returning (xmax = 0) as inserted" statement
+ * and turns it into counts. Rows that did not change are not returned (the update has a
+ * "where ... is distinct from" guard), so unchanged = rows sent - new - changed.
+ */
+async function upsert(ctx: Ctx, sql: string, params: unknown[], sent: number): Promise<TableCount> {
+  const r = await ctx.db.query(
+    `with up as (${sql}) select count(*) filter (where inserted)::int as new, count(*) filter (where not inserted)::int as changed from up`,
+    params,
+  );
+  const { new: n, changed } = r.rows[0] as { new: number; changed: number };
+  return { new: n, changed, unchanged: sent - n - changed };
+}
+
+async function saveSuppliers(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
+  const groups = firstPer(rows, "vendor_group_code");
+  const vendor_group = await upsert(ctx, `
+    insert into vendor_group (code, name, created_by, updated_by)
+    select t.code, t.name, $3, $3 from unnest($1::text[], $2::text[]) as t(code, name)
+    on conflict (code) where deleted_at is null do update
+      set name = excluded.name, updated_by = excluded.updated_by
+      where vendor_group.name is distinct from excluded.name
+    returning (xmax = 0) as inserted`,
+    [col(groups, "vendor_group_code"), col(groups, "vendor_group_name"), ctx.user], groups.length);
+
+  const supplier = await upsert(ctx, `
+    insert into supplier (vendor_code, name, vendor_group_id, import_batch_id, created_by, updated_by)
+    select t.vendor_code, t.name, g.id, $4, $5, $5
+      from unnest($1::text[], $2::text[], $3::text[]) as t(vendor_code, name, group_code)
+      join vendor_group g on g.code = t.group_code and g.deleted_at is null
+    on conflict (vendor_code) where deleted_at is null do update
+      set name = excluded.name, vendor_group_id = excluded.vendor_group_id,
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where (supplier.name, supplier.vendor_group_id) is distinct from (excluded.name, excluded.vendor_group_id)
+    returning (xmax = 0) as inserted`,
+    [col(rows, "vendor_code"), col(rows, "name"), col(rows, "vendor_group_code"), ctx.batchId, ctx.user], rows.length);
+  return { vendor_group, supplier };
+}
+
+async function saveItems(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
+  const item = await upsert(ctx, `
+    insert into item (item_code, description, inventory_uom, item_group, import_batch_id, created_by, updated_by)
+    select t.item_code, t.description, t.uom, t.grp, $5, $6, $6
+      from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as t(item_code, description, uom, grp)
+    on conflict (item_code) where deleted_at is null do update
+      set description = excluded.description,
+          inventory_uom = coalesce(excluded.inventory_uom, item.inventory_uom),
+          item_group = coalesce(excluded.item_group, item.item_group),
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where (item.description, item.inventory_uom, item.item_group)
+            is distinct from (excluded.description, coalesce(excluded.inventory_uom, item.inventory_uom), coalesce(excluded.item_group, item.item_group))
+    returning (xmax = 0) as inserted`,
+    [col(rows, "item_code"), col(rows, "description"), col(rows, "inventory_uom"), col(rows, "item_group"), ctx.batchId, ctx.user], rows.length);
+  return { item };
+}
+
+async function savePurchaseOrders(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
+  const docs = firstPer(rows, "po_no");
+  const purchase_order = await upsert(ctx, `
+    insert into purchase_order (po_no, sap_doc_entry, po_date, supplier_id, currency, doc_status, import_batch_id, created_by, updated_by)
+    select t.po_no, t.doc_entry, t.po_date, s.id, t.currency, t.doc_status, $7, $8, $8
+      from unnest($1::text[], $2::int[], $3::date[], $4::text[], $5::text[], $6::text[])
+           as t(po_no, doc_entry, po_date, vendor_code, currency, doc_status)
+      join supplier s on s.vendor_code = t.vendor_code and s.deleted_at is null
+    on conflict (po_no) where deleted_at is null do update
+      set sap_doc_entry = coalesce(excluded.sap_doc_entry, purchase_order.sap_doc_entry),
+          po_date = excluded.po_date, supplier_id = excluded.supplier_id,
+          currency = excluded.currency, doc_status = excluded.doc_status,
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where (purchase_order.sap_doc_entry, purchase_order.po_date, purchase_order.supplier_id, purchase_order.currency, purchase_order.doc_status)
+            is distinct from
+            (coalesce(excluded.sap_doc_entry, purchase_order.sap_doc_entry), excluded.po_date, excluded.supplier_id, excluded.currency, excluded.doc_status)
+    returning (xmax = 0) as inserted`,
+    [col(docs, "po_no"), col(docs, "sap_doc_entry"), col(docs, "po_date"), col(docs, "vendor_code"), col(docs, "currency"), col(docs, "doc_status"), ctx.batchId, ctx.user],
+    docs.length);
+
+  const po_line = await upsert(ctx, `
+    insert into po_line (purchase_order_id, line_no, item_id, qty, uom, line_total, required_date, line_status, import_batch_id, created_by, updated_by)
+    select po.id, t.line_no, i.id, t.qty, t.uom, t.line_total, t.required_date, t.line_status, $9, $10, $10
+      from unnest($1::text[], $2::int[], $3::text[], $4::numeric[], $5::text[], $6::numeric[], $7::date[], $8::text[])
+           as t(po_no, line_no, item_code, qty, uom, line_total, required_date, line_status)
+      join purchase_order po on po.po_no = t.po_no and po.deleted_at is null
+      join item i on i.item_code = t.item_code and i.deleted_at is null
+    on conflict (purchase_order_id, line_no) where deleted_at is null do update
+      set item_id = excluded.item_id, qty = excluded.qty, uom = excluded.uom, line_total = excluded.line_total,
+          required_date = coalesce(excluded.required_date, po_line.required_date),
+          line_status = coalesce(excluded.line_status, po_line.line_status),
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where (po_line.item_id, po_line.qty, po_line.uom, po_line.line_total, po_line.required_date, po_line.line_status)
+            is distinct from
+            (excluded.item_id, excluded.qty, excluded.uom, excluded.line_total,
+             coalesce(excluded.required_date, po_line.required_date), coalesce(excluded.line_status, po_line.line_status))
+    returning (xmax = 0) as inserted`,
+    [col(rows, "po_no"), col(rows, "line_no"), col(rows, "item_code"), col(rows, "qty"), col(rows, "uom"),
+      col(rows, "line_total"), col(rows, "required_date"), col(rows, "line_status"), ctx.batchId, ctx.user],
+    rows.length);
+  return { purchase_order, po_line };
+}
+
+async function saveReceipts(ctx: Ctx, rows: Row[], hasReturnedQty: boolean): Promise<TableCounts> {
+  const docs = firstPer(rows, "grpo_no");
+  const grpo = await upsert(ctx, `
+    insert into grpo (grpo_no, sap_doc_entry, grpo_date, supplier_id, import_batch_id, created_by, updated_by)
+    select t.grpo_no, t.doc_entry, t.grpo_date, s.id, $5, $6, $6
+      from unnest($1::text[], $2::int[], $3::date[], $4::text[]) as t(grpo_no, doc_entry, grpo_date, vendor_code)
+      join supplier s on s.vendor_code = t.vendor_code and s.deleted_at is null
+    on conflict (grpo_no) where deleted_at is null do update
+      set sap_doc_entry = coalesce(excluded.sap_doc_entry, grpo.sap_doc_entry),
+          grpo_date = excluded.grpo_date, supplier_id = excluded.supplier_id,
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where (grpo.sap_doc_entry, grpo.grpo_date, grpo.supplier_id)
+            is distinct from (coalesce(excluded.sap_doc_entry, grpo.sap_doc_entry), excluded.grpo_date, excluded.supplier_id)
+    returning (xmax = 0) as inserted`,
+    [col(docs, "grpo_no"), col(docs, "sap_doc_entry"), col(docs, "grpo_date"), col(docs, "vendor_code"), ctx.batchId, ctx.user],
+    docs.length);
+
+  // $7 = does the file have a returned_qty column? If not, keep the returned quantity already saved.
+  const grpo_line = await upsert(ctx, `
+    insert into grpo_line (grpo_id, line_no, po_line_id, qty, returned_qty, import_batch_id, created_by, updated_by)
+    select g.id, t.line_no, pl.id, t.qty, t.returned_qty, $8, $9, $9
+      from unnest($1::text[], $2::int[], $3::text[], $4::int[], $5::numeric[], $6::numeric[])
+           as t(grpo_no, line_no, po_no, po_line_no, qty, returned_qty)
+      join grpo g on g.grpo_no = t.grpo_no and g.deleted_at is null
+      join purchase_order po on po.po_no = t.po_no and po.deleted_at is null
+      join po_line pl on pl.purchase_order_id = po.id and pl.line_no = t.po_line_no and pl.deleted_at is null
+    on conflict (grpo_id, line_no) where deleted_at is null do update
+      set po_line_id = excluded.po_line_id, qty = excluded.qty,
+          returned_qty = case when $7::boolean then excluded.returned_qty else grpo_line.returned_qty end,
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where (grpo_line.po_line_id, grpo_line.qty, grpo_line.returned_qty)
+            is distinct from
+            (excluded.po_line_id, excluded.qty, case when $7::boolean then excluded.returned_qty else grpo_line.returned_qty end)
+    returning (xmax = 0) as inserted`,
+    [col(rows, "grpo_no"), col(rows, "line_no"), col(rows, "po_no"), col(rows, "po_line_no"), col(rows, "qty"),
+      col(rows, "returned_qty"), hasReturnedQty, ctx.batchId, ctx.user],
+    rows.length);
+  return { grpo, grpo_line };
+}
+
+async function saveLeadTimes(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
+  const lead_time = await upsert(ctx, `
+    insert into lead_time (supplier_id, item_id, lead_time_days, valid_from, import_batch_id, created_by, updated_by)
+    select s.id, i.id, t.days, t.valid_from, $5, $6, $6
+      from unnest($1::text[], $2::text[], $3::int[], $4::date[]) as t(vendor_code, item_code, days, valid_from)
+      join supplier s on s.vendor_code = t.vendor_code and s.deleted_at is null
+      left join item i on i.item_code = t.item_code and i.deleted_at is null
+    on conflict (supplier_id, coalesce(item_id, 0), valid_from) where deleted_at is null do update
+      set lead_time_days = excluded.lead_time_days,
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where lead_time.lead_time_days is distinct from excluded.lead_time_days
+    returning (xmax = 0) as inserted`,
+    [col(rows, "vendor_code"), col(rows, "item_code"), col(rows, "lead_time_days"), col(rows, "valid_from"), ctx.batchId, ctx.user],
+    rows.length);
+  return { lead_time };
+}
+
+async function saveHolidays(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
+  const holiday = await upsert(ctx, `
+    insert into holiday (day, name, created_by, updated_by)
+    select t.day, t.name, $3, $3 from unnest($1::date[], $2::text[]) as t(day, name)
+    on conflict (day) where deleted_at is null do update
+      set name = excluded.name, updated_by = excluded.updated_by
+      where holiday.name is distinct from excluded.name
+    returning (xmax = 0) as inserted`,
+    [col(rows, "date"), col(rows, "name"), ctx.user], rows.length);
+  return { holiday };
+}
