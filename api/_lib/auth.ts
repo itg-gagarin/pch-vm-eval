@@ -45,9 +45,25 @@ export async function requirePermission(request: Request, permission: Permission
 /**
  * The dummy login works only when AUTH_PROVIDER is "dev" AND the app is not running
  * in Vercel production. Both must hold, so a wrong setting alone cannot open it in production.
+ *
+ * Exception (docs/DECISIONS.md, 15 Dec 2026): production may show the dummy login for the
+ * showcase while SHOWCASE_DUMMY_LOGIN_UNTIL holds a date (yyyy-mm-dd) that has not passed yet.
+ * After that date it closes by itself, whatever the other settings say.
  */
-export function devLoginEnabled(): boolean {
-  return process.env.AUTH_PROVIDER === "dev" && process.env.VERCEL_ENV !== "production";
+export function devLoginEnabled(now: Date = new Date()): boolean {
+  if (process.env.AUTH_PROVIDER !== "dev") return false;
+  if (process.env.VERCEL_ENV !== "production") return true;
+  return showcaseUntil(now) !== null;
+}
+
+/** The last day of the production showcase, or null when there is none (or it has passed). */
+export function showcaseUntil(now: Date = new Date()): string | null {
+  if (process.env.VERCEL_ENV !== "production") return null;
+  const until = (process.env.SHOWCASE_DUMMY_LOGIN_UNTIL ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(until)) return null;
+  // Open up to the end of that day, Jakarta time (UTC+7).
+  const end = Date.parse(`${until}T23:59:59+07:00`);
+  return Number.isNaN(end) || now.getTime() > end ? null : until;
 }
 
 /** Made-up users, one per role, created on first use of the dummy login. Never real people. */

@@ -1,7 +1,7 @@
 // /api/auth (F-10): who am I (GET), sign in with the dummy login (POST), sign out (DELETE).
 // This is the only endpoint besides /api/health that answers without a signed-in user,
 // because it is how a user signs in. It never returns anyone else's data.
-import { DUMMY_USERS, devLoginEnabled, getCurrentUser } from "./_lib/auth.js";
+import { DUMMY_USERS, devLoginEnabled, getCurrentUser, showcaseUntil } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
 import { clearSessionCookie, createSessionValue, sessionCookie } from "./_lib/session.js";
@@ -11,7 +11,7 @@ export const GET = handle(async (request) => {
   const dev = devLoginEnabled();
   return json({
     user,
-    login: { provider: dev ? "dev" : "none", dummyUsers: dev ? DUMMY_USERS : [] },
+    login: { provider: dev ? "dev" : "none", dummyUsers: dev ? DUMMY_USERS : [], showcaseUntil: showcaseUntil() },
   });
 });
 

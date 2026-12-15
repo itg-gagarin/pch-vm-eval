@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { DELETE, GET, POST } from "../api/auth";
 import { AS, freshDatabase, req, signIn, sql } from "./helpers";
+import { devLoginEnabled } from "../api/_lib/auth";
 import { TEST_DATABASE_URL } from "./setup-db";
 
 describe.skipIf(!TEST_DATABASE_URL)("dummy login (/api/auth)", () => {
@@ -12,9 +13,31 @@ describe.skipIf(!TEST_DATABASE_URL)("dummy login (/api/auth)", () => {
       const res = await POST(req("/api/auth", { method: "POST", body: { email: AS.admin } }));
       expect(res.status).toBe(403);
       const me = await (await GET(req("/api/auth"))).json();
-      expect(me.login).toEqual({ provider: "none", dummyUsers: [] });
+      expect(me.login).toEqual({ provider: "none", dummyUsers: [], showcaseUntil: null });
     } finally {
       delete process.env.VERCEL_ENV;
+    }
+  });
+
+  it("production showcase: open only until the end of SHOWCASE_DUMMY_LOGIN_UNTIL (Jakarta time)", async () => {
+    process.env.VERCEL_ENV = "production";
+    try {
+      process.env.SHOWCASE_DUMMY_LOGIN_UNTIL = "2026-12-21";
+      expect(devLoginEnabled(new Date("2026-12-21T16:59:00Z"))).toBe(true); // 23:59 in Jakarta
+      expect(devLoginEnabled(new Date("2026-12-21T17:00:01Z"))).toBe(false); // next day in Jakarta
+      process.env.SHOWCASE_DUMMY_LOGIN_UNTIL = "21/12/2026";
+      expect(devLoginEnabled(new Date("2026-12-15T00:00:00Z"))).toBe(false); // wrong format: closed
+      process.env.SHOWCASE_DUMMY_LOGIN_UNTIL = "2099-01-01";
+      process.env.AUTH_PROVIDER = "";
+      expect(devLoginEnabled()).toBe(false); // still needs AUTH_PROVIDER=dev
+      process.env.AUTH_PROVIDER = "dev";
+      const res = await POST(req("/api/auth", { method: "POST", body: { email: AS.admin } }));
+      expect(res.status).toBe(200);
+      expect((await (await GET(req("/api/auth"))).json()).login.showcaseUntil).toBe("2099-01-01");
+    } finally {
+      delete process.env.VERCEL_ENV;
+      delete process.env.SHOWCASE_DUMMY_LOGIN_UNTIL;
+      process.env.AUTH_PROVIDER = "dev";
     }
   });
 
