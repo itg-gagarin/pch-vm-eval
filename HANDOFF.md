@@ -1,8 +1,8 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 15 Dec 2026, 03:30 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 4, scope with AND / OR
+Written: 15 Dec 2026, 04:30 UTC · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 5, Delivery score
 
 ## Where we are
-Slices 1 to 4 are built and live on production (dummy login until 21 Dec 2026); none is reviewed yet. New in slice 4: "Runs and scope" (evaluator runs; Div. Head and Admin read) shows the suppliers in scope under AND and under OR side by side, the suppliers only OR adds, the out-of-scope list with a reason per supplier (downloadable for Excel), and data issues. In the new "Settings" screen, the evaluator creates a period and works on its draft settings:
+Slices 1 to 5 are built and live on production (dummy login until 21 Dec 2026); none is reviewed yet. New in slice 4: "Runs and scope" (evaluator runs; Div. Head and Admin read) shows the suppliers in scope under AND and under OR side by side, the suppliers only OR adds, the out-of-scope list with a reason per supplier (downloadable for Excel), and data issues. New in slice 5: a Delivery score per supplier; click a supplier to see each PO line's due date, lead time (agreed or estimated) and result; a "Not counted yet" tab. In the new "Settings" screen, the evaluator creates a period and works on its draft settings:
 - weights, grades, scoring tables, scope, price and calendar;
 - the formula for each score;
 - vendor-group Show / Score switches;
@@ -19,20 +19,22 @@ The Div. Head approves the draft. Approved settings are read-only, and "New draf
   - every change goes to the audit trail with before and after;
   - snapshot function for runs (slice 4 uses it).
 - Slice 4 (F-03; REQ-008): migration 0007; each run is a new version per period using the latest approved settings (copied into the run); AND / OR can be flipped on a draft run only; viewers see locked runs only; non-IDR POs are listed as data issues (Q-05).
-- Tests: 134 automatic tests pass. Local browser checks: slice 3 18/18, slice 4 11/11 (300 made-up suppliers).
+- Slice 5 (F-04; REQ-010): Delivery from due dates, agreed or estimated lead times (estimates from receipts before the period), 95% rule, "not counted yet" lines, data issues for lines with no due date. No migration.
+- Tests: 145 automatic tests pass. Local browser checks: slice 3 18/18, slice 4 11/11, slice 5 4/4. Full-size local run (15,800 PO lines): 0.5 s.
 - Earlier: 118 automatic tests after slice 3. A local browser walkthrough passed 18 of 18 checks (evaluator edits, Div. Head approves, buyer reads only, audit).
 
 ## Not finished
 - Slice 3 "done when" checks only take full effect once scores and locking exist (slices 7, 8); see `docs/TEST.md` notes.
-- Slice 4 reference (H1 2026: AND 119 / 73.1%, OR 254 / 97.6%) cannot be checked without the real data (Q-11).
+- Slice 4 and 5 references (H1 2026: AND 119 / OR 254; ASIATECH 92.9) cannot be checked without the real data (Q-11).
+- Run time on Neon not measured yet (only locally).
 - No person has tried slices 1 to 3 on the live link yet.
 
 ## Next steps (in order)
-1. Owner or Kelvin: on https://pch-vm-eval-gagarin.vercel.app sign in as evaluator, open Settings, create 2027-H1, fill grade bands, working week and Price formula with the agreed values, then approve as Div. Head. Load made-up files (Upload), then Runs and scope → Run. Tick slice 3 and 4 rows in `docs/TEST.md`.
-2. Owner: answer Q-01 (grade bands), OPEN-1 (Price formula), OPEN-2 (working week), Q-26 to Q-32, Q-05 (currency), Q-06 (period dates); then Q-20 to Q-25.
+1. Owner or Kelvin: on https://pch-vm-eval-gagarin.vercel.app sign in as evaluator, open Settings, create 2027-H1, fill grade bands, working week and Price formula with the agreed values, then approve as Div. Head. Load made-up files (Upload), then Runs and scope → Run. Tick slice 3 to 5 rows in `docs/TEST.md`.
+2. Owner: answer Q-01 (grade bands), OPEN-1 (Price formula), OPEN-2 (working week), Q-26 to Q-33, Q-05 (currency), Q-06 (period dates); then Q-20 to Q-25.
 3. Reviewers: review the commits on `main` (pull request 1 shows "merged" without review).
 4. Account owner: delete the old Neon project `integra-pch-vm`; decide on Neon's automatic preview branches.
-5. Build slice 5: Delivery score with lead-time estimate (adds line results to the run in `api/runs.ts`; check run time, may need a background job).
+5. Build slice 6: Quality and Responsiveness from NCF (needs NCF data: no NCF upload exists yet, the export fallback moved to slice 10; decide how test NCFs get in, e.g. bring the NCF upload forward).
 
 ## Decisions made (all in `docs/DECISIONS.md`, 15 Dec 2026)
 - Settings approval flow: one draft per period; the Div. Head approves; approved settings are locked (pending owner, Q-26).
@@ -40,12 +42,14 @@ The Div. Head approves the draft. Approved settings are read-only, and "New draf
 - Formulas come only from migrations; Price is not pre-selected (OPEN-1).
 - Flag rules store master-data codes as text; unknown codes are accepted with a warning.
 - Scope: PO date / GRPO date, cancelled POs out, IDR only (others listed as data issues); each run a new version (pending owner).
+- Delivery: due-date period basis, header Closed, good qty = received − returned, estimates from receipts before the period (pending owner, Q-33).
 
 ## Open questions for the owner
 - Q-26: the approval flow, and whether Admin should edit settings.
 - Q-27: flag rule details (target per condition, price base, which score).
 - Q-28: Show off with Score on.
 - Q-29: default points and tables to match the Excel prototype.
+- Q-33 Delivery details.
 - Q-30 draft re-runs; Q-31 coverage base and default AND; Q-32 out-of-scope list as Run tabs, CSV download.
 - Still open: Q-01, OPEN-1, OPEN-2, Q-02 (company login), Q-17, Q-20 to Q-25, and whether 21 Dec 2026 holds.
 
