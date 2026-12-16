@@ -37,6 +37,7 @@ Slices 1 to 9 are live on https://pch-vm-eval-gagarin.vercel.app (dummy login un
 - Q-41, Q-40, Q-38, OPEN-3, Q-09, Q-37, Q-34 NCF API details; Q-01, OPEN-1, OPEN-2, Q-05, Q-06, Q-11, Q-14, Q-20 to Q-36. Whether 21 Dec 2026 holds.
 
 ## Watch out
+- **Production is now behind Vercel Authentication (16 Dec):** only Vercel team members can open it; API-key systems and automated checks are blocked too. Real names are still masked; loading them is a full reload (codes are masked too) and waits for the user's go-ahead.
 - Commit ac12f23 added 7 test screenshots by mistake (masked showcase data only; one shows a key from the local test database, already revoked and never valid on production). Removed in c19612b and now ignored, but they stay in the public git history unless history is rewritten (needs the owner's permission to force-push).
 - With approval off, buyers and management see draft numbers that can still change (the report says "draft").
 - Production holds masked real data (real amounts and item codes). Anyone with the link can sign in as any role. Every push to `main` publishes.
