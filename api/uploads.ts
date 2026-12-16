@@ -21,6 +21,7 @@ import { checkFile, type CheckResult, type RowError } from "./_lib/uploads/valid
 import { saveRows, type TableCounts } from "./_lib/uploads/save.js";
 import type { NumberFormat } from "./_lib/uploads/parse.js";
 import { MAX_NCF_RECORDS, checkNcfRecords, saveNcfRecords } from "./_lib/ncf/sync.js";
+import { endShowcase } from "./_lib/uploads/end-showcase.js";
 
 /** How many row errors one answer carries; the rest are in the log (GET ?id=). */
 const ERRORS_SHOWN = 200;
@@ -62,6 +63,8 @@ export const POST = handle(async (request) => {
     case "save": return save(user, readFile(body), readBatchId(body));
     case "discard": return discard(user, readBatchId(body));
     case "ncfSync": return ncfSync(user, body);
+    // One-off: removes what is left of the masked showcase copy (Admin only; api/_lib/uploads/end-showcase.ts).
+    case "endShowcase": return json(await inTransaction((db) => endShowcase(db, user, body.confirm)));
     default: throw new HttpError(400, 'Say what to do: action "preview", "save", "discard" or "ncfSync".');
   }
 });
