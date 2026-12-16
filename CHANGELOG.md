@@ -24,7 +24,7 @@ Write each entry in plain words, describing what users will notice.
 - Master data now has "Upload and preview" and, for Admin, "API access": make a key for the NCF platform or another system, copy it once, revoke it any time.
 - Admin can do everything any role can.
 - All tabs use the same rounded style; wide tables fit the screen without scrolling sideways.
-- Data shown is a masked copy of the H1 2026 Excel data: supplier names and codes are not real.
+- Real data (16 Dec): supplier codes and names and item descriptions are now the real ones from the H1 2026 Excel. The site opens only after Vercel sign-in.
 
 ## [version], [date]
 - No release yet. First release planned for 21 Dec 2026.

@@ -15,13 +15,13 @@ Slices 1 to 9 are live on https://pch-vm-eval-gagarin.vercel.app (dummy login un
 - Tests: 195 pass. Local browser walk (Admin, Buyer) and production read-only check pass, no browser errors.
 
 ## Not finished
-- **Real names not loaded** (user asked to unmask). Refused on the public dummy-login showcase; options given to the user (DECISIONS, 16 Dec). Waiting for their choice.
+- Real data loaded on production after it was closed (DECISIONS, 16 Dec): run 6 matches the masked run supplier by supplier.
 - Nobody has tried the live link yet; most user rows in TEST.md are open.
 - Daily NCF sync job waits for Q-34; it will use an API key.
 
 ## Next steps (in order)
 1. User: try the new layout as Admin: Runs and review (PCH report tab, New period), Settings menu, Master data → Upload and preview / API access.
-2. User: choose how to see real names (keep masked / close access first / local only).
+2. Owner / DX lead: company login (Q-02) so colleagues can open the app; then remove the dummy login.
 3. Owner: confirm SPEC Q-41 (approval off, general settings, Admin all), Q-40, Q-38, OPEN-3, Q-09, Q-13, Q-37, Q-01, OPEN-1, OPEN-2. DX lead: confirm the Level and API keys.
 4. Reviewers: be named and review the commits on `main` (Level 3 needs two).
 5. Slice 10 (feeds) when Q-34 arrives; slice 11 (H1 2026 recompute, restore test).
@@ -37,11 +37,11 @@ Slices 1 to 9 are live on https://pch-vm-eval-gagarin.vercel.app (dummy login un
 - Q-41, Q-40, Q-38, OPEN-3, Q-09, Q-37, Q-34 NCF API details; Q-01, OPEN-1, OPEN-2, Q-05, Q-06, Q-11, Q-14, Q-20 to Q-36. Whether 21 Dec 2026 holds.
 
 ## Watch out
-- **Production is now behind Vercel Authentication (16 Dec):** only Vercel team members can open it; API-key systems and automated checks are blocked too. Real names are still masked; loading them is a full reload (codes are masked too) and waits for the user's go-ahead.
+- **Production is behind Vercel Authentication and holds REAL data (16 Dec):** only Vercel team members can open it; API-key systems and automated checks are blocked too (a bypass secret was used once for the reload and revoked). Real run: 2026-H1 run 6. Restore window is only 6 hours (Neon free plan). New Neon preview copies made from production will carry real data.
 - Commit ac12f23 added 7 test screenshots by mistake (masked showcase data only; one shows a key from the local test database, already revoked and never valid on production). Removed in c19612b and now ignored, but they stay in the public git history unless history is rewritten (needs the owner's permission to force-push).
 - With approval off, buyers and management see draft numbers that can still change (the report says "draft").
-- Production holds masked real data (real amounts and item codes). Anyone with the link can sign in as any role. Every push to `main` publishes.
-- Public repository: never commit the Excel, SAP or NCF exports, masked files, the name map or screenshots.
+- Every push to `main` publishes to the live platform without review (Level 3 needs two reviewers).
+- Public repository: never commit the Excel, SAP or NCF exports, real or masked data files, the name map or screenshots.
 - Vercel Hobby allows about 12 API functions (needs verification); the app uses 9.
 - Local Postgres stops after a container restart: `pg_ctlcluster 16 main start`. Tests wipe TEST_DATABASE_URL.
 

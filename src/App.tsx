@@ -194,7 +194,7 @@ export function App() {
           <div className="px-2">{dummy}</div>
           <div className="rounded-xl border bg-card p-1">{account}</div>
           <div className="px-2 text-xs leading-relaxed text-muted-foreground">{ROLE_JOB[user.role]}</div>
-          {dummy && <div className="px-2 text-xs text-muted-foreground">Showcase data: supplier names, codes and item names are masked.</div>}
+          {dummy && <div className="px-2 text-xs text-muted-foreground">Real ITG data. The dummy login is reachable only behind Vercel sign-in.</div>}
         </div>
       </aside>
 
