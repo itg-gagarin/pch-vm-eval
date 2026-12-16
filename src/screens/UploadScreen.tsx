@@ -254,16 +254,16 @@ export function UploadScreen({ canUpload, embedded = false }: { canUpload: boole
             search={(b) => `${b.id} ${b.created_by} ${b.file_name ?? b.channel} ${b.data_type} ${b.status}`} searchPlaceholder="Search file, person or data"
             expand={(b) => (openLog === b.id ? <ErrorTable errors={logErrors} /> : null)}
             columns={[
-              { id: "id", header: "#", sort: (b) => Number(b.id), cell: (b) => <span className="nums text-muted-foreground">{b.id}</span> },
+              { id: "id", header: "#", secondary: true, sort: (b) => Number(b.id), cell: (b) => <span className="nums text-muted-foreground">{b.id}</span> },
               // When and who share a column so the log fits the page width.
-              { id: "when", header: "When · who", sort: (b) => b.started_at, cell: (b) => (
+              { id: "when", header: "When · who", sort: (b) => b.started_at, filter: (b) => b.created_by, filterLabel: "Who", cell: (b) => (
                 <span className="leading-tight"><span className="nums block">{when(b.started_at)}</span><span className="block max-w-44 truncate text-xs text-muted-foreground" title={b.created_by}>{b.created_by}</span></span>
               ) },
-              { id: "data", header: "Data", sort: (b) => b.data_type, cell: (b) => (b.data_type === "ncf" ? "NCF" : TEMPLATES[b.data_type].label) },
-              { id: "file", header: "File", cell: (b) => <span className="block max-w-44 truncate" title={b.file_name ?? b.channel}>{b.file_name ?? b.channel}</span> },
+              { id: "data", header: "Data", sort: (b) => b.data_type, filter: (b) => (b.data_type === "ncf" ? "NCF" : TEMPLATES[b.data_type].label), cell: (b) => (b.data_type === "ncf" ? "NCF" : TEMPLATES[b.data_type].label) },
+              { id: "file", header: "File", secondary: true, cell: (b) => <span className="block max-w-44 truncate" title={b.file_name ?? b.channel}>{b.file_name ?? b.channel}</span> },
               { id: "status", header: "Status", sort: (b) => b.status, cell: (b) => <StatusBadge status={b.status} /> },
               { id: "rows", header: "Clean rows", align: "right", sort: (b) => b.rows_ok, cell: (b) => <span className="nums">{num(b.rows_ok)} of {num(b.rows_total)}</span> },
-              { id: "errors", header: "Errors", cell: (b) => (b.rows_error > 0 || b.status === "failed" ? (
+              { id: "errors", header: "Errors", nowrap: true, filter: (b) => (b.rows_error > 0 || b.status === "failed" ? "Has errors" : "None"), cell: (b) => (b.rows_error > 0 || b.status === "failed" ? (
                 <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => void showLogErrors(b.id)}>
                   {openLog === b.id ? <ChevronDown /> : <ChevronRight />}
                   {openLog === b.id ? "Hide" : `Show (${num(b.rows_error)} ${b.rows_error === 1 ? "row" : "rows"})`}
@@ -367,13 +367,13 @@ function PreviewReport({ report: r, busy, onSave, onDiscard }: { report: Report;
             <div className="rounded-lg border">
               <Table>
                 <TableHeader>
-                  <TableRow><TableHead>Row</TableHead>{columns.map((c) => <TableHead key={c} className="font-mono text-xs">{c}</TableHead>)}</TableRow>
+                  <TableRow><TableHead className="px-1.5">Row</TableHead>{columns.map((c) => <TableHead key={c} className="px-1.5 font-mono text-[11px] [overflow-wrap:anywhere]">{c}</TableHead>)}</TableRow>
                 </TableHeader>
                 <TableBody>
                   {r.sample.map((row) => (
                     <TableRow key={String(row.rowNo)}>
-                      <TableCell className="text-muted-foreground">{row.rowNo}</TableCell>
-                      {columns.map((c) => <TableCell key={c} className="tabular-nums">{row[c] ?? ""}</TableCell>)}
+                      <TableCell className="px-1.5 text-xs text-muted-foreground">{row.rowNo}</TableCell>
+                      {columns.map((c) => <TableCell key={c} className="px-1.5 text-xs tabular-nums">{row[c] ?? ""}</TableCell>)}
                     </TableRow>
                   ))}
                 </TableBody>

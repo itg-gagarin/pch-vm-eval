@@ -38,7 +38,7 @@ type AuthState = { state: "loading" } | { state: "error"; message: string } | { 
 function useRoute(): string {
   const read = () => {
     const route = window.location.hash.replace(/^#\/?/, "") || "home";
-    // #/upload, #/users and #/audit now live inside Master data and Settings.
+    // #/upload lives inside Master data; #/settings/users and #/settings/audit moved back to #/users and #/audit.
     const moved = redirectFor(route);
     if (moved) { window.history.replaceState(null, "", `#/${moved}`); return moved; }
     return route;
@@ -223,8 +223,11 @@ export function App() {
             ) : screenId === "runs" ? (
               <RunScreen key={user.role} role={user.role} initialRunId={runPart} actAs={actAs} />
             ) : screenId === "settings" ? (
-              <SettingsScreen role={user.role} section={parts[0] ?? "weights"}
-                admin={{ users: <UsersScreen me={user} embedded />, audit: <AuditScreen embedded /> }} />
+              <SettingsScreen role={user.role} section={parts[0] ?? "weights"} />
+            ) : screenId === "users" ? (
+              <UsersScreen me={user} />
+            ) : screenId === "audit" ? (
+              <AuditScreen />
             ) : screenId === "master" ? (
               <MasterScreen role={user.role} tab={parts[0] ?? "suppliers"} id={parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : null} />
             ) : (

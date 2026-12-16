@@ -16,6 +16,7 @@ import { can, type Role } from "../../api/_lib/permissions";
 import { canOpen } from "../screens";
 import { ReasonDialog } from "@/components/reason-dialog";
 import { DataTable } from "@/components/data-table";
+import { Legend } from "@/components/legend";
 import { GradePill, Pill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,7 +24,7 @@ import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { PillTab, PillTabsList } from "@/components/pill-tabs";
 import {
-  Avatar, DeliveryResult, PriceResult, ReplyResult, RunStatusPill, SOURCE_LABELS, ScopePill, fmt, pct, rejectTone, rp,
+  Avatar, DeliveryResult, ItemCell, deliveryLegend, lineReviewLegend, priceLegend, PriceResult, ReplyResult, deliveryText, priceText, replyText, reviewTags, RunStatusPill, SOURCE_LABELS, ScopePill, fmt, pct, rejectTone, rp,
   type AnyLine, type DeliveryLine, type Estimate, type FlagItem, type MetricId, type NoteItem, type PriceLine, type QualityLine, type ReplyLine,
   type Rule, type RunSettings, type RunStatus, type SupplierRow,
 } from "./runs/shared";
@@ -46,6 +47,8 @@ interface Previous {
 
 /** A line the evaluator can exclude: a counted Delivery line, or a counted or non-standard Price line. */
 type ReviewLine = DeliveryLine | PriceLine;
+/** Item column filter: name and code together, so either can be picked or typed. */
+const itemFilter = (l: { itemCode: string; itemName?: string | null }) => `${l.itemName ?? "(no name)"} · ${l.itemCode}`;
 const excludable = (l: ReviewLine) => l.status === "counted" || (l.metric === "price" && l.status === "non_standard");
 const lineName = (l: ReviewLine) => `PO ${l.poNo}/${l.lineNo}`;
 
@@ -287,8 +290,8 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
                   ))}
                 </div>
               )}
-              <DataTable rows={parts.delivery} rowKey={lineKey} label="Delivery lines" empty="No Delivery line in this run."
-                search={(l) => `${l.poNo} ${l.itemCode}`} searchPlaceholder="Search PO or item"
+              <DataTable dense rows={parts.delivery} rowKey={lineKey} label="Delivery lines" empty="No Delivery line in this run."
+                search={(l) => `${l.poNo} ${l.itemCode} ${l.itemName ?? ""}`} searchPlaceholder="Search PO or item"
                 expand={(l) => (opened.has(lineKey(l)) ? <Receipts line={l} /> : null)}
                 columns={[
                   { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => (
@@ -296,16 +299,17 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
                       title="Show the receipts (GRPO lines) behind this line" onClick={() => toggle(lineKey(l))}>
                       {opened.has(lineKey(l)) ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}{l.poNo}/{l.lineNo}
                     </button>) },
-                  { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <span className="font-mono text-xs">{l.itemCode}</span> },
+                  { id: "item", header: "Item", sort: (l) => l.itemCode, filter: itemFilter, cell: (l) => <ItemCell code={l.itemCode} name={l.itemName} /> },
                   { id: "poDate", header: "PO date", sort: (l) => l.poDate, cell: (l) => <span className="nums">{l.poDate}</span> },
-                  { id: "lead", header: "Lead time", sort: (l) => l.leadTimeDays, cell: (l) => <span className="nums leading-tight">{l.leadTimeDays === null ? "–" : `${l.leadTimeDays} days`}<span className="block text-xs text-muted-foreground">{SOURCE_LABELS[l.leadTimeSource] ?? ""}</span></span> },
+                  { id: "lead", header: "Lead time", secondary: true, sort: (l) => l.leadTimeDays, cell: (l) => <span className="nums leading-tight">{l.leadTimeDays === null ? "–" : `${l.leadTimeDays} days`}<span className="block text-xs text-muted-foreground">{SOURCE_LABELS[l.leadTimeSource] ?? ""}</span></span> },
                   { id: "due", header: "Due", sort: (l) => l.dueDate, cell: (l) => <span className="nums">{l.dueDate ?? "–"}</span> },
-                  { id: "qty", header: "Ordered", align: "right", sort: (l) => l.qtyOrdered, cell: (l) => <span className="nums">{fmt(l.qtyOrdered)}</span> },
+                  { id: "qty", header: "Ordered", secondary: true, align: "right", sort: (l) => l.qtyOrdered, cell: (l) => <span className="nums">{fmt(l.qtyOrdered)}</span> },
                   { id: "byDue", header: "By due date", align: "right", sort: (l) => l.pctByDue, cell: (l) => <span className="nums">{l.qtyByDue === null ? "–" : `${fmt(l.qtyByDue)} (${fmt(l.pctByDue ?? 0, 1)}%)`}</span> },
-                  { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), cell: (l) => <DeliveryResult line={l} /> },
-                  { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), cell: reviewCell },
+                  { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), filter: deliveryText, cell: (l) => <DeliveryResult line={l} /> },
+                  { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), filter: reviewTags, cell: reviewCell },
                 ]} rowClassName={(l) => (l.exclusion ? "opacity-60" : "")} />
               <p className="text-xs text-muted-foreground">Open a PO line to see the receipts (GRPO lines) behind it.{reviewWhy && ` Excluding lines: ${reviewWhy}`}</p>
+              <Legend items={[...deliveryLegend(st.delivery), ...lineReviewLegend()]} />
             </CardContent>
           </Card>
         </TabsContent>
@@ -314,7 +318,7 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
             <CardContent className="space-y-3">
               <DataTable rows={parts.quality} rowKey={(q) => q.itemCode} label="Quality items" empty="No item with an NCF return in the period."
                 columns={[
-                  { id: "item", header: "Item", sort: (q) => q.itemCode, cell: (q) => <span className="font-mono text-xs">{q.itemCode}</span> },
+                  { id: "item", header: "Item", sort: (q) => q.itemCode, filter: itemFilter, cell: (q) => <ItemCell code={q.itemCode} name={q.itemName} /> },
                   { id: "grpo", header: "GRPO qty", align: "right", sort: (q) => q.grpoQty, cell: (q) => <span className="nums">{fmt(q.grpoQty)}</span> },
                   { id: "ret", header: "Returned (NCF)", align: "right", sort: (q) => q.returnQty, cell: (q) => <span className="nums">{fmt(q.returnQty)}</span> },
                   { id: "rec", header: "Received", align: "right", sort: (q) => q.receivedQty, cell: (q) => <span className="nums">{fmt(q.receivedQty)}</span> },
@@ -335,7 +339,7 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
                   { id: "sent", header: "Sent", sort: (r) => r.sentDate, cell: (r) => <span className="nums">{r.sentDate}</span> },
                   { id: "reply", header: "Reply", sort: (r) => r.replyDate, cell: (r) => <span className="nums">{r.replyDate ?? "–"}</span> },
                   { id: "days", header: "Working days", align: "right", sort: (r) => r.workingDays, cell: (r) => <span className="nums">{r.workingDays ?? "–"}</span> },
-                  { id: "pts", header: "Result", sort: (r) => r.points, cell: (r) => <ReplyResult line={r} top={top} /> },
+                  { id: "pts", header: "Result", sort: (r) => r.points, filter: (r) => replyText(r, top), cell: (r) => <ReplyResult line={r} top={top} /> },
                   { id: "note", header: "Note", wrap: true, cell: (r) => <span className="text-muted-foreground">{r.reason ?? ""}</span> },
                 ]} />
             </CardContent>
@@ -344,22 +348,23 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
         <TabsContent value="price">
           <Card>
             <CardContent className="space-y-3">
-              <DataTable rows={parts.prices} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Price lines" empty="No IDR PO line in the period."
-                search={(l) => `${l.poNo} ${l.itemCode}`} searchPlaceholder="Search PO or item"
+              <DataTable dense rows={parts.prices} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Price lines" empty="No IDR PO line in the period."
+                search={(l) => `${l.poNo} ${l.itemCode} ${l.itemName ?? ""}`} searchPlaceholder="Search PO or item"
                 columns={[
                   { id: "po", header: "PO / line · date", sort: (l) => l.poDate, cell: (l) => <span className="leading-tight"><span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span><span className="nums block text-xs text-muted-foreground">{l.poDate}</span></span> },
-                  { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <span className="leading-tight"><span className="font-mono text-xs">{l.itemCode}</span><span className="block text-xs text-muted-foreground">{l.uom}</span></span> },
+                  { id: "item", header: "Item", sort: (l) => l.itemCode, filter: itemFilter, cell: (l) => <ItemCell code={l.itemCode} name={l.itemName} uom={l.uom} /> },
                   { id: "unit", header: "Unit price", align: "right", sort: (l) => l.unitPrice ?? null, cell: (l) => <span className="nums">{l.unitPrice === undefined ? "–" : fmt(l.unitPrice)}</span> },
-                  { id: "median", header: "vs median", align: "right", sort: (l) => l.diffFromMedianPct ?? null, cell: (l) => <span className={`nums ${l.status === "non_standard" ? "font-medium text-tone-warn" : ""}`}>{pct(l.diffFromMedianPct)}</span> },
-                  { id: "base", header: "Base price", align: "right", sort: (l) => l.basePrice ?? null, cell: (l) => l.baseMonth ? <span className="nums" title={`Average of ${l.baseLines} standard lines`}>{fmt(l.basePrice!)} <span className="text-xs text-muted-foreground">{monthLabel(l.baseMonth)}</span></span> : <span className="text-muted-foreground">–</span> },
+                  { id: "median", header: "vs median", align: "right", sort: (l) => l.diffFromMedianPct ?? null, cell: (l) => <span className="nums leading-tight"><span className={l.status === "non_standard" ? "font-medium text-tone-warn" : ""}>{pct(l.diffFromMedianPct)}</span>{l.medianPrice !== undefined && <span className="block text-xs text-muted-foreground">median {fmt(l.medianPrice)}</span>}</span> },
+                  { id: "base", header: "Base price", secondary: true, align: "right", sort: (l) => l.basePrice ?? null, cell: (l) => l.baseMonth ? <span className="nums" title={`Average of ${l.baseLines} standard lines`}>{fmt(l.basePrice!)} <span className="text-xs text-muted-foreground">{monthLabel(l.baseMonth)}</span></span> : <span className="text-muted-foreground">–</span> },
                   { id: "change", header: "Change / allowed", align: "right", sort: (l) => l.changePct ?? null, cell: (l) => <span className="nums leading-tight">{pct(l.changePct)}<span className="block text-xs text-muted-foreground">{l.allowancePct === undefined ? "" : `allowed ${fmt(l.allowancePct)}%`}</span></span> },
-                  { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), cell: (l) => <PriceResult line={l} points={st.price.points} /> },
-                  { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), cell: reviewCell },
+                  { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), filter: (l) => priceText(l, st.price.points), cell: (l) => <PriceResult line={l} points={st.price.points} /> },
+                  { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), filter: reviewTags, cell: reviewCell },
                 ]} rowClassName={(l) => (l.exclusion ? "opacity-60" : "")} />
               <p className="text-xs text-muted-foreground">
                 Base price = average of the item's standard lines (all suppliers) in the nearest earlier month, up to {st.price.baseLookbackMonths} months back; allowance = {fmt(st.price.allowancePctPerMonth)}% per month back.
                 Points per line as set in Settings: above the allowance {st.price.points.above}, within {st.price.points.within}, cheaper {st.price.points.cheaper}. Hover a grey or amber result for the reason.
               </p>
+              <Legend items={[...priceLegend(st.price), ...lineReviewLegend()]} />
             </CardContent>
           </Card>
         </TabsContent>

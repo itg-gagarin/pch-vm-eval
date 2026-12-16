@@ -74,11 +74,11 @@ export function AuditScreen({ embedded = false }: { embedded?: boolean }) {
                   {open === e.id ? <ChevronDown /> : <ChevronRight />}
                 </Button>
               ) },
-              { id: "at", header: "When · who", sort: (e) => e.at, cell: (e) => (
+              { id: "at", header: "When · who", sort: (e) => e.at, filter: (e) => e.user, filterLabel: "Who", cell: (e) => (
                 <span className="leading-tight"><span className="nums block">{when(e.at, true)}</span><span className="block max-w-52 truncate text-xs text-muted-foreground" title={e.user}>{e.user}</span></span>
               ) },
               { id: "action", header: "Action", sort: (e) => e.action, cell: (e) => <Pill tone="neutral" className="font-mono">{e.action}</Pill> },
-              { id: "record", header: "Record", cell: (e) => <span className="text-muted-foreground">{e.entity} <span className="font-mono">{e.entity_id}</span></span> },
+              { id: "record", header: "Record", filter: (e) => e.entity, filterLabel: "Record type", cell: (e) => <span className="text-muted-foreground">{e.entity} <span className="font-mono">{e.entity_id}</span></span> },
             ]} />
         </CardContent>
       </Card>

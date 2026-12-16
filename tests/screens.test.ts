@@ -44,21 +44,22 @@ describe("screens per role (SPEC section 4)", () => {
     expect(screensFor("buyer").map((s) => s.id)).toEqual(["home", "reports", "settings"]);
   });
 
-  it("menus (16 Dec 2026): Upload sits in Master data, Users and Audit in Settings; old addresses still work", () => {
-    expect(screensFor("admin").map((s) => s.id)).toEqual(["home", "runs", "settings", "master"]);
-    expect(screensFor("evaluator").map((s) => s.id)).toEqual(["home", "runs", "settings", "master"]);
+  it("menus (16 Dec 2026): Upload sits in Master data; Users and Audit are back in the main menu under Administration", () => {
+    expect(screensFor("admin").map((s) => s.id)).toEqual(["home", "runs", "settings", "master", "users", "audit"]);
+    expect(screensFor("evaluator").map((s) => s.id)).toEqual(["home", "runs", "settings", "master", "audit"]);
     expect(screensFor("management").map((s) => s.id)).toEqual(["home", "reports", "settings", "master"]);
     expect(redirectFor("upload")).toBe("master/upload");
-    expect(redirectFor("users")).toBe("settings/users");
-    expect(redirectFor("audit")).toBe("settings/audit");
+    // the addresses used for a few hours on 16 Dec 2026 still open the right page
+    expect(redirectFor("settings/users")).toBe("users");
+    expect(redirectFor("settings/audit")).toBe("audit");
+    expect(redirectFor("users")).toBeNull();
+    expect(redirectFor("audit")).toBeNull();
     expect(redirectFor("runs/4")).toBeNull();
   });
 
-  it("Settings menu: Admin sees scoring, users and audit; the evaluator scoring and its own audit; buyers scoring only", () => {
+  it("Settings menu: the scoring sections for every role; Users and Audit are not in it", () => {
     const ids = (r: Parameters<typeof settingsSectionsFor>[0]) => settingsSectionsFor(r).flatMap((g) => g.items.map((i) => i.id));
-    expect(ids("admin")).toEqual(["weights", "tables", "scope", "formulas", "groups", "flags", "users", "audit"]);
-    expect(ids("evaluator")).toEqual(["weights", "tables", "scope", "formulas", "groups", "flags", "audit"]);
-    expect(ids("buyer")).toEqual(["weights", "tables", "scope", "formulas", "groups", "flags"]);
+    for (const r of ["admin", "evaluator", "buyer"] as const) expect(ids(r)).toEqual(["weights", "tables", "scope", "formulas", "groups", "flags"]);
   });
 
   it("an unknown screen address opens nothing", () => {

@@ -56,6 +56,10 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 9+ | API key: made by Admin, shown once; it can send uploads, cannot read runs (403); a wrong or revoked key gets 401 | pass (automated + local browser) | Claude | 16 Dec 2026 | tests/keys.test.ts |
 | 9+ | Admin opens every page and does every action | pass (automated) | Claude | 16 Dec 2026 | tests/permissions.test.ts |
 | 9+ | No table scrolls sideways at a 1280-pixel screen: PCH report, in-scope list, master data lists, upload log, users, audit trail, API keys | pass (local browser) | Claude | 16 Dec 2026 | Measured table width = box width |
+| 9+ | Column filters: several ticks = any of them, "Only" = one, ranges include both ends, filters on different columns apply together, Clear filters resets | pass (automated + local browser) | Claude | 16 Dec 2026 | tests/table-filter.test.ts; In scope 116 → 63 (grades A, B) → 43 (+ Review: Non-standard prices) → 116 |
+| 9+ | Master data filters run in the database; unknown filter names and bad values refused (400); values only as parameters | pass (automated) | Claude | 16 Dec 2026 | tests/master.test.ts |
+| 9+ | No table scrolls sideways at 1280 and at 1024 pixels (29 tables: runs, scorecard, reports, master data, profile, upload, users, audit, API keys, Dashboard) | pass (local browser) | Claude | 16 Dec 2026 | Measured table width = box width |
+| 9+ | Users and roles and Audit trail in the main menu; #/settings/users and #/settings/audit open them | pass (automated + local browser) | Claude | 16 Dec 2026 | tests/screens.test.ts |
 | 10 | Every sync appears in the sync log | partly (each batch is in the upload log as "NCF platform") | Claude | 15 Dec 2026 | |
 | 11 | H1 2026 recompute: 0 mismatches against the Excel prototype | not yet (masked copy, 15 Dec 2026): scope, PO value, Price 0 mismatches; Quality 1 (Q-39, flagged); Responsiveness 59, all the no-NCF rule (Q-39, answered: keep 100, accepted difference); Delivery: Q-13 and Q-37 | Claude | 15 Dec 2026 | PRD deliverable 2 |
 | 11 | Database restore test passes | | | | Level 3 |

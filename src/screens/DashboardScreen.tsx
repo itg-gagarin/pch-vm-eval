@@ -10,6 +10,7 @@ import type { User } from "../App";
 import { canOpen } from "../screens";
 import { Message, PageHeader, num, when } from "@/components/page";
 import { DataTable } from "@/components/data-table";
+import { Legend } from "@/components/legend";
 import { GRADE_TONE, GradePill, ScorePill, TONE_BAR, scoreTone, type GradeBands } from "@/components/status";
 import { StepBar, type ReviewCounts, type RunStatus } from "@/components/workflow";
 import { Button } from "@/components/ui/button";
@@ -79,6 +80,19 @@ export function DashboardScreen({ user }: { user: User }) {
       {openRuns && APPROVAL_FLOW && (
         <Card><CardContent><StepBar status={run.status} review={review} role={user.role} /></CardContent></Card>
       )}
+
+      {/* How to read the page (user request 16 Dec 2026: "I can't understand how the dashboard shows data"). */}
+      <Legend title="How this dashboard works" remember="dashboard" defaultOpen items={[
+        { term: <span className="font-medium">Which data</span>, text: <>Everything here comes from <span className="font-medium text-foreground">one run: {run.period} version {run.version}</span>, the newest finished run your role may see. A run is a snapshot: it scores the data loaded at the moment it was made. Data uploaded later shows here only after a new run is made under Runs and review.</> },
+        { term: <span className="font-medium">Suppliers in scope</span>, text: <>{num(d.suppliers)} suppliers had POs in the period (in vendor groups that are shown). {num(d.inScope)} of them pass the scope rule ({run.scopeRule}: enough PO value and/or receipt lines, set in Settings, Scope) and get scores. Graded: in scope and with a total; a supplier has no total while a hold flag is open or a score has no data.</> },
+        { term: <span className="font-medium">Average total</span>, text: "The average total (0 to 100) of the suppliers in scope. The arrow compares it with the newest run of the period before." },
+        { term: <span className="font-medium">PO value covered</span>, text: "How much of the IDR PO value of the scored vendor groups belongs to suppliers in scope: the share of the spend this evaluation covers." },
+        { term: <span className="font-medium">Review</span>, text: "Flags still open and lines the evaluator excluded, over the suppliers in scope. Flags come from the flag rules in Settings; they are worked on under Runs and review, Review." },
+        { term: <span className="font-medium">Grades</span>, text: <>How many suppliers in scope got each grade. The cut-offs (A from {bands.A}, B from {bands.B}, C from {bands.C}, D from {bands.D}) are in Settings, Weights and grades. The small number under each is the period before.</> },
+        { term: <span className="font-medium">Average per score</span>, text: "The average of each part of the score over the suppliers in scope that have data for it. A supplier with no data for a part (n/a) is left out of that average." },
+        { term: <span className="font-medium">Lowest and highest totals</span>, text: "The 8 suppliers with the lowest and the highest totals. Click one to open its scorecard with every line behind its scores." },
+        { term: <span className="font-medium">By vendor group</span>, text: "Suppliers in scope per vendor group, with their average total." },
+      ]} />
 
       {/* Key figures */}
       <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">

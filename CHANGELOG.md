@@ -2,6 +2,12 @@
 Write each entry in plain words, describing what users will notice.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)
+- Every list has filters (16 Dec): click the funnel next to a column title. Tick several values, or "Only" for one; numbers and dates take a from / to range. Filters show above the list with "Clear filters". Master data lists have filter buttons above them (vendor group, status, dates…).
+- No list scrolls sideways any more: long text wraps in its cell, and on smaller laptop screens a few secondary columns are hidden.
+- Item names now show next to item codes on Delivery, Quality and Price lines and on the non-standard price list; Price lines also show the item's median price.
+- "What do these mean?" boxes under the lines explain every result and flag badge; the Dashboard has a "How this dashboard works" box.
+- Users and roles and Audit trail are back in the left menu under Administration.
+- Master data, "Receive data (API keys)" (was "API access") now says plainly that the keys let other systems deliver data into the app.
 - Home is now a Dashboard: grades A to E, average per score, the lowest and highest totals, and results by vendor group.
 - New "Master data" menu: suppliers, items, vendor groups, PO lines, receipts, lead times and holidays, searchable, with a profile page per supplier.
 - Each supplier now has a total, a grade (A to E) and a recommended action.

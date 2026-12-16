@@ -1,8 +1,8 @@
 // Settings (F-02, F-03 switches, F-11; REQ-007, REQ-009, REQ-023).
 // Since 16 Dec 2026 (user request): one general set of settings, edited in place by the evaluator
 // and Admin, with no approval step. A run copies them when it starts (freezeForRun), so a run keeps
-// the values it was scored with. The page has a menu on the left: the scoring sections, then
-// Users and roles and Audit trail, which App passes in as `admin`. API keys live in Master data.
+// the values it was scored with. The page has a menu on the left with the scoring sections. Users and
+// roles and Audit trail are in the main menu under Administration; API keys live in Master data.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Eye, Pencil, Plus, Save, Trash2, TriangleAlert, X } from "lucide-react";
 import { api, ApiError } from "../api";
@@ -27,7 +27,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { SCORING_SECTIONS, settingsSectionsFor } from "../screens";
+import { settingsSectionsFor } from "../screens";
 import { Textarea } from "@/components/ui/textarea";
 
 // ---- what the API sends ----
@@ -61,7 +61,7 @@ function setPath(obj: Parameters, path: string, value: unknown): Parameters {
 /** "" stays empty (null) so the check can say what is missing; anything else becomes a number. */
 const toNumber = (s: string): number | null => (s.trim() === "" ? null : Number(s.replace(",", ".")));
 
-export function SettingsScreen({ role, section, admin }: { role: Role; section: string; admin?: Record<string, ReactNode> }) {
+export function SettingsScreen({ role, section }: { role: Role; section: string }) {
   const groups = settingsSectionsFor(role);
   const all = groups.flatMap((g) => g.items);
   const current = all.find((i) => i.id === section) ?? all[0]!;
@@ -89,7 +89,7 @@ export function SettingsScreen({ role, section, admin }: { role: Role; section: 
             <h2 className="text-lg font-semibold tracking-tight">{current.label}</h2>
             <p className="text-sm text-muted-foreground">{current.help}</p>
           </div>
-          {SCORING_SECTIONS.includes(current.id) ? <ScoringSettings role={role} section={current.id} /> : admin?.[current.id] ?? null}
+          <ScoringSettings role={role} section={current.id} />
         </div>
       </div>
     </div>

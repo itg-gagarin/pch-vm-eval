@@ -116,8 +116,8 @@ export function UsersScreen({ me, embedded = false }: { me: User; embedded?: boo
                 <RoleSelect value={u.role} disabled={u.removed} label={`Role of ${u.name}`}
                   onChange={(role) => void run(() => api("/api/users", { method: "PATCH", body: { id: Number(u.id), role } }), "Role changed.")} />
               ) },
-              { id: "status", header: "Status", sort: (u) => (u.removed ? 1 : 0), cell: (u) => (u.removed ? <Pill tone="neutral">Removed</Pill> : <Pill tone="good">Active</Pill>) },
-              { id: "act", header: <span className="sr-only">Actions</span>, align: "right", cell: (u) => (
+              { id: "status", header: "Status", sort: (u) => (u.removed ? 1 : 0), filter: (u) => (u.removed ? "Removed" : "Active"), cell: (u) => (u.removed ? <Pill tone="neutral">Removed</Pill> : <Pill tone="good">Active</Pill>) },
+              { id: "act", header: <span className="sr-only">Actions</span>, align: "right", nowrap: true, cell: (u) => (
                 <Button variant={u.removed ? "outline" : "ghost"} size="sm" className={u.removed ? "" : "text-destructive hover:text-destructive"}
                   onClick={() => void run(() => api("/api/users", { method: "PATCH", body: { id: Number(u.id), removed: !u.removed } }), u.removed ? "User restored." : "User removed.")}>
                   {u.removed ? <><RotateCcw /> Restore</> : <><Trash2 /> Remove</>}

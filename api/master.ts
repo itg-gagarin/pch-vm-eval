@@ -1,7 +1,12 @@
 // /api/master (F-01 follow-up; user request 15 Dec 2026): read-only master data screens.
 //
-// GET ?type=suppliers|items|groups|po|grpo|lead_times|holidays&q=&group=&offset=&limit=
-//      one page of a list, newest or by code, with a search over codes and names
+// GET ?type=suppliers|items|groups|po|grpo|lead_times|holidays&q=&group=&filters=&offset=&limit=
+//      one page of a list, newest or by code, with a search over codes and names.
+//      filters (16 Dec 2026): JSON {"<name>": {"in": ["a","b"]} | {"min": "...", "max": "..."}}, names
+//      from the list's own filter set below (any other name is refused, so nothing reaches the SQL
+//      except as a parameter). Several values in one filter = any of them; filters together = all.
+// GET ?type=<list>&facet=<filter name>&q=&filters=
+//      the values of one filter with how many rows carry each, given the other filters (at most 200)
 // GET ?type=supplier&id=ID
 //      one supplier's profile: details, totals, recent PO lines and receipts, lead times, and its
 //      scores in every run this role may see
@@ -16,6 +21,9 @@ import { canSeeRun, type RunStatus } from "./_lib/permissions.js";
 
 const MAX_LIMIT = 200;
 
+/** A filter a list offers: a fixed SQL expression, picked from (values) or bounded (range). */
+interface FilterDef { label: string; expr: string; kind: "values" | "range"; type?: "date" | "number" }
+
 interface ListDef {
   /** select ... from ... where <filters>: $1 = search pattern or null, $2 = group code or null. */
   from: string;
@@ -23,7 +31,11 @@ interface ListDef {
   search: string;
   group?: string;
   order: string;
+  filters?: Record<string, FilterDef>;
 }
+
+const EMPTY = "(empty)";
+const GROUP: FilterDef = { label: "Vendor group", expr: "g.name", kind: "values" };
 
 const LISTS: Record<string, ListDef> = {
   suppliers: {
@@ -36,6 +48,7 @@ const LISTS: Record<string, ListDef> = {
     search: "(x.vendor_code ilike $1 or x.name ilike $1)",
     group: "g.code = $2",
     order: "x.vendor_code",
+    filters: { group: GROUP, country: { label: "Local / Import", expr: "g.country_type", kind: "values" } },
   },
   items: {
     select: `i.id, i.item_code, i.description, i.inventory_uom, i.item_group,
@@ -43,6 +56,7 @@ const LISTS: Record<string, ListDef> = {
     from: "item i where i.deleted_at is null",
     search: "(i.item_code ilike $1 or i.description ilike $1 or i.item_group ilike $1)",
     order: "i.item_code",
+    filters: { itemGroup: { label: "Item group", expr: "i.item_group", kind: "values" }, uom: { label: "UoM", expr: "i.inventory_uom", kind: "values" } },
   },
   groups: {
     select: `g.id, g.code, g.name, g.country_type,
@@ -50,6 +64,7 @@ const LISTS: Record<string, ListDef> = {
     from: "vendor_group g where g.deleted_at is null",
     search: "(g.code ilike $1 or g.name ilike $1)",
     order: "g.code",
+    filters: { country: { label: "Local / Import", expr: "g.country_type", kind: "values" } },
   },
   po: {
     select: `l.id, o.po_no, l.line_no, to_char(o.po_date, 'YYYY-MM-DD') as po_date, x.id as supplier_id, x.vendor_code, x.name,
@@ -62,6 +77,13 @@ const LISTS: Record<string, ListDef> = {
     search: "(o.po_no ilike $1 or x.vendor_code ilike $1 or x.name ilike $1 or i.item_code ilike $1)",
     group: "g.code = $2",
     order: "o.po_date desc, o.po_no desc, l.line_no",
+    filters: {
+      group: GROUP,
+      status: { label: "Status", expr: "o.doc_status", kind: "values" },
+      currency: { label: "Currency", expr: "o.currency", kind: "values" },
+      poDate: { label: "PO date", expr: "o.po_date", kind: "range", type: "date" },
+      required: { label: "Required", expr: "l.required_date", kind: "range", type: "date" },
+    },
   },
   grpo: {
     select: `gl.id, r.grpo_no, gl.line_no, to_char(r.grpo_date, 'YYYY-MM-DD') as grpo_date, x.id as supplier_id, x.vendor_code, x.name,
@@ -73,6 +95,11 @@ const LISTS: Record<string, ListDef> = {
     search: "(r.grpo_no ilike $1 or o.po_no ilike $1 or x.vendor_code ilike $1 or x.name ilike $1 or i.item_code ilike $1)",
     group: "g.code = $2",
     order: "r.grpo_date desc, r.grpo_no desc, gl.line_no",
+    filters: {
+      group: GROUP,
+      grpoDate: { label: "GRPO date", expr: "r.grpo_date", kind: "range", type: "date" },
+      returned: { label: "Returned", expr: "case when gl.returned_qty > 0 then 'Has a return' else 'No return' end", kind: "values" },
+    },
   },
   lead_times: {
     select: `t.id, x.id as supplier_id, x.vendor_code, x.name, i.item_code, t.lead_time_days, to_char(t.valid_from, 'YYYY-MM-DD') as valid_from`,
@@ -81,12 +108,19 @@ const LISTS: Record<string, ListDef> = {
     search: "(x.vendor_code ilike $1 or x.name ilike $1 or i.item_code ilike $1)",
     group: "g.code = $2",
     order: "x.vendor_code, i.item_code nulls first, t.valid_from desc",
+    filters: {
+      group: GROUP,
+      covers: { label: "Covers", expr: "case when t.item_id is null then 'All items' else 'One item' end", kind: "values" },
+      days: { label: "Days", expr: "t.lead_time_days", kind: "range", type: "number" },
+      validFrom: { label: "Valid from", expr: "t.valid_from", kind: "range", type: "date" },
+    },
   },
   holidays: {
     select: "h.id, to_char(h.day, 'YYYY-MM-DD') as day, h.name",
     from: "holiday h where h.deleted_at is null",
     search: "(h.name ilike $1 or to_char(h.day, 'YYYY-MM-DD') like $1)",
     order: "h.day desc",
+    filters: { day: { label: "Date", expr: "h.day", kind: "range", type: "date" } },
   },
 };
 
@@ -146,16 +180,78 @@ export const GET = handle(async (request) => {
   const group = (url.searchParams.get("group") ?? "").trim();
   const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0) || 0);
   const limit = Math.min(MAX_LIMIT, Math.max(1, Number(url.searchParams.get("limit") ?? 50) || 50));
-  const where = [q ? def.search : null, group && def.group ? def.group : null].filter(Boolean).map((w) => ` and ${w}`).join("");
-  const args = [q ? `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%` : null, group || null];
+  const facet = url.searchParams.get("facet");
+  const args: unknown[] = [q ? `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%` : null, group || null];
+  const conditions = [q ? def.search : null, group && def.group ? def.group : null];
+  // Column filters, except the one whose values are being counted (so its other choices stay visible).
+  const filters = parseFilters(url.searchParams.get("filters"), def);
+  for (const [name, f] of Object.entries(filters)) {
+    if (name === facet) continue;
+    conditions.push(filterSql(def.filters![name], f, args));
+  }
+  const where = conditions.filter(Boolean).map((w) => ` and ${w}`).join("");
   // Unused $1 / $2 still need a type, so they are named in a no-op condition.
   const typed = " and ($1::text is null or true) and ($2::text is null or true)";
+
+  if (facet !== null) {
+    const f = def.filters?.[facet];
+    if (!f || f.kind !== "values") throw new HttpError(400, `This list has no "${facet}" filter to list values for.`);
+    const values = await db.query(
+      `select coalesce((${f.expr})::text, '${EMPTY}') as v, count(*)::int as n from ${def.from}${where}${typed} group by 1 order by 1 limit 200`, args);
+    return json({ type, facet, values: values.rows.map((r) => [r.v, r.n]) });
+  }
+
   const [rows, total] = await Promise.all([
     db.query(`select ${def.select} from ${def.from}${where}${typed} order by ${def.order} limit ${limit} offset ${offset}`, args),
     db.query(`select count(*)::int as n from ${def.from}${where}${typed}`, args),
   ]);
-  return json({ type, rows: rows.rows.map(camel), total: total.rows[0].n, offset, limit });
+  return json({
+    type, rows: rows.rows.map(camel), total: total.rows[0].n, offset, limit,
+    filters: Object.entries(def.filters ?? {}).map(([name, f]) => ({ name, label: f.label, kind: f.kind, type: f.type ?? null })),
+  });
 });
+
+type FilterValue = { in?: string[]; min?: string; max?: string };
+
+/** Reads the filters parameter; refuses names the list does not offer and values of the wrong shape. */
+function parseFilters(raw: string | null, def: ListDef): Record<string, FilterValue> {
+  if (!raw) return {};
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new HttpError(400, "The filters could not be read."); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new HttpError(400, "The filters could not be read.");
+  const out: Record<string, FilterValue> = {};
+  for (const [name, v] of Object.entries(parsed as Record<string, unknown>)) {
+    const f = def.filters?.[name];
+    if (!f) throw new HttpError(400, `This list cannot be filtered by "${name}".`);
+    const val = v as FilterValue;
+    if (f.kind === "values") {
+      if (!Array.isArray(val?.in) || val.in.some((x) => typeof x !== "string") || val.in.length > 500) throw new HttpError(400, `Pick the ${f.label} values again.`);
+      if (val.in.length) out[name] = { in: val.in };
+    } else {
+      const ok = (x: unknown) => x === undefined || x === "" || (typeof x === "string" && (f.type === "date" ? /^\d{4}-\d{2}-\d{2}$/.test(x) : Number.isFinite(Number(x))));
+      if (!ok(val?.min) || !ok(val?.max)) throw new HttpError(400, `Enter the ${f.label} range again (${f.type === "date" ? "dates as YYYY-MM-DD" : "numbers"}).`);
+      if (val.min || val.max) out[name] = { min: val.min || undefined, max: val.max || undefined };
+    }
+  }
+  return out;
+}
+
+/** One filter as SQL; its values go into args as parameters, never into the text. */
+function filterSql(f: FilterDef, v: FilterValue, args: unknown[]): string {
+  if (f.kind === "values") {
+    const picked = v.in ?? [];
+    const real = picked.filter((x) => x !== EMPTY);
+    args.push(real);
+    const parts = [`(${f.expr})::text = any($${args.length}::text[])`];
+    if (picked.includes(EMPTY)) parts.push(`(${f.expr}) is null`);
+    return `(${parts.join(" or ")})`;
+  }
+  const cast = f.type === "date" ? "date" : "numeric";
+  const parts: string[] = [];
+  if (v.min) { args.push(v.min); parts.push(`(${f.expr}) >= $${args.length}::${cast}`); }
+  if (v.max) { args.push(v.max); parts.push(`(${f.expr}) <= $${args.length}::${cast}`); }
+  return `(${parts.join(" and ")})`;
+}
 
 /** snake_case column names to camelCase keys; ids as numbers. */
 function camel(row: Record<string, unknown>): Record<string, unknown> {

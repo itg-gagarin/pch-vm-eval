@@ -94,6 +94,7 @@ export const GET = handle(async (request) => {
     const supplierId = toId(params.get("supplier"), "supplier");
     const lines = (await db.query(
       `select l.id, l.metric, l.status, l.points::float8 as points, l.detail,
+              (select i.description from item i where i.item_code = l.detail->>'itemCode' and i.deleted_at is null limit 1) as item_name,
               (select jsonb_build_object('reason', e.reason, 'by', u.name, 'at', e.excluded_at)
                  from line_exclusion e join app_user u on u.id = e.excluded_by where e.line_result_id = l.id and e.deleted_at is null) as exclusion,
               (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'type', f.flag_type, 'status', f.status, 'holds', f.holds, 'note', f.note) || f.detail order by f.id), '[]')
@@ -118,7 +119,7 @@ export const GET = handle(async (request) => {
       previous,
       run: { id: Number(run.id), period: run.period, version: run.version, status: run.status, scopeRule: run.scope_rule, settings: runSettings(snapshot), trialRound: run.trial_round },
       supplier,
-      lines: lines.map((l) => ({ ...l.detail, id: Number(l.id), metric: l.metric, status: l.status, points: l.points, exclusion: l.exclusion, flags: l.flags })),
+      lines: lines.map((l) => ({ ...l.detail, itemName: l.item_name ?? null, id: Number(l.id), metric: l.metric, status: l.status, points: l.points, exclusion: l.exclusion, flags: l.flags })),
       supplierFlags: review.flags.filter((f) => f.lineId === null),
       notes: review.notes,
       estimates: estimates.map((e) => ({ itemCode: e.item_code, poCount: e.po_count, medianDays: e.median_days, roundedDays: e.rounded_days })),
@@ -128,19 +129,21 @@ export const GET = handle(async (request) => {
   // Every line that is not counted yet (SPEC 4: out-of-scope and data issues), at most 2,000.
   if (params.get("lines") === "not_counted_yet") {
     const lines = (await db.query(
-      `select x.id as supplier_id, x.vendor_code, x.name, l.metric, l.detail
+      `select x.id as supplier_id, x.vendor_code, x.name, l.metric, l.detail,
+              (select i.description from item i where i.item_code = l.detail->>'itemCode' and i.deleted_at is null limit 1) as item_name
          from line_result l join supplier_score s on s.id = l.supplier_score_id join supplier x on x.id = s.supplier_id
         where l.score_run_id = $1 and l.metric = 'delivery' and l.status = 'not_counted_yet' and l.deleted_at is null
         order by x.vendor_code, l.detail->>'poNo', (l.detail->>'lineNo')::int limit 2000`,
       [runId],
     )).rows;
-    return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: l.metric, status: "not_counted_yet", points: null, ...l.detail })) });
+    return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: l.metric, status: "not_counted_yet", points: null, ...l.detail, itemName: l.item_name ?? null })) });
   }
 
   // The non-standard price review list (SPEC 3.7, REQ-014), at most 5,000 lines.
   if (params.get("lines") === "non_standard") {
     const lines = (await db.query(
       `select l.id, x.id as supplier_id, x.vendor_code, x.name, vg.code as group_code, l.detail,
+              (select i.description from item i where i.item_code = l.detail->>'itemCode' and i.deleted_at is null limit 1) as item_name,
               (select jsonb_build_object('reason', e.reason, 'by', u.name, 'at', e.excluded_at)
                  from line_exclusion e join app_user u on u.id = e.excluded_by where e.line_result_id = l.id and e.deleted_at is null) as exclusion,
               (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'type', f.flag_type, 'status', f.status, 'holds', f.holds, 'note', f.note) || f.detail order by f.id), '[]')
@@ -151,7 +154,7 @@ export const GET = handle(async (request) => {
         order by l.detail->>'itemCode', l.detail->>'uom', l.detail->>'poDate', l.detail->>'poNo' limit 5000`,
       [runId],
     )).rows.filter((l) => groups.get(l.group_code)?.show ?? true);
-    return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: "price", status: "non_standard", points: null, ...l.detail, id: Number(l.id), exclusion: l.exclusion, flags: l.flags })) });
+    return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: "price", status: "non_standard", points: null, ...l.detail, itemName: l.item_name ?? null, id: Number(l.id), exclusion: l.exclusion, flags: l.flags })) });
   }
 
   if (params.get("review") !== null) return json(await reviewLists(runId, null));

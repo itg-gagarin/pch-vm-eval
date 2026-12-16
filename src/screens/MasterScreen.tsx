@@ -1,29 +1,30 @@
 // Master data (user request 15 Dec 2026): read-only lists of everything the uploads loaded, and one
 // profile page per supplier (#/master/suppliers/<id>). Codes come from SAP (CLAUDE.md section 6), so
 // nothing is edited here: changes come through Upload. Since 16 Dec 2026 the page also holds
-// "Upload and preview" (#/master/upload) and, for Admin, "API access" (#/master/api: API keys). Lists page on the server (PO lines and
+// "Upload and preview" (#/master/upload) and, for Admin, "Receive data (API keys)" (#/master/api). Lists page on the server (PO lines and
 // receipts run to tens of thousands of rows).
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, KeyRound, Search, Upload } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, KeyRound, ListFilter, Search, Upload } from "lucide-react";
 import { UploadScreen } from "./UploadScreen";
 import { ApiKeysPanel } from "@/components/api-keys-panel";
 import { api } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
 import { canOpen } from "../screens";
 import { Message, PageHeader, num } from "@/components/page";
-import { DataTable } from "@/components/data-table";
+import { DataTable, RangePanel, ValuesPanel } from "@/components/data-table";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { GradePill, Pill, ScorePill } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { PillTab, PillTabsList } from "@/components/pill-tabs";
 import { Avatar, RunStatusPill, fmt, rp, supplierHref } from "./runs/shared";
 
 type Row = Record<string, unknown> & { id: number };
-interface Col { header: string; cell: (r: Row) => ReactNode; align?: "right" }
+interface Col { header: string; cell: (r: Row) => ReactNode; align?: "right"; /** Value to sort and filter on, in the supplier profile tables. */ value?: (r: Row) => string | number | null }
 
 const mono = (v: unknown) => <span className="font-mono text-xs">{String(v ?? "")}</span>;
 const n = (v: unknown, d = 2) => <span className="nums">{v === null || v === undefined ? "–" : fmt(Number(v), d)}</span>;
@@ -72,35 +73,35 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
   po: {
     label: "PO lines", group: true, help: "Purchase order lines, newest first. Received = all GRPO quantity on the line.",
     cols: [
-      { header: "PO / line · date", cell: (r) => <span className="leading-tight"><span className="block">{mono(`${r.poNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.poDate)}</span></span> },
+      { header: "PO / line · date", value: (r) => String(r.poDate ?? ""), cell: (r) => <span className="leading-tight"><span className="block">{mono(`${r.poNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.poDate)}</span></span> },
       { header: "Supplier", cell: supplierLink },
-      { header: "Item", cell: (r) => mono(r.itemCode) },
+      { header: "Item", value: (r) => String(r.itemCode), cell: (r) => mono(r.itemCode) },
       { header: "Qty · received", align: "right", cell: (r) => (
         <span className="leading-tight"><span className="block">{n(r.qty)} <span className="text-xs text-muted-foreground">{String(r.uom)}</span></span><span className="block text-xs text-muted-foreground">received {n(r.received)}</span></span>
       ) },
-      { header: "Line total", align: "right", cell: (r) => <span className="nums">{fmt(Number(r.lineTotal))} <span className="text-xs text-muted-foreground">{String(r.currency)}</span></span> },
-      { header: "Required", cell: (r) => date(r.requiredDate) },
-      { header: "Status", cell: (r) => <Pill tone={r.docStatus === "Closed" ? "good" : r.docStatus === "Cancelled" ? "neutral" : "info"}>{String(r.docStatus)}</Pill> },
+      { header: "Line total", align: "right", value: (r) => Number(r.lineTotal), cell: (r) => <span className="nums">{fmt(Number(r.lineTotal))} <span className="text-xs text-muted-foreground">{String(r.currency)}</span></span> },
+      { header: "Required", value: (r) => (r.requiredDate ? String(r.requiredDate) : null), cell: (r) => date(r.requiredDate) },
+      { header: "Status", value: (r) => String(r.docStatus), cell: (r) => <Pill tone={r.docStatus === "Closed" ? "good" : r.docStatus === "Cancelled" ? "neutral" : "info"}>{String(r.docStatus)}</Pill> },
     ],
   },
   grpo: {
     label: "Receipts (GRPO)", group: true, help: "Goods receipts, newest first, with quantities returned in SAP.",
     cols: [
-      { header: "GRPO / line · date", cell: (r) => <span className="leading-tight"><span className="block">{mono(`${r.grpoNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.grpoDate)}</span></span> },
+      { header: "GRPO / line · date", value: (r) => String(r.grpoDate ?? ""), cell: (r) => <span className="leading-tight"><span className="block">{mono(`${r.grpoNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.grpoDate)}</span></span> },
       { header: "Supplier", cell: supplierLink },
-      { header: "PO / line", cell: (r) => mono(`${r.poNo}/${r.poLineNo}`) },
-      { header: "Item", cell: (r) => mono(r.itemCode) },
-      { header: "Qty", align: "right", cell: (r) => n(r.qty) },
-      { header: "Returned", align: "right", cell: (r) => Number(r.returnedQty) > 0 ? <Pill tone="warn" className="nums">{fmt(Number(r.returnedQty))}</Pill> : n(r.returnedQty) },
+      { header: "PO / line", value: (r) => String(r.poNo), cell: (r) => mono(`${r.poNo}/${r.poLineNo}`) },
+      { header: "Item", value: (r) => String(r.itemCode), cell: (r) => mono(r.itemCode) },
+      { header: "Qty", align: "right", value: (r) => Number(r.qty), cell: (r) => n(r.qty) },
+      { header: "Returned", align: "right", value: (r) => (Number(r.returnedQty) > 0 ? "Has a return" : "No return"), cell: (r) => Number(r.returnedQty) > 0 ? <Pill tone="warn" className="nums">{fmt(Number(r.returnedQty))}</Pill> : n(r.returnedQty) },
     ],
   },
   lead_times: {
     label: "Lead times", group: true, help: "Agreed lead times. No item = the lead time covers all the supplier's items.",
     cols: [
       { header: "Supplier", cell: supplierLink },
-      { header: "Item", cell: (r) => (r.itemCode ? mono(r.itemCode) : <span className="text-muted-foreground">All items</span>) },
-      { header: "Days", align: "right", cell: (r) => n(r.leadTimeDays, 0) },
-      { header: "Valid from", cell: (r) => date(r.validFrom) },
+      { header: "Item", value: (r) => (r.itemCode ? String(r.itemCode) : "All items"), cell: (r) => (r.itemCode ? mono(r.itemCode) : <span className="text-muted-foreground">All items</span>) },
+      { header: "Days", align: "right", value: (r) => Number(r.leadTimeDays), cell: (r) => n(r.leadTimeDays, 0) },
+      { header: "Valid from", value: (r) => String(r.validFrom ?? ""), cell: (r) => date(r.validFrom) },
     ],
   },
   holidays: {
@@ -115,7 +116,7 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
 /** Tabs after the lists (user request 16 Dec 2026): loading data in, by file or by API key. */
 const DATA_IN: { id: string; label: string; show: (role: Role) => boolean }[] = [
   { id: "upload", label: "Upload and preview", show: (r) => can(r, "data.upload") || can(r, "data.read") },
-  { id: "api", label: "API access", show: (r) => can(r, "keys.manage") },
+  { id: "api", label: "Receive data (API keys)", show: (r) => can(r, "keys.manage") },
 ];
 
 export function MasterScreen({ role, tab, id }: { role: Role; tab: string; id: number | null }) {
@@ -148,28 +149,43 @@ export function MasterScreen({ role, tab, id }: { role: Role; tab: string; id: n
 
 const PAGE = 50;
 
-/** One list, paged and searched on the server. */
+/** One list, paged, searched and filtered on the server. */
+type ServerFilter = { in?: string[]; min?: string; max?: string };
+interface FilterMeta { name: string; label: string; kind: "values" | "range"; type: "date" | "number" | null }
+
 function ServerList({ type }: { type: string }) {
   const def = LISTS[type]!;
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
-  const [group, setGroup] = useState("all");
+  const [filters, setFilters] = useState<Record<string, ServerFilter>>({});
   const [offset, setOffset] = useState(0);
-  const [data, setData] = useState<{ rows: Row[]; total: number } | null>(null);
-  const [groups, setGroups] = useState<Row[]>([]);
+  const [data, setData] = useState<{ rows: Row[]; total: number; filters: FilterMeta[] } | null>(null);
   const [error, setError] = useState("");
 
   // Search after a short pause in typing.
   useEffect(() => { const t = setTimeout(() => { setQuery(q.trim()); setOffset(0); }, 300); return () => clearTimeout(t); }, [q]);
-  useEffect(() => { if (def.group) api<{ rows: Row[] }>("/api/master?type=groups&limit=200").then((r) => setGroups(r.rows)).catch(() => undefined); }, [def.group]);
-  useEffect(() => {
-    const p = new URLSearchParams({ type, offset: String(offset), limit: String(PAGE) });
+  const params = (extra: Record<string, string>) => {
+    const p = new URLSearchParams({ type, ...extra });
     if (query) p.set("q", query);
-    if (group !== "all") p.set("group", group);
-    api<{ rows: Row[]; total: number }>(`/api/master?${p}`).then(setData).catch((e) => setError(e.message));
-  }, [type, query, group, offset]);
+    if (Object.keys(filters).length) p.set("filters", JSON.stringify(filters));
+    return p;
+  };
+  useEffect(() => {
+    api<{ rows: Row[]; total: number; filters: FilterMeta[] }>(`/api/master?${params({ offset: String(offset), limit: String(PAGE) })}`)
+      .then(setData).catch((e) => setError(e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [type, query, filters, offset]);
 
+  const setFilter = (name: string, f: ServerFilter | null) => {
+    setOffset(0);
+    setFilters((all) => {
+      const next = { ...all };
+      if (f && ((f.in && f.in.length) || f.min || f.max)) next[name] = f; else delete next[name];
+      return next;
+    });
+  };
   const total = data?.total ?? 0;
+  const active = Object.keys(filters).length;
   return (
     <Card>
       <CardHeader>
@@ -181,30 +197,30 @@ function ServerList({ type }: { type: string }) {
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-full max-w-xs">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search codes and names" className="pl-8" aria-label={`Search ${def.label}`} />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search codes and names" className="h-8 pl-8" aria-label={`Search ${def.label}`} />
           </div>
-          {def.group && (
-            <Select value={group} onValueChange={(v) => { setGroup(v); setOffset(0); }}>
-              <SelectTrigger className="w-56" aria-label="Vendor group"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All vendor groups</SelectItem>
-                {groups.map((g) => <SelectItem key={g.id} value={String(g.code)}>{String(g.name)}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          )}
+          {/* One button per filter: tick several values, or "Only" for one; dates and numbers take a range. */}
+          {data?.filters.map((f) => (
+            <ServerFilterButton key={f.name} meta={f} value={filters[f.name]} onChange={(v) => setFilter(f.name, v)}
+              loadValues={() => api<{ values: [string, number][] }>(`/api/master?${params({ facet: f.name })}`).then((r) => r.values)} />
+          ))}
+          {active > 0 && <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => { setFilters({}); setOffset(0); }}>Clear filters</Button>}
           <span className="nums ml-auto text-sm text-muted-foreground">{data ? `${num(total)} record${total === 1 ? "" : "s"}` : "Loading…"}</span>
         </div>
         <div className="rounded-lg border bg-card">
           <Table aria-label={def.label}>
             <TableHeader>
-              <TableRow>{def.cols.map((c) => <TableHead key={c.header} className={c.align === "right" ? "text-right" : ""}>{c.header}</TableHead>)}</TableRow>
+              <TableRow>{def.cols.map((c) => <TableHead key={c.header} className={cn("whitespace-normal", c.align === "right" && "text-right")}>{c.header}</TableHead>)}</TableRow>
             </TableHeader>
             <TableBody>
               {data?.rows.map((r) => (
-                <TableRow key={r.id}>{def.cols.map((c) => <TableCell key={c.header} className={c.align === "right" ? "text-right" : ""}>{c.cell(r)}</TableCell>)}</TableRow>
+                <TableRow key={r.id}>{def.cols.map((c) => (
+                  // Text wraps inside its cell, so the list never scrolls sideways.
+                  <TableCell key={c.header} className={c.align === "right" ? "text-right" : "whitespace-normal [overflow-wrap:anywhere]"}>{c.cell(r)}</TableCell>
+                ))}</TableRow>
               ))}
               {data && data.rows.length === 0 && (
-                <TableRow><TableCell colSpan={def.cols.length} className="py-8 text-center text-muted-foreground">Nothing found.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={def.cols.length} className="py-8 text-center text-muted-foreground">{active || query ? "No record matches the search or filters." : "Nothing found."}</TableCell></TableRow>
               )}
             </TableBody>
           </Table>
@@ -216,6 +232,41 @@ function ServerList({ type }: { type: string }) {
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+/** A filter button above a master data list, with its panel. Values and counts come from the server. */
+function ServerFilterButton({ meta, value, onChange, loadValues }: {
+  meta: FilterMeta; value: ServerFilter | undefined; onChange: (v: ServerFilter | null) => void; loadValues: () => Promise<[string, number][]>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [options, setOptions] = useState<[string, number][] | null>(null);
+  useEffect(() => {
+    if (!open || meta.kind !== "values") return;
+    setOptions(null);
+    loadValues().then(setOptions).catch(() => setOptions([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const picked = value?.in ?? [];
+  const summary = meta.kind === "values"
+    ? (picked.length === 0 ? "" : picked.length <= 2 ? picked.join(", ") : `${picked.length} picked`)
+    : value?.min && value?.max ? `${value.min} – ${value.max}` : value?.min ? `from ${value.min}` : value?.max ? `up to ${value.max}` : "";
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm" className={cn("h-8 max-w-72 bg-card", summary && "border-primary/50 text-primary")}>
+          <ListFilter /> <span className="truncate">{meta.label}{summary && `: ${summary}`}</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-64 p-0">
+        <div className="border-b px-3 py-2 text-xs font-medium">Filter: {meta.label}</div>
+        {meta.kind === "values"
+          ? (options === null ? <p className="px-3 py-3 text-xs text-muted-foreground">Loading…</p>
+            : <ValuesPanel options={options} picked={picked} onChange={(next) => onChange(next.length ? { in: next } : null)} />)
+          : <RangePanel type={meta.type === "date" ? "date" : "number"} lo="" hi="" min={value?.min ?? ""} max={value?.max ?? ""}
+              onChange={(min, max) => onChange({ min, max })} onClear={() => onChange(null)} />}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -238,7 +289,7 @@ function SupplierProfile({ role, id }: { role: Role; id: number }) {
   const latest = p.runs[0];
   const table = (key: "po" | "grpo" | "lead_times", rows: Row[], label: string) => (
     <DataTable rows={rows} rowKey={(r) => r.id} label={label} empty="Nothing loaded."
-      columns={LISTS[key]!.cols.filter((c) => c.header !== "Supplier").map((c, i) => ({ id: String(i), header: c.header, cell: c.cell, align: c.align }))} />
+      columns={LISTS[key]!.cols.filter((c) => c.header !== "Supplier").map((c, i) => ({ id: String(i), header: c.header, cell: c.cell, align: c.align, sort: c.value }))} />
   );
   return (
     <>
@@ -281,16 +332,16 @@ function SupplierProfile({ role, id }: { role: Role; id: number }) {
           <Card><CardContent>
             <DataTable rows={p.runs} rowKey={(r) => r.runId} label="Scores by run" empty="Not in any run your role can see yet."
               columns={[
-                { id: "run", header: "Run", cell: (r) => openRuns ? <a className="hover:underline" href={supplierHref(r.runId, s.id)}>{r.period} · version {r.version}</a> : `${r.period} · version ${r.version}` },
-                { id: "status", header: "Status", cell: (r) => <RunStatusPill status={r.status} /> },
-                { id: "scope", header: "In scope", cell: (r) => <Pill tone={r.inScope ? "good" : "neutral"}>{r.inScope ? "Yes" : "No"}</Pill> },
+                { id: "run", header: "Run", filter: (r) => r.period, filterLabel: "Period", cell: (r) => openRuns ? <a className="hover:underline" href={supplierHref(r.runId, s.id)}>{r.period} · version {r.version}</a> : `${r.period} · version ${r.version}` },
+                { id: "status", header: "Status", secondary: true, filter: (r) => r.status, cell: (r) => <RunStatusPill status={r.status} /> },
+                { id: "scope", header: "In scope", filter: (r) => (r.inScope ? "Yes" : "No"), cell: (r) => <Pill tone={r.inScope ? "good" : "neutral"}>{r.inScope ? "Yes" : "No"}</Pill> },
                 { id: "d", header: "Delivery", align: "center", cell: (r) => <ScorePill value={r.delivery} /> },
                 { id: "q", header: "Quality", align: "center", cell: (r) => <ScorePill value={r.quality} /> },
                 { id: "r", header: "Resp.", align: "center", cell: (r) => <ScorePill value={r.responsiveness} /> },
                 { id: "p", header: "Price", align: "center", cell: (r) => <ScorePill value={r.price} /> },
                 { id: "t", header: "Total", align: "center", cell: (r) => <ScorePill value={r.total} /> },
-                { id: "g", header: "Grade", align: "center", cell: (r) => <GradePill grade={r.grade} /> },
-                { id: "a", header: "Action", wrap: true, cell: (r) => <span className="text-muted-foreground">{r.action ?? ""}</span> },
+                { id: "g", header: "Grade", align: "center", filter: (r) => r.grade ?? "No grade", cell: (r) => <GradePill grade={r.grade} /> },
+                { id: "a", header: "Action", secondary: true, cell: (r) => <span className="text-muted-foreground">{r.action ?? ""}</span> },
               ]} />
           </CardContent></Card>
         </TabsContent>

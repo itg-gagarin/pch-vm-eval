@@ -17,8 +17,9 @@ export const SCREENS: ScreenInfo[] = [
   { id: "settings", title: "Settings", permission: "settings.read" },
   { id: "master", title: "Master data", permission: "data.read" }, // read-only lists from the uploads
   { id: "upload", title: "Upload and preview", permission: "data.upload", partOf: { screen: "master", href: "master/upload" } },
-  { id: "users", title: "Users and roles", permission: "users.manage", partOf: { screen: "settings", href: "settings/users" } },
-  { id: "audit", title: "Audit trail", permission: null, partOf: { screen: "settings", href: "settings/audit" } }, // checked below: read_all or read_own
+  // Back in the main menu under Administration (user request 16 Dec 2026, second round).
+  { id: "users", title: "Users and roles", permission: "users.manage" },
+  { id: "audit", title: "Audit trail", permission: null }, // checked below: read_all or read_own
 ];
 
 export function canOpen(role: Role, screenId: string): boolean {
@@ -35,8 +36,12 @@ export function screensFor(role: Role): ScreenInfo[] {
     .filter((s) => s.id !== "reports" || !can(role, "runs.read_all"));
 }
 
-/** Old addresses (#/upload, #/users, #/audit) open their place inside the new page. */
+/** Addresses used for a while on 16 Dec 2026, before Users and Audit went back to the main menu. */
+const MOVED: Record<string, string> = { "settings/users": "users", "settings/audit": "audit" };
+
+/** Old addresses open their current place: #/upload inside Master data; #/settings/users at #/users. */
 export function redirectFor(route: string): string | null {
+  if (MOVED[route]) return MOVED[route]!;
   const [id, ...rest] = route.split("/");
   const s = SCREENS.find((x) => x.id === id && x.partOf);
   return s?.partOf ? [s.partOf.href, ...rest].join("/") : null;
@@ -47,7 +52,7 @@ export const MENU_GROUPS: { label: string | null; ids: string[] }[] = [
   { label: null, ids: ["home"] },
   { label: "Evaluation", ids: ["runs", "reports"] },
   { label: "Data", ids: ["master"] },
-  { label: "Administration", ids: ["settings"] },
+  { label: "Administration", ids: ["settings", "users", "audit"] },
 ];
 
 /** The menu on the left of Settings (user request 16 Dec 2026). */
@@ -60,15 +65,11 @@ export const SETTINGS_SECTIONS: { group: string; items: { id: string; label: str
     { id: "groups", label: "Vendor groups", help: "Which vendor groups are shown and scored." },
     { id: "flags", label: "Flag rules", help: "Rules that flag a line or supplier for review." },
   ] },
-  { group: "Administration", items: [
-    { id: "users", label: "Users and roles", help: "Who can sign in, and what each person may do. Every change is in the audit trail." },
-    { id: "audit", label: "Audit trail", help: "Who changed what, and when." },
-  ] },
 ];
 export const SCORING_SECTIONS = SETTINGS_SECTIONS[0]!.items.map((i) => i.id);
 
-/** The Settings sections a role sees: scoring with settings.read; Users and Audit as their screens. */
+/** The Settings sections a role sees (all of them with settings.read). */
 export function settingsSectionsFor(role: Role) {
-  const allowed = (id: string) => (SCORING_SECTIONS.includes(id) ? can(role, "settings.read") : canOpen(role, id));
-  return SETTINGS_SECTIONS.map((g) => ({ ...g, items: g.items.filter((i) => allowed(i.id)) })).filter((g) => g.items.length > 0);
+  const allowed = () => can(role, "settings.read");
+  return SETTINGS_SECTIONS.map((g) => ({ ...g, items: g.items.filter(() => allowed()) })).filter((g) => g.items.length > 0);
 }

@@ -15,6 +15,7 @@ import { PillTab, PillTabsList } from "@/components/pill-tabs";
 import { NewPeriodDialog, nextPeriodCode } from "@/components/new-period-dialog";
 import { PchReport } from "./ReportsScreen";
 import { Message, PageHeader, num, when } from "@/components/page";
+import { Legend } from "@/components/legend";
 import { DataTable, type Column } from "@/components/data-table";
 import { GRADE_TONE, GradePill, Pill, ScorePill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
 import { ReasonDialog } from "@/components/reason-dialog";
@@ -25,7 +26,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import {
-  Avatar, DeliveryResult, METRICS, RunStatusPill, ScopePill, fmt, rp, supplierHref,
+  Avatar, DeliveryResult, ItemCell, METRICS, priceLegend, supplierReviewLegend, deliveryText, scopeText, RunStatusPill, ScopePill, fmt, rp, supplierHref,
   type DeliveryLine, type FlagItem, type PriceLine, type ReviewLists, type Rule, type RunSettings, type RunStatus, type SupplierRow,
   saveCsv,
 } from "./runs/shared";
@@ -324,7 +325,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
             <TabsContent value="nonStandard">
               <Section title="Non-standard price review list"
                 description={`PO lines in the period with a unit price more than ${detail.run.settings.price.nonStandardPct}% above or below the item median (item + UoM, all suppliers, the period and the ${detail.run.settings.price.baseLookbackMonths} months before). They are not scored, unless the evaluator marks the line a real price change: then it is scored against its base price like any other line.`}>
-                {nonStandard === null ? <Loading /> : <NonStandardTable lines={nonStandard} runId={detail.run.id} mayReview={mayReview} onDone={reload} onError={setError}
+                {nonStandard === null ? <Loading /> : <NonStandardTable settings={detail.run.settings} lines={nonStandard} runId={detail.run.id} mayReview={mayReview} onDone={reload} onError={setError}
                   onDownload={() => saveCsv(`${detail.run.period}_v${detail.run.version}_non_standard_prices.csv`,
                     ["vendor_code", "name", "po_no", "line_no", "po_date", "item_code", "uom", "qty", "unit_price", "item_median", "diff_from_median_pct"],
                     nonStandard.map((l) => [l.vendorCode ?? "", l.name ?? "", l.poNo, l.lineNo, l.poDate, l.itemCode, l.uom, l.qty, l.unitPrice ?? "", l.medianPrice ?? "", l.diffFromMedianPct ?? ""]))} />}
@@ -427,6 +428,17 @@ function ScoreSpread({ rows, settings, rule }: { rows: SupplierRow[]; settings: 
   );
 }
 
+/** What a supplier row has waiting for review, in words, for the Review column filter. */
+function supplierReviewTags(r: SupplierRow): string[] {
+  const out: string[] = [];
+  if (r.openHolds > 0) out.push("Held flag");
+  if (r.openFlags - r.openHolds > 0) out.push("Open flag");
+  if (r.exclusions > 0) out.push("Excluded lines");
+  if (r.priceNonStandard > 0) out.push("Non-standard prices");
+  if (r.deliveryWaiting > 0) out.push("Lines waiting");
+  return out.length ? out : ["Nothing to review"];
+}
+
 function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = false }: {
   rows: SupplierRow[]; detail: RunDetail; onOpen: (r: SupplierRow) => void; empty: string; caption: string; toolbar?: ReactNode; out?: boolean;
 }) {
@@ -437,36 +449,36 @@ function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = fa
   }));
   const columns: Column<SupplierRow>[] = [
     {
-      id: "supplier", header: "Supplier", sort: (r) => r.name,
+      id: "supplier", header: "Supplier · group", sort: (r) => r.name, filter: (r) => r.groupName, filterLabel: "Group",
       cell: (r) => (
         <a href={supplierHref(detail.run.id, r.supplierId)} className="group flex items-center gap-2.5" onClick={(e) => e.stopPropagation()}>
           <Avatar name={r.name} />
           <span className="min-w-0 leading-tight">
-            <span className="block max-w-40 truncate font-medium group-hover:underline" title={r.name}>{r.name}</span>
-            <span className="block max-w-40 truncate text-xs text-muted-foreground" title={r.groupName}><span className="font-mono">{r.vendorCode}</span> · {r.groupName.replace(/^V\. /, "")}</span>
+            <span className="line-clamp-2 block max-w-44 font-medium group-hover:underline" title={r.name}>{r.name}</span>
+            <span className="line-clamp-2 block max-w-44 text-xs text-muted-foreground" title={r.groupName}><span className="font-mono">{r.vendorCode}</span> · {r.groupName.replace(/^V\. /, "")}</span>
           </span>
         </a>
       ),
     },
     // PO value with the receipt lines under it: one column instead of two, so the table fits the page.
-    { id: "po", header: "PO value · receipts", align: "right", sort: (r) => r.poValue, cell: (r) => (
+    { id: "po", header: "PO value · receipts", secondary: true, align: "right", sort: (r) => r.poValue, cell: (r) => (
       <span className="leading-tight">
         <span className="nums block">{rp(r.poValue)}</span>
         <span className="nums block text-xs text-muted-foreground">{num(r.grpoLines)} receipt lines</span>
       </span>
     ) },
-    { id: "scope", header: "Scope", cell: (r) => <ScopePill row={r} rule={detail.run.scopeRule} /> },
+    { id: "scope", header: "Scope", secondary: !out, filter: scopeText, nowrap: true, cell: (r) => <ScopePill row={r} rule={detail.run.scopeRule} /> },
     ...(out
       ? [{ id: "reason", header: "Reason", wrap: true, cell: (r: SupplierRow) => <span className="text-muted-foreground">{r.reason ?? ""}</span> }]
       : [...scoreCols, {
-        id: "total", header: "Total · grade", align: "right" as const, sort: (r: SupplierRow) => r.total,
+        id: "total", header: "Total · grade", align: "right" as const, sort: (r: SupplierRow) => r.total, filter: (r: SupplierRow) => r.grade, filterLabel: "Grade",
         cell: (r: SupplierRow) => (r.inOr ? (
           <span className="inline-flex items-center justify-end gap-1.5">
             <ScorePill value={r.total} bands={bands} reason={r.naReasons?.total} />
             <GradePill grade={r.grade} title={r.action ?? r.naReasons?.total} />
           </span>) : null),
       }, {
-        id: "flags", header: "Review", sort: (r: SupplierRow) => r.openFlags * 1000 + r.priceNonStandard + r.exclusions,
+        id: "flags", header: "Review", sort: (r: SupplierRow) => r.openFlags * 1000 + r.priceNonStandard + r.exclusions, filter: supplierReviewTags,
         cell: (r: SupplierRow) => (
           <div className="flex max-w-36 flex-wrap gap-1">
             {r.openHolds > 0 && <Pill tone="bad" icon={<Ban />} title={`${r.openHolds} "hold from scoring" flag(s) open: no total until cleared`} className="nums">{r.openHolds} hold</Pill>}
@@ -484,6 +496,7 @@ function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = fa
         <p className="text-sm text-muted-foreground">{caption}</p>
         <DataTable dense rows={rows} columns={columns} rowKey={(r) => r.supplierId} empty={empty} label={caption} toolbar={toolbar} onRowClick={onOpen}
           search={(r) => `${r.name} ${r.vendorCode} ${r.groupName}`} searchPlaceholder="Search supplier, code or group" />
+        {!out && <Legend title="What do the Review badges mean?" items={supplierReviewLegend()} />}
       </CardContent>
     </Card>
   );
@@ -492,22 +505,22 @@ function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = fa
 function WaitingTable({ lines, runId }: { lines: DeliveryLine[]; runId: number }) {
   return (
     <DataTable rows={lines} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Lines not counted yet" empty="Every line due in the period is counted."
-      search={(l) => `${l.vendorCode} ${l.name} ${l.poNo} ${l.itemCode}`} searchPlaceholder="Search supplier, PO or item"
+      search={(l) => `${l.vendorCode} ${l.name} ${l.poNo} ${l.itemCode} ${l.itemName ?? ""}`} searchPlaceholder="Search supplier, PO or item"
       columns={[
         { id: "supplier", header: "Supplier", sort: (l) => l.name ?? "", cell: (l) => (
           <a className="hover:underline" href={supplierHref(runId, l.supplierId!)}><span className="font-mono text-xs text-muted-foreground">{l.vendorCode}</span> {l.name}</a>
         ) },
         { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
-        { id: "item", header: "Item", cell: (l) => <span className="font-mono text-xs">{l.itemCode}</span> },
+        { id: "item", header: "Item", sort: (l) => l.itemCode, filter: (l) => `${l.itemName ?? "(no name)"} · ${l.itemCode}`, cell: (l) => <ItemCell code={l.itemCode} name={l.itemName} /> },
         { id: "due", header: "Due", sort: (l) => l.dueDate, cell: (l) => <span className="nums">{l.dueDate ?? "–"}</span> },
-        { id: "result", header: "Result", cell: (l) => <DeliveryResult line={l} /> },
-        { id: "reason", header: "Why", wrap: true, cell: (l) => <span className="text-muted-foreground">{l.reason?.replace(/^Not counted yet: /, "") ?? ""}</span> },
+        { id: "result", header: "Result", filter: deliveryText, cell: (l) => <DeliveryResult line={l} /> },
+        { id: "reason", header: "Why", filter: (l) => l.reason?.replace(/^Not counted yet: /, "") ?? null, cell: (l) => <span className="text-muted-foreground">{l.reason?.replace(/^Not counted yet: /, "") ?? ""}</span> },
       ]} />
   );
 }
 
-function NonStandardTable({ lines, runId, onDownload, mayReview, onDone, onError }: {
-  lines: PriceLine[]; runId: number; onDownload: () => void; mayReview: boolean; onDone: (m?: string) => Promise<void>; onError: (m: string) => void;
+function NonStandardTable({ lines, runId, onDownload, mayReview, onDone, onError, settings }: {
+  settings: RunSettings; lines: PriceLine[]; runId: number; onDownload: () => void; mayReview: boolean; onDone: (m?: string) => Promise<void>; onError: (m: string) => void;
 }) {
   const [marking, setMarking] = useState<PriceLine | null>(null);
   const real = (l: PriceLine) => l.flags?.some((f) => f.type === "real_price_change") ?? false;
@@ -529,25 +542,30 @@ function NonStandardTable({ lines, runId, onDownload, mayReview, onDone, onError
         await api("/api/runs", { method: "POST", body: { action: "realPriceChange", lineId: marking!.id, on: true, reason } });
         await onDone(`PO ${marking!.poNo}/${marking!.lineNo} marked as a real price change and scored.`);
       }} />
+    <div className="mb-3"><Legend title="What is a non-standard price?" items={priceLegend(settings.price).slice(0, 1).concat([
+      { term: <span className="text-xs font-medium">Mark real</span>, text: "If the evaluator knows the price really changed (not a different product under the same code), Mark real scores the line against its base price. Undo puts it back." },
+    ])} /></div>
     {!mayReview && <p className="mb-2 text-xs text-muted-foreground">Only the evaluator can mark a real price change, on a draft run.</p>}
 
     <DataTable rows={lines} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Non-standard prices" empty="No non-standard price in this run."
-      search={(l) => `${l.vendorCode} ${l.name} ${l.poNo} ${l.itemCode}`} searchPlaceholder="Search supplier, PO or item"
+      search={(l) => `${l.vendorCode} ${l.name} ${l.poNo} ${l.itemCode} ${l.itemName ?? ""}`} searchPlaceholder="Search supplier, PO or item"
       toolbar={<Button variant="outline" size="sm" className="bg-card" disabled={lines.length === 0} onClick={onDownload}><Download /> Download for Excel</Button>}
       columns={[
         { id: "supplier", header: "Supplier", sort: (l) => l.name ?? "", cell: (l) => (
           <a className="hover:underline" href={supplierHref(runId, l.supplierId!)}><span className="font-mono text-xs text-muted-foreground">{l.vendorCode}</span> {l.name}</a>
         ) },
-        { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
-        { id: "date", header: "PO date", sort: (l) => l.poDate, cell: (l) => <span className="nums">{l.poDate}</span> },
-        { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <><span className="font-mono text-xs">{l.itemCode}</span> <span className="text-muted-foreground">{l.uom}</span></> },
+        { id: "po", header: "PO / line · date", sort: (l) => l.poDate, cell: (l) => <span className="leading-tight"><span className="block font-mono text-xs">{l.poNo}/{l.lineNo}</span><span className="nums block text-xs text-muted-foreground">{l.poDate}</span></span> },
+        { id: "item", header: "Item", sort: (l) => l.itemCode, filter: (l) => `${l.itemName ?? "(no name)"} · ${l.itemCode}`, cell: (l) => <ItemCell code={l.itemCode} name={l.itemName} uom={l.uom} /> },
         { id: "qty", header: "Qty", align: "right", sort: (l) => l.qty, cell: (l) => <span className="nums">{fmt(l.qty)}</span> },
         { id: "unit", header: "Unit price", align: "right", sort: (l) => l.unitPrice ?? null, cell: (l) => <span className="nums">{l.unitPrice === undefined ? "–" : fmt(l.unitPrice)}</span> },
-        { id: "median", header: "Item median", align: "right", cell: (l) => <span className="nums">{l.medianPrice === undefined ? "–" : fmt(l.medianPrice)}</span> },
-        { id: "diff", header: "vs median", align: "right", sort: (l) => Math.abs(l.diffFromMedianPct ?? 0), cell: (l) => (
-          <Pill tone="warn" icon={<Flag />} className="nums">{l.diffFromMedianPct === undefined ? "–" : `${l.diffFromMedianPct > 0 ? "+" : ""}${fmt(l.diffFromMedianPct)}%`}</Pill>
+        // How far from the item's median, with the median itself under it.
+        { id: "diff", header: "vs item median", align: "right", sort: (l) => Math.abs(l.diffFromMedianPct ?? 0), filter: (l) => l.diffFromMedianPct ?? null, cell: (l) => (
+          <span className="leading-tight">
+            <Pill tone="warn" icon={<Flag />} className="nums">{l.diffFromMedianPct === undefined ? "–" : `${l.diffFromMedianPct > 0 ? "+" : ""}${fmt(l.diffFromMedianPct)}%`}</Pill>
+            <span className="nums block text-xs text-muted-foreground">median {l.medianPrice === undefined ? "–" : fmt(l.medianPrice)}</span>
+          </span>
         ) },
-        { id: "real", header: "Real price change?", sort: (l) => (real(l) ? 1 : 0), cell: (l) => real(l)
+        { id: "real", header: "Real price change?", sort: (l) => (real(l) ? 1 : 0), filter: (l) => (real(l) ? "Marked real, scored" : l.ifReal ? "Not marked" : "No base price"), cell: (l) => real(l)
           ? <div className="flex items-center gap-1"><Pill tone="info" icon={<Check />} title={l.flags?.find((f) => f.type === "real_price_change")?.note ?? undefined}>Scored{l.ifReal ? ` · ${l.ifReal.points} pts` : ""}</Pill>
               {mayReview && <Button variant="ghost" size="icon-sm" aria-label={`Undo real price change on ${l.poNo}/${l.lineNo}`} title="Undo" onClick={() => void undo(l)}><Undo2 /></Button>}</div>
           : mayReview && l.id !== undefined
@@ -741,12 +759,12 @@ function ReviewPanel({ lists, detail, mayReview, onDone, onError }: {
         <DataTable rows={ruleFlags} rowKey={(f) => f.id} label="Flags" empty="No flag rule matched in this run."
           search={(f) => `${f.vendorCode} ${f.name} ${f.ruleName} ${f.poNo ?? ""}`} searchPlaceholder="Search supplier, rule or PO"
           columns={[
-            { id: "status", header: "Status", sort: (f) => (f.status === "open" ? 0 : 1), cell: (f) => f.status === "open"
+            { id: "status", header: "Status", sort: (f) => (f.status === "open" ? 0 : 1), filter: (f) => (f.status === "open" ? (f.holds ? "Open · holds" : "Open") : "Cleared"), nowrap: true, cell: (f) => f.status === "open"
               ? <Pill tone={f.holds ? "bad" : "info"} icon={f.holds ? <Ban /> : <Flag />}>{f.holds ? "Open · holds" : "Open"}</Pill>
               : <Pill tone="good" icon={<Check />} title={`${f.clearedBy ?? ""}${f.clearedAt ? `, ${when(f.clearedAt)}` : ""}`}>Cleared</Pill> },
             { id: "supplier", header: "Supplier", sort: (f) => f.name, cell: where },
-            { id: "rule", header: "Rule", wrap: true, cell: (f) => <span><span className="font-medium">{f.ruleName}</span> <span className="text-muted-foreground">{f.condition}</span></span> },
-            { id: "line", header: "Line", cell: (f) => f.poNo ? <span className="font-mono text-xs">{f.metric} · {f.poNo}/{f.lineNo}</span> : <span className="text-xs text-muted-foreground">Supplier</span> },
+            { id: "rule", header: "Rule", filter: (f) => f.ruleName, cell: (f) => <span><span className="font-medium">{f.ruleName}</span> <span className="text-muted-foreground">{f.condition}</span></span> },
+            { id: "line", header: "Line", filter: (f) => f.metric ?? "supplier", filterLabel: "Score part", cell: (f) => f.poNo ? <span className="font-mono text-xs">{f.metric} · {f.poNo}/{f.lineNo}</span> : <span className="text-xs text-muted-foreground">Supplier</span> },
             { id: "note", header: "Note", wrap: true, cell: (f) => <span className="text-muted-foreground">{f.note ?? ""}</span> },
             { id: "act", header: <span className="sr-only">Action</span>, cell: (f) => f.status === "open" && mayReview
               ? <Button variant="outline" size="sm" className="bg-card" onClick={() => setClearing(f)}>Clear…</Button> : null },
@@ -756,9 +774,9 @@ function ReviewPanel({ lists, detail, mayReview, onDone, onError }: {
         <DataTable rows={lists.exclusions} rowKey={(e) => e.lineId} label="Excluded lines" empty="No line is excluded."
           columns={[
             { id: "supplier", header: "Supplier", sort: (e) => e.name, cell: (e) => where(e) },
-            { id: "line", header: "Line", cell: (e) => <span className="font-mono text-xs">{e.metric} · {e.poNo}/{e.lineNo} · {e.itemCode}</span> },
+            { id: "line", header: "Line", filter: (e) => e.metric, filterLabel: "Score part", cell: (e) => <span className="font-mono text-xs">{e.metric} · {e.poNo}/{e.lineNo} · {e.itemCode}</span> },
             { id: "reason", header: "Reason", wrap: true, cell: (e) => e.reason },
-            { id: "by", header: "By", cell: (e) => <span className="text-muted-foreground">{e.by}, {when(e.at)}</span> },
+            { id: "by", header: "By", sort: (e) => e.at, filter: (e) => e.by, cell: (e) => <span className="text-muted-foreground">{e.by}, {when(e.at)}</span> },
             { id: "act", header: <span className="sr-only">Action</span>, cell: (e) => mayReview
               ? <Button variant="outline" size="sm" className="bg-card" onClick={() => void restore(e.lineId, `PO ${e.poNo}/${e.lineNo}`)}><Undo2 /> Restore</Button> : null },
           ]} />

@@ -1,5 +1,6 @@
 // Types and small pieces shared by the Runs screen and the supplier page.
-import { CircleCheck, CircleDashed, CircleX, Clock, Flag, Lock, Pencil, Send } from "lucide-react";
+import { Ban, Check, CircleCheck, CircleDashed, CircleX, Clock, Flag, Lock, Pencil, Send, TriangleAlert } from "lucide-react";
+import type { LegendItem } from "@/components/legend";
 import { Pill, scoreTone, type GradeBands, type Tone } from "@/components/status";
 import { qualityScore } from "../../../api/_lib/runs/ncf-scores";
 import type { Parameters } from "../../../api/_lib/settings/parameters";
@@ -45,7 +46,7 @@ export interface ReviewLists { exclusions: ExclusionItem[]; flags: FlagItem[]; n
 /** A Delivery line (slice 5). */
 export interface DeliveryLine extends Partial<LineReview> {
   metric: "delivery"; status: "counted" | "not_counted_yet"; points: number | null;
-  poNo: string; lineNo: number; itemCode: string; poDate: string; requiredDate: string | null;
+  poNo: string; lineNo: number; itemCode: string; itemName?: string | null; poDate: string; requiredDate: string | null;
   leadTimeDays: number | null; leadTimeSource: string; dueDate: string | null;
   qtyOrdered: number; qtyByDue: number | null; pctByDue: number | null; reason?: string;
   /** The receipts (GRPO lines) behind the line, kept with runs from slice 9 on. */
@@ -54,7 +55,7 @@ export interface DeliveryLine extends Partial<LineReview> {
 }
 /** An item with NCF returns (slice 6, Quality). */
 export interface QualityLine {
-  metric: "quality"; itemCode: string; grpoQty: number; returnQty: number; receivedQty: number; rejectPct: number; pos: number; ncfNos: string[]; supplierRatePct: number;
+  metric: "quality"; itemCode: string; itemName?: string | null; grpoQty: number; returnQty: number; receivedQty: number; rejectPct: number; pos: number; ncfNos: string[]; supplierRatePct: number;
 }
 /** One NCF and its reply (slice 6, Responsiveness). */
 export interface ReplyLine {
@@ -68,6 +69,8 @@ export interface PriceLine extends Partial<LineReview> {
   unitPrice?: number; medianPrice?: number; diffFromMedianPct?: number;
   baseMonth?: string; monthsBack?: number; basePrice?: number; baseLines?: number; changePct?: number; allowancePct?: number;
   reason?: string; why?: string; vendorCode?: string; name?: string; supplierId?: number;
+  /** The item's name from master data (not part of the score). */
+  itemName?: string | null;
   ifReal?: { points: number; baseMonth: string; basePrice: number; changePct: number; allowancePct: number } | null; ifRealWhy?: string | null;
 }
 export type AnyLine = DeliveryLine | QualityLine | ReplyLine | PriceLine;
@@ -134,12 +137,48 @@ export function ScopePill({ row, rule }: { row: SupplierRow; rule: Rule }) {
   return <Pill tone="neutral" icon={<CircleX />} title={row.reason ?? undefined}>Out of scope</Pill>;
 }
 
+/** The review state of a line in words, for the Review column filter. A line can carry several. */
+export function reviewTags(l: Partial<LineReview>): string[] {
+  const out: string[] = [];
+  if (l.exclusion) out.push("Excluded");
+  for (const f of l.flags ?? []) {
+    if (f.type === "real_price_change") out.push("Real change");
+    else if (f.type === "rule") out.push(f.status === "cleared" ? "Flag cleared" : f.holds ? "Flag holding" : "Flag open");
+  }
+  return out.length ? [...new Set(out)] : ["Nothing to review"];
+}
+
+/** Scope in words, for the column filter. */
+export function scopeText(row: SupplierRow): string {
+  return row.inAnd ? "AND + OR" : row.inOr ? "OR only" : "Out of scope";
+}
+
+/**
+ * An item: its name from master data on top, the code (and unit) below. The name is only
+ * there to recognise the item; scoring always works on the code.
+ */
+export function ItemCell({ code, name, uom }: { code: string; name?: string | null; uom?: string }) {
+  return (
+    <span className="block leading-tight">
+      <span className="block text-sm" title={name ?? undefined}>{name || <span className="text-muted-foreground italic">no name in master data</span>}</span>
+      <span className="block font-mono text-xs text-muted-foreground">{code}{uom ? <span className="font-sans"> · {uom}</span> : null}</span>
+    </span>
+  );
+}
+
+export function deliveryText(l: DeliveryLine): string {
+  return l.status !== "counted" ? "Not counted yet" : l.points === 1 ? "On time and complete" : "Late or short";
+}
 export function deliveryTone(l: DeliveryLine): Tone {
   return l.status !== "counted" ? "neutral" : l.points === 1 ? "good" : "bad";
 }
 export function DeliveryResult({ line }: { line: DeliveryLine }) {
-  if (line.status !== "counted") return <Pill tone="neutral" icon={<Clock />} title={line.reason}>Not counted yet</Pill>;
-  return line.points === 1 ? <Pill tone="good" icon={<CircleCheck />}>On time and complete</Pill> : <Pill tone="bad" icon={<CircleX />}>Late or short</Pill>;
+  if (line.status !== "counted") return <Pill tone="neutral" icon={<Clock />} title={line.reason}>{deliveryText(line)}</Pill>;
+  return line.points === 1 ? <Pill tone="good" icon={<CircleCheck />}>{deliveryText(line)}</Pill> : <Pill tone="bad" icon={<CircleX />}>{deliveryText(line)}</Pill>;
+}
+
+export function replyText(line: ReplyLine, top: number): string {
+  return line.status !== "counted" ? "Not scored yet" : `${line.points ?? 0} of ${top} points`;
 }
 
 export function ReplyResult({ line, top }: { line: ReplyLine; top: number }) {
@@ -150,6 +189,13 @@ export function ReplyResult({ line, top }: { line: ReplyLine; top: number }) {
 }
 
 const WHY_LABEL: Record<string, string> = { few_purchases: "Too few purchases", no_base: "No base price", no_value: "No qty or value" };
+/** The Price result in words (also what the column filter offers). */
+export function priceText(line: PriceLine, points: Parameters["price"]["points"]): string {
+  if (line.status === "non_standard") return "Non-standard";
+  if (line.status !== "counted") return WHY_LABEL[line.why ?? ""] ?? "Not scored";
+  const pts = line.points ?? 0;
+  return pts === points.cheaper && (line.changePct ?? 0) < 0 ? "Cheaper" : pts === points.above ? "Above allowance" : "Within allowance";
+}
 export function priceTone(l: PriceLine, p: Parameters["price"]["points"]): Tone {
   if (l.status === "non_standard") return "warn";
   if (l.status !== "counted") return "neutral";
@@ -157,13 +203,71 @@ export function priceTone(l: PriceLine, p: Parameters["price"]["points"]): Tone 
 }
 export function PriceResult({ line, points }: { line: PriceLine; points: Parameters["price"]["points"] }) {
   if (line.status === "non_standard") return <Pill tone="warn" icon={<Flag />} title={line.reason}>Non-standard</Pill>;
-  if (line.status !== "counted") return <Pill tone="neutral" title={line.reason}>{WHY_LABEL[line.why ?? ""] ?? "Not scored"}</Pill>;
+  if (line.status !== "counted") return <Pill tone="neutral" title={line.reason}>{priceText(line, points)}</Pill>;
   const pts = line.points ?? 0;
-  const word = pts === points.cheaper && (line.changePct ?? 0) < 0 ? "Cheaper" : pts === points.above ? "Above allowance" : "Within allowance";
+  const word = priceText(line, points);
   return <Pill tone={pts === points.above ? "bad" : "good"} className="nums">{word} · {pts} pt{pts === 1 ? "" : "s"}</Pill>;
 }
 
 /** An item's reject % coloured by the score that rate would get in the run's quality table. */
 export function rejectTone(ratePct: number, s: RunSettings): Tone {
   return scoreTone(qualityScore(ratePct, s.quality), s.gradeBands);
+}
+
+// ---- Keys for the "What do these mean?" boxes (user request 16 Dec 2026) ----
+
+/** Where flags come from, said once for every key below. */
+const FLAG_ORIGIN = "Flags are raised by the flag rules in Settings, Flag rules, when a run is made (for example \"reject % above 10\"). They ask a person to look; they do not change a score unless the rule is set to hold.";
+
+/** The Review column of a Delivery or Price line. */
+export function lineReviewLegend(): LegendItem[] {
+  return [
+    { term: <Pill tone="info" icon={<Flag />}>Flag</Pill>, text: <>{FLAG_ORIGIN} A blue flag is only for checking: the line still counts.</> },
+    { term: <Pill tone="bad" icon={<Flag />}>Held</Pill>, text: "A flag rule set to \"hold from scoring\" matched. The line stays out of the score until the evaluator clears the flag with a note (under Runs and review, Review)." },
+    { term: <Pill tone="good" icon={<Check />}>Cleared</Pill>, text: "Someone checked the flag and cleared it with a note (hover for the note). The line counts normally." },
+    { term: <Pill tone="neutral" icon={<Ban />}>Excluded</Pill>, text: "The evaluator left the line out of the score on purpose, with a reason (hover to read it). Restore puts it back." },
+    { term: <Pill tone="info" icon={<Check />}>Real change</Pill>, text: "Only on a non-standard price: the evaluator confirmed the price really changed, so the line is scored against its base price after all." },
+  ];
+}
+
+/** The Price results, with the values from the run's own settings. */
+export function priceLegend(p: Parameters["price"]): LegendItem[] {
+  return [
+    { term: <Pill tone="warn" icon={<Flag />}>Non-standard</Pill>, text: <>The unit price is more than {p.nonStandardPct}% above or below the <span className="font-medium text-foreground">median</span> (middle) price of the same item, in the same unit, bought from all suppliers in the period. It is <span className="font-medium text-foreground">not scored</span>: usually the item code covers different goods (a catch-all, service or fixed-asset code), or the price or unit was keyed in wrongly. Nothing has to be done. If the price change is real, the evaluator can press Real change to score it.</> },
+    { term: <Pill tone="neutral">Too few purchases</Pill>, text: <>The item was bought at a standard price {p.minStandardPurchasesMoreThan} time{p.minStandardPurchasesMoreThan === 1 ? "" : "s"} or fewer in the period: too few to compare fairly. Not scored.</> },
+    { term: <Pill tone="neutral">No base price</Pill>, text: <>No standard purchase of the item in the {p.baseLookbackMonths} months before, so there is nothing to compare with. Not scored.</> },
+    { term: <Pill tone="good">Cheaper · {p.points.cheaper} pts</Pill>, text: <>Lower than the base price. The base price is the average standard price of the item (all suppliers) in the nearest earlier month.</> },
+    { term: <Pill tone="good">Within allowance · {p.points.within} pts</Pill>, text: <>Higher than the base price, but by no more than the allowance: {p.allowancePctPerMonth}% for each month between the base month and this PO.</> },
+    { term: <Pill tone="bad">Above allowance · {p.points.above} pts</Pill>, text: "Higher than the base price by more than the allowance." },
+    { term: <span className="text-xs font-medium">vs median</span>, text: "How far this price is from the item's median price; the median itself is shown under it." },
+  ];
+}
+
+/** The Delivery results. */
+export function deliveryLegend(d: Parameters["delivery"]): LegendItem[] {
+  return [
+    { term: <Pill tone="good" icon={<CircleCheck />}>On time and complete</Pill>, text: <>At least {d.onTimeQtyPct}% of the ordered quantity was received by the due date{d.toleranceDays ? ` (plus ${d.toleranceDays} days)` : ""}. The due date is the PO date plus the lead time, or the required date on the PO if that is later. 1 point.</> },
+    { term: <Pill tone="bad" icon={<CircleX />}>Late or short</Pill>, text: "Less than that was received by the due date. 0 points." },
+    { term: <Pill tone="neutral" icon={<Clock />}>Not counted yet</Pill>, text: "The line cannot be judged yet: for example the due date is after the end of the period, or there is no lead time and no required date. Hover for the reason." },
+  ];
+}
+
+/** The Review column of the supplier list in a run. */
+export function supplierReviewLegend(): LegendItem[] {
+  return [
+    { term: <Pill tone="bad" icon={<Ban />}>1 hold</Pill>, text: <>{FLAG_ORIGIN} A hold flag keeps the supplier&apos;s total and grade empty until the evaluator clears it with a note.</> },
+    { term: <Pill tone="info" icon={<Flag />}>2</Pill>, text: "Open flags to check. They do not change the score." },
+    { term: <Pill tone="neutral">1 excl.</Pill>, text: "Lines the evaluator left out of the score, each with a reason." },
+    { term: <Pill tone="warn" icon={<TriangleAlert />}>3</Pill>, text: "Non-standard price lines: prices far from the item's median, not scored. See the Non-standard prices tab." },
+    { term: <Pill tone="neutral">4 waiting</Pill>, text: "Delivery lines not counted yet (due after the period, or no lead time)." },
+  ];
+}
+
+/** The Flags column of the PCH report. */
+export function reportFlagLegend(): LegendItem[] {
+  return [
+    { term: <Pill tone="warn" icon={<Flag />}>1</Pill>, text: <>{FLAG_ORIGIN} Amber: flags still open.</> },
+    { term: <Pill tone="good">1 ✓</Pill>, text: "Flags someone checked and cleared with a note." },
+    { term: <span className="text-xs">no rank, total n/a</span>, text: "A hold flag is open: the supplier gets no total or grade until it is cleared." },
+  ];
 }
