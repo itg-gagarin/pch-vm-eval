@@ -113,6 +113,10 @@ describe.skipIf(!TEST_DATABASE_URL)("Review, submit, approve and lock (/api/runs
     const blocked = await post(evaluator, { action: "submit", runId });
     expect(blocked.status).toBe(409);
     expect((await blocked.json()).error).toMatch(/hold from scoring/);
+    // Finalise (approval off, 16 Dec 2026) waits for the same thing
+    const noFinal = await post(divHead, { action: "finalise", runId });
+    expect(noFinal.status).toBe(409);
+    expect((await noFinal.json()).error).toMatch(/hold from scoring/);
 
     const review = await (await GET(req(`/api/runs?run=${runId}&review=1`, { cookie: evaluator }))).json();
     const flag = review.flags.find((f: { ruleName: string }) => f.ruleName === "Watch VB");

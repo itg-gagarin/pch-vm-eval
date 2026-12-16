@@ -1,6 +1,7 @@
 // Types and small pieces shared by the Runs screen and the supplier page.
 import { Ban, Check, CircleCheck, CircleDashed, CircleX, Clock, Flag, Lock, Pencil, Send, TriangleAlert } from "lucide-react";
 import type { LegendItem } from "@/components/legend";
+import { APPROVAL_FLOW } from "../../../api/_lib/permissions";
 import { Pill, scoreTone, type GradeBands, type Tone } from "@/components/status";
 import { qualityScore } from "../../../api/_lib/runs/ncf-scores";
 import type { Parameters } from "../../../api/_lib/settings/parameters";
@@ -125,7 +126,8 @@ export function Avatar({ name, size = "md" }: { name: string; size?: "md" | "lg"
 }
 
 export function RunStatusPill({ status }: { status: RunStatus }) {
-  if (status === "locked") return <Pill tone="good" icon={<Lock />}>Approved and locked</Pill>;
+  // While the approval flow is off a locked run is simply "Final" (finalised by the Div. Head or Admin).
+  if (status === "locked") return <Pill tone="good" icon={<Lock />} title="Locked: its numbers never change; a correction is a new version">{APPROVAL_FLOW ? "Approved and locked" : "Final"}</Pill>;
   if (status === "submitted") return <Pill tone="info" icon={<Send />}>Submitted</Pill>;
   return <Pill tone="warn" icon={<Pencil />}>Draft</Pill>;
 }

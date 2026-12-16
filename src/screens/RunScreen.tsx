@@ -69,6 +69,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   const [newPeriod, setNewPeriod] = useState<string | null>(null);
   const [periodError, setPeriodError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [finalising, setFinalising] = useState(false);
 
   async function loadList(select?: number) {
     const r = await api<{ runs: RunListItem[]; periods: PeriodItem[] }>("/api/runs");
@@ -194,6 +195,34 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
           </>
         )}
       />
+      {finalising && detail && (
+        <Dialog open onOpenChange={(o) => !o && setFinalising(false)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Finalise {detail.run.period} · version {detail.run.version}</DialogTitle>
+              <DialogDescription>
+                The run becomes final: its scores, grades, exclusions and scope rule ({detail.run.scopeRule}) are locked for good, and the period can no longer be deleted.
+                To correct anything afterwards, run the period again: that makes a new version.
+              </DialogDescription>
+            </DialogHeader>
+            <ul className="space-y-1 text-sm">
+              <li>{num(detail.review.exclusions)} excluded line{detail.review.exclusions === 1 ? "" : "s"}, {num(detail.review.openFlags)} open flag{detail.review.openFlags === 1 ? "" : "s"}{detail.review.openHolds ? `, of which ${num(detail.review.openHolds)} hold the score` : ""}.</li>
+              {detail.review.openHolds > 0 && <li className="text-destructive">Clear the hold flags in Review first: a run with an open hold flag cannot be finalised.</li>}
+            </ul>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setFinalising(false)}>Cancel</Button>
+              <Button disabled={busy || detail.review.openHolds > 0} onClick={async () => {
+                setBusy(true); setError("");
+                try {
+                  await api("/api/runs", { method: "POST", body: { action: "finalise", runId: detail.run.id } });
+                  setFinalising(false);
+                  await reload(`${detail.run.period} version ${detail.run.version} is final.`);
+                } catch (e) { setFinalising(false); setError((e as Error).message); } finally { setBusy(false); }
+              }}><Lock /> Finalise</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
       {deleting && periodChoice && (
         <DeletePeriodDialog code={periodChoice.code} runs={runs.filter((r) => r.periodId === periodChoice.id).length} busy={busy} error={periodError}
           onClose={() => setDeleting(false)}
@@ -239,13 +268,17 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
               <SelectTrigger aria-label="Run" className="w-64"><SelectValue placeholder="Choose a run" /></SelectTrigger>
               <SelectContent>
                 {runs.map((r) => (
-                  <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "draft" ? "Draft" : r.status === "locked" ? "Locked" : "Submitted"}</SelectItem>
+                  <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "draft" ? "Draft" : r.status === "locked" ? (APPROVAL_FLOW ? "Locked" : "Final") : "Submitted"}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
             {detail && (
               <>
                 <RunStatusPill status={detail.run.status} />
+                {/* Approval off (Q-41): the Div. Head or Admin finalise a draft run in one step. */}
+                {!APPROVAL_FLOW && detail.run.status === "draft" && can(role, "runs.approve") && (
+                  <Button size="sm" onClick={() => setFinalising(true)}><Lock /> Finalise</Button>
+                )}
                 <div className="text-sm leading-relaxed">
                   <div>Run by <span className="font-medium">{detail.run.createdBy}</span>, {when(detail.run.createdAt)}</div>
                   <div className="text-muted-foreground">

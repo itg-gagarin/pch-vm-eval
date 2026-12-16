@@ -20,6 +20,8 @@
 // POST submit { runId }      draft -> submitted (no open hold flag)    -> runs.create
 // POST sendBack { runId, note }  submitted -> draft (interim, Q-09)    -> runs.approve (Div. Head)
 // POST approve { runId }     submitted -> locked; never changes again  -> runs.approve
+// POST finalise { runId }    draft -> locked in one step, while the approval flow is off
+//                            (user request 16 Dec 2026, "Finalise button")  -> runs.approve (Div. Head, Admin)
 //
 // Slice 4: scope. Slice 5: Delivery. Slice 6: Quality, Responsiveness. Slice 7: Price.
 // Slice 8: total, grade, action, review, submit / approve / lock.
@@ -27,7 +29,7 @@ import { requirePermission, requireUser } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
 import { getPool } from "./_lib/db.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
-import { can, canSeeRun, type Permission, type RunStatus } from "./_lib/permissions.js";
+import { APPROVAL_FLOW, can, canSeeRun, type Permission, type RunStatus } from "./_lib/permissions.js";
 import { computeDelivery } from "./_lib/runs/delivery.js";
 import { computeNcfScores } from "./_lib/runs/ncf-scores.js";
 import { computePrice, type PriceVariant } from "./_lib/runs/price.js";
@@ -559,6 +561,32 @@ const REVIEW_ACTIONS: Record<string, ReviewAction> = {
         "insert into run_note (score_run_id, note, created_by, updated_by) values ($1, $2, $3, $3)", [runId, `Sent back: ${note}`, user.email],
       );
       await writeAudit(client, user, { action: "run.send_back", entity: "score_run", entityId: runId, runId, before: { status: "submitted" }, after: { status: "draft", note } });
+    });
+    return json({ ok: true });
+  } },
+
+  /**
+   * Draft -> locked in one step (user request 16 Dec 2026: runs were "always draft" once the
+   * approval flow was switched off). Only while APPROVAL_FLOW is off; the Div. Head or Admin. Open
+   * "hold from scoring" flags must be cleared first, as for submit. The database then keeps the run
+   * as it is for good (the lock triggers); a correction is a new run version.
+   */
+  finalise: { permission: "runs.approve", async run(user, body) {
+    if (APPROVAL_FLOW) throw new HttpError(409, "Runs are submitted and approved: use Submit, then Approve.");
+    if (user.apiKeyId !== undefined) throw new HttpError(403, "An API key cannot finalise a run.");
+    const runId = toId(body.runId, "runId");
+    await inTransaction(async (client) => {
+      await lockRun(client, runId, ["draft"]);
+      const holds = (await client.query(
+        "select count(*)::int as n from flag where score_run_id = $1 and holds and status = 'open' and deleted_at is null", [runId],
+      )).rows[0].n;
+      if (holds) throw new HttpError(409, `${holds} "hold from scoring" flag${holds === 1 ? " is" : "s are"} still open. Clear ${holds === 1 ? "it" : "them"} with a note in Review before finalising.`);
+      const counts = await reviewCounts(runId, client);
+      await client.query(
+        `update score_run set status = 'locked', submitted_by = $2, submitted_at = now(), approved_by = $2, locked_at = now(), updated_by = $3 where id = $1`,
+        [runId, user.id, user.email],
+      );
+      await writeAudit(client, user, { action: "run.finalise", entity: "score_run", entityId: runId, runId, before: { status: "draft" }, after: { status: "locked", ...counts } });
     });
     return json({ ok: true });
   } },

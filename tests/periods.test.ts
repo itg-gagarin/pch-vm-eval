@@ -67,4 +67,19 @@ describe.skipIf(!TEST_DATABASE_URL)("Delete a period (/api/settings deletePeriod
     expect(res.body.error).toMatch(/locked/);
     expect((await sql("select deleted_at from period where id = $1", [id])).rows[0].deleted_at).toBeNull();
   });
+
+  it("Finalise (approval off): Div. Head or Admin lock a draft run in one step; it never changes after", async () => {
+    const id = (await set({ action: "createPeriod", code: "2033-H1" })).body.period.id;
+    const runId = await run(id);
+    const fin = async (cookie: string) => runsPost(req("/api/runs", { method: "POST", cookie, body: { action: "finalise", runId } }));
+    expect((await fin(evaluator)).status).toBe(403);
+    expect((await fin(await signIn(AS.divHead))).status).toBe(200);
+    const row = (await sql("select status, submitted_by, approved_by, locked_at from score_run where id = $1", [runId])).rows[0];
+    expect(row.status).toBe("locked");
+    expect(row.locked_at).not.toBeNull();
+    expect((await fin(admin)).status).toBe(409); // already final
+    const rule = await runsPost(req("/api/runs", { method: "POST", cookie: admin, body: { action: "setScopeRule", runId, rule: "OR" } }));
+    expect(rule.status).toBe(409);
+    expect((await sql("select count(*)::int as n from audit_log where action = 'run.finalise' and run_id = $1", [runId])).rows[0].n).toBe(1);
+  });
 });

@@ -61,6 +61,7 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 9+ | No table scrolls sideways at 1280 and at 1024 pixels (29 tables: runs, scorecard, reports, master data, profile, upload, users, audit, API keys, Dashboard) | pass (local browser) | Claude | 16 Dec 2026 | Measured table width = box width |
 | 9+ | Users and roles and Audit trail in the main menu; #/settings/users and #/settings/audit open them | pass (automated + local browser) | Claude | 16 Dec 2026 | tests/screens.test.ts |
 | 9+ | Delete a period: Admin only, type the code, its runs go too (soft delete, audited), refused with a locked run | pass (automated + local browser) | Claude | 16 Dec 2026 | tests/periods.test.ts |
+| 9+ | Finalise: Div. Head or Admin makes a draft run final in one step; evaluator and API keys refused; refused with an open hold flag; a final run cannot be changed; audited | pass (automated) | Claude | 16 Dec 2026 | tests/periods.test.ts, tests/review.test.ts |
 | 10 | Every sync appears in the sync log | partly (each batch is in the upload log as "NCF platform") | Claude | 15 Dec 2026 | |
 | 11 | H1 2026 recompute: 0 mismatches against the Excel prototype | not yet (masked copy, 15 Dec 2026): scope, PO value, Price 0 mismatches; Quality 1 (Q-39, flagged); Responsiveness 59, all the no-NCF rule (Q-39, answered: keep 100, accepted difference); Delivery: Q-13 and Q-37 | Claude | 15 Dec 2026 | PRD deliverable 2 |
 | 11 | Database restore test passes | | | | Level 3 |

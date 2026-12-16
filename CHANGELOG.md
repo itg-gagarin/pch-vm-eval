@@ -2,6 +2,7 @@
 Write each entry in plain words, describing what users will notice.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)
+- Runs no longer stay "Draft" for ever: the Division Head or Admin presses **Finalise** on a run to make it final. A final run cannot be changed. Open hold flags must be cleared first.
 - Admin can delete a period, with its runs, from Runs and review (the bin next to the period picker; type the period code to confirm). A period with a locked run cannot be deleted.
 - Every list has filters (16 Dec): click the funnel next to a column title. Tick several values, or "Only" for one; numbers and dates take a from / to range. Filters show above the list with "Clear filters". Master data lists have filter buttons above them (vendor group, status, dates…).
 - No list scrolls sideways any more: long text wraps in its cell, and on smaller laptop screens a few secondary columns are hidden.
