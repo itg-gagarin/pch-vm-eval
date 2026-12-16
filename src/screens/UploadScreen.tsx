@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-interface Report {
+export interface Report {
   batchId: number;
   status: "preview" | "saved" | "failed" | "discarded";
   dataType: DataType;
@@ -286,9 +286,10 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: "go
   );
 }
 
-function PreviewReport({ report: r, busy, onSave, onDiscard }: { report: Report; busy: boolean; onSave: () => void; onDiscard: () => void }) {
+/** The checked file or feed: counts, what saving would change, row errors, first clean rows. Also used by data sources. */
+export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource = false }: { report: Report; busy: boolean; onSave: () => void; onDiscard: () => void; fromSource?: boolean }) {
   const columns = TEMPLATES[r.dataType].columns.map((c) => c.name);
-  const title = r.status === "saved" ? "Saved" : r.status === "failed" ? "File rejected" : "Preview";
+  const title = r.status === "saved" ? "Saved" : r.status === "failed" ? (fromSource ? "Rejected" : "File rejected") : "Preview";
   return (
     <Card>
       <CardHeader>
@@ -298,8 +299,8 @@ function PreviewReport({ report: r, busy, onSave, onDiscard }: { report: Report;
           <StatusBadge status={r.status} />
         </CardTitle>
         <CardDescription>
-          Columns split by <code className="rounded bg-muted px-1">{r.delimiter === "\t" ? "tab" : r.delimiter}</code>;
-          numbers read as {r.numberFormat === "id" ? "Indonesian (1.234,56)" : "English (1,234.56)"}.
+          {!fromSource && <>Columns split by <code className="rounded bg-muted px-1">{r.delimiter === "\t" ? "tab" : r.delimiter}</code>; </>}
+          Numbers read as {r.numberFormat === "id" ? "Indonesian (1.234,56)" : "English (1,234.56)"}.
           {r.ignoredColumns.length > 0 && <> Columns not used: {r.ignoredColumns.join(", ")}.</>}
         </CardDescription>
       </CardHeader>
@@ -308,7 +309,7 @@ function PreviewReport({ report: r, busy, onSave, onDiscard }: { report: Report;
           <Alert variant="destructive">
             <X />
             <AlertTitle>Missing column{r.missingColumns.length > 1 ? "s" : ""}: {r.missingColumns.join(", ")}</AlertTitle>
-            <AlertDescription>Nothing can be saved until the header has {r.missingColumns.length > 1 ? "them" : "it"}.</AlertDescription>
+            <AlertDescription>{fromSource ? `Map ${r.missingColumns.length > 1 ? "them" : "it"} to a field or a fixed value, then preview again.` : `Nothing can be saved until the header has ${r.missingColumns.length > 1 ? "them" : "it"}.`}</AlertDescription>
           </Alert>
         )}
 
@@ -355,7 +356,9 @@ function PreviewReport({ report: r, busy, onSave, onDiscard }: { report: Report;
             <h3 className="text-sm font-medium">
               Row errors{r.errorsTotal > r.errors.length ? ` (first ${num(r.errors.length)} of ${num(r.errorsTotal)}; all are in the upload log)` : ""}
             </h3>
-            <p className="text-xs text-muted-foreground">Row numbers are the spreadsheet's: the header is row 1. Fix these rows in the file and upload it again; rows already saved stay unchanged.</p>
+            <p className="text-xs text-muted-foreground">{fromSource
+              ? "Row numbers count the mapped rows, with the header as row 1, after repeated rows were merged. Fix the data in the other system (or the mapping) and fetch again; rows already saved stay unchanged."
+              : "Row numbers are the spreadsheet's: the header is row 1. Fix these rows in the file and upload it again; rows already saved stay unchanged."}</p>
             <div className="rounded-lg border"><ErrorTable errors={r.errors} /></div>
           </div>
         )}

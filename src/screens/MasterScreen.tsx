@@ -1,12 +1,12 @@
 // Master data (user request 15 Dec 2026): read-only lists of everything the uploads loaded, and one
 // profile page per supplier (#/master/suppliers/<id>). Codes come from SAP (CLAUDE.md section 6), so
 // nothing is edited here: changes come through Upload. Since 16 Dec 2026 the page also holds
-// "Upload and preview" (#/master/upload) and, for Admin, "Receive data (API keys)" (#/master/api). Lists page on the server (PO lines and
+// "Upload and preview" (#/master/upload) and, for Admin, "Data sources" (#/master/sources). Lists page on the server (PO lines and
 // receipts run to tens of thousands of rows).
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, KeyRound, ListFilter, Search, Upload } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, CloudDownload, ListFilter, Search, Upload } from "lucide-react";
 import { UploadScreen } from "./UploadScreen";
-import { ApiKeysPanel } from "@/components/api-keys-panel";
+import { DataSourcesPanel } from "@/components/data-sources-panel";
 import { api } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
 import { canOpen } from "../screens";
@@ -116,17 +116,20 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
 /** Tabs after the lists (user request 16 Dec 2026): loading data in, by file or by API key. */
 const DATA_IN: { id: string; label: string; show: (role: Role) => boolean }[] = [
   { id: "upload", label: "Upload and preview", show: (r) => can(r, "data.upload") || can(r, "data.read") },
-  { id: "api", label: "Receive data (API keys)", show: (r) => can(r, "keys.manage") },
+  // Data sources (16 Dec 2026): the app fetches from another system with that system's key; the
+  // inbound keys made here are inside it, folded away. #/master/api (the old tab) opens it too.
+  { id: "sources", label: "Data sources", show: (r) => can(r, "keys.manage") },
 ];
 
 export function MasterScreen({ role, tab, id }: { role: Role; tab: string; id: number | null }) {
   const dataIn = DATA_IN.filter((d) => d.show(role));
-  const current = LISTS[tab] || dataIn.some((d) => d.id === tab) ? tab : "suppliers";
+  const asked = tab === "api" ? "sources" : tab;
+  const current = LISTS[asked] || dataIn.some((d) => d.id === asked) ? asked : "suppliers";
   if (current === "suppliers" && id !== null) return <SupplierProfile role={role} id={id} />;
   return (
     <>
       <PageHeader title="Master data"
-        description="Everything loaded from SAP, read-only. Codes come from ITG master data; to change a record, load the corrected file under Upload and preview. Systems send data in with an API key." />
+        description="Everything loaded from SAP, read-only. Codes come from ITG master data; to change a record, load the corrected file under Upload and preview, or fetch it from a data source." />
       <Tabs value={current} onValueChange={(v) => { window.location.hash = `#/master/${v}`; }} className="gap-4">
         <div className="flex flex-wrap items-center gap-2">
           <PillTabsList className="w-auto">
@@ -134,12 +137,12 @@ export function MasterScreen({ role, tab, id }: { role: Role; tab: string; id: n
           </PillTabsList>
           {dataIn.length > 0 && <span className="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden />}
           <PillTabsList className="w-auto">
-            {dataIn.map((d) => <PillTab key={d.id} value={d.id}>{d.id === "upload" ? <Upload /> : <KeyRound />}{d.label}</PillTab>)}
+            {dataIn.map((d) => <PillTab key={d.id} value={d.id}>{d.id === "upload" ? <Upload /> : <CloudDownload />}{d.label}</PillTab>)}
           </PillTabsList>
         </div>
         <TabsContent value={current}>
           {current === "upload" ? <div className="flex flex-col gap-6"><UploadScreen canUpload={can(role, "data.upload")} embedded /></div>
-            : current === "api" ? <ApiKeysPanel />
+            : current === "sources" ? <DataSourcesPanel />
               : <ServerList key={current} type={current} />}
         </TabsContent>
       </Tabs>

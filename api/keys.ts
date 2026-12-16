@@ -7,11 +7,18 @@
 //
 // A system sends the key as "Authorization: Bearer <key>" to POST /api/uploads (uploads and
 // action ncfSync). A key can do nothing else (api/_lib/auth.ts).
+//
+// Data sources (migration 0012): the other direction, where the app fetches from another system
+// with that system's key, pasted by the Admin and stored encrypted (api/_lib/sources/).
+// GET also lists them; POST { action: "sourceSave", ... } creates or edits one;
+// POST { action: "sourceDelete", id } deletes one and wipes its key. The key is never returned.
+// Fetching, preview and loading are on /api/uploads (actions sourceFetch, sourcePreview, sourceLoad).
 import { randomBytes } from "node:crypto";
 import { API_KEY_PREFIX, hashApiKey, requirePermission } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
 import { getPool } from "./_lib/db.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
+import { deleteSource, listSources, upsertSource } from "./_lib/sources/store.js";
 
 const COLUMNS = `k.id, k.name, k.key_prefix as prefix, u.name as made_by, k.created_at, k.last_used_at, k.revoked_at, k.revoked_by`;
 
@@ -20,7 +27,7 @@ export const GET = handle(async (request) => {
   const r = await getPool().query(
     `select ${COLUMNS} from api_key k join app_user u on u.id = k.owner_id where k.deleted_at is null order by k.revoked_at is not null, k.id desc`,
   );
-  return json({ keys: r.rows.map(row), usage: { endpoint: "/api/uploads", header: "Authorization: Bearer <key>" } });
+  return json({ keys: r.rows.map(row), sources: await listSources(), usage: { endpoint: "/api/uploads", header: "Authorization: Bearer <key>" } });
 });
 
 export const POST = handle(async (request) => {
@@ -53,7 +60,13 @@ export const POST = handle(async (request) => {
     });
     return json({ ok: true });
   }
-  throw new HttpError(400, "Unknown action. Use create or revoke.");
+  if (admin.apiKeyId !== undefined) throw new HttpError(403, "An API key cannot manage data sources.");
+  if (body.action === "sourceSave") return json({ source: await upsertSource(admin, body) }, body.id ? 200 : 201);
+  if (body.action === "sourceDelete") {
+    await deleteSource(admin, body.id);
+    return json({ ok: true });
+  }
+  throw new HttpError(400, "Unknown action. Use create, revoke, sourceSave or sourceDelete.");
 });
 
 function row(r: Record<string, unknown>) {

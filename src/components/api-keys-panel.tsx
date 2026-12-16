@@ -62,7 +62,7 @@ export function ApiKeysPanel() {
         <AlertDescription>
           <p>Other systems (the NCF platform, an SAP export job, n8n) deliver their data into this app. Each of them gets its own key from here.
             A key only lets data <span className="font-medium">in</span>: it cannot read scores, reports or anything else out of the app. Nothing is ever written to SAP.</p>
-          <p className="mt-1">While the site is behind Vercel sign-in, outside systems cannot reach it yet; they can once the company login replaces it (SPEC Q-02). Until then data comes in through Upload and preview.</p>
+          <p className="mt-1">While the site is behind Vercel sign-in, outside systems cannot reach it yet; they can once the company login replaces it (SPEC Q-02). Until then data comes in through Upload and preview, or by fetching it under Data sources above.</p>
         </AlertDescription>
       </Alert>
       <Message kind="error">{error}</Message>

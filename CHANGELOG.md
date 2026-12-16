@@ -2,6 +2,7 @@
 Write each entry in plain words, describing what users will notice.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)
+- New **Data sources** tab in Master data (Admin): paste the address and key you got from another system (for example the n8n webhook with SAP PO lines), press Fetch to see what it sends, choose which of its fields fill which column, then preview and save as with a file. The key is stored encrypted and only its last 4 characters are ever shown. The old "Receive data (API keys)" tab is folded inside it as "the other way round".
 - Runs no longer stay "Draft" for ever: the Division Head or Admin presses **Finalise** on a run to make it final. A final run cannot be changed. Open hold flags must be cleared first.
 - Admin can delete a period, with its runs, from Runs and review (the bin next to the period picker; type the period code to confirm). A period with a locked run cannot be deleted.
 - Every list has filters (16 Dec): click the funnel next to a column title. Tick several values, or "Only" for one; numbers and dates take a from / to range. Filters show above the list with "Clear filters". Master data lists have filter buttons above them (vendor group, status, dates…).

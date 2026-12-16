@@ -1,0 +1,398 @@
+// Data sources (user request 16 Dec 2026: "I got the API key from the other platform and put it
+// into this platform to receive the data … look how Postman works"). The Admin pastes another
+// system's address and key; the app fetches from it, shows what came back, and the Admin maps its
+// fields to the app's templates. Then the usual preview and save, with every check of a file upload.
+// The key is stored encrypted on the server and never comes back to the browser (DECISIONS, 16 Dec 2026).
+import { useEffect, useMemo, useState } from "react";
+import { ArrowDownToLine, CircleCheck, CloudDownload, KeyRound, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { api, ApiError } from "../api";
+import { LOAD_ORDER, TEMPLATES, type DataType } from "../../api/_lib/uploads/templates";
+import { PreviewReport, type Report } from "../screens/UploadScreen";
+import { ApiKeysPanel } from "@/components/api-keys-panel";
+import { Message, num, when } from "@/components/page";
+import { DataTable } from "@/components/data-table";
+import { PillTab, PillTabsList } from "@/components/pill-tabs";
+import { Pill } from "@/components/status";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs } from "@/components/ui/tabs";
+
+type ColumnSource = { field: string } | { fixed: string };
+type Mapping = Record<string, ColumnSource>;
+interface Source {
+  id: number; name: string; url: string; headerName: string | null; hasKey: boolean; keyHint: string | null;
+  numberFormat: "en" | "id"; mapping: Partial<Record<DataType, Mapping>>; lastFetchedAt: string | null; lastResult: string | null;
+  updatedBy: string; updatedAt: string;
+}
+interface Fetched { sourceId: number; fields: string[]; recordsTotal: number; seconds: number; sample: Record<string, string>[]; guesses: Record<DataType, Mapping> }
+type SourceReport = Report & { mapping?: { recordsIn: number; repeatsMerged: number; emptySkipped: number; missingFields: string[] } };
+
+const NONE = "none", FIXED = "fixed";
+
+export function DataSourcesPanel() {
+  const [sources, setSources] = useState<Source[] | null>(null);
+  const [editing, setEditing] = useState<Source | "new" | null>(null);
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const load = () => api<{ sources: Source[] }>("/api/keys").then((r) => setSources(r.sources)).catch((e) => setError(e.message));
+  useEffect(() => { void load(); }, []);
+
+  async function remove(s: Source) {
+    if (!confirm(`Delete the data source "${s.name}"? Its stored key is wiped. Data already loaded from it stays.`)) return;
+    setError(""); setNotice("");
+    try {
+      await api("/api/keys", { method: "POST", body: { action: "sourceDelete", id: s.id } });
+      if (openId === s.id) setOpenId(null);
+      setNotice(`Data source "${s.name}" deleted; its key is wiped.`);
+      await load();
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  const open = sources?.find((s) => s.id === openId) ?? null;
+  return (
+    <div className="space-y-4">
+      <Alert>
+        <ArrowDownToLine />
+        <AlertTitle>The app fetches data from other systems, like Postman</AlertTitle>
+        <AlertDescription>
+          <p>Paste the address and the key you got from the other system (for example the n8n webhook that reads SAP PO and GRPO lines). Press Fetch to see what it sends,
+            choose which of its fields fill which column, then preview and save as with a file. Nothing is ever written back to that system or to SAP.</p>
+          <p className="mt-1">The key is stored encrypted and is never shown again, only its last 4 characters. To change it, paste the new one.</p>
+        </AlertDescription>
+      </Alert>
+      <Message kind="error">{error}</Message>
+      <Message kind="success">{notice}</Message>
+
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1.5">
+            <CardTitle>Data sources</CardTitle>
+            <CardDescription>One per address. Open a source to fetch it and load its data.</CardDescription>
+          </div>
+          <Button onClick={() => { setEditing("new"); setNotice(""); }}><Plus /> Add data source</Button>
+        </CardHeader>
+        <CardContent>
+          {sources === null ? <p className="py-4 text-sm text-muted-foreground">Loading…</p> : (
+            <DataTable dense rows={sources} rowKey={(s) => s.id} label="Data sources" empty="No data source yet. Add the address and key from the other system."
+              columns={[
+                { id: "name", header: "Source", cell: (s) => <button className="text-left font-medium underline-offset-4 hover:underline" onClick={() => setOpenId(s.id)}>{s.name}</button> },
+                { id: "url", header: "Address", filter: false, cell: (s) => <span className="font-mono text-xs text-muted-foreground"><span className="font-semibold text-foreground">GET</span> {s.url}</span> },
+                { id: "key", header: "Key", filter: (s) => (s.hasKey ? "Stored" : "None"), cell: (s) => s.hasKey
+                  ? <span className="inline-flex items-center gap-1 text-xs"><KeyRound className="size-3.5 text-muted-foreground" /><span className="font-mono">{s.headerName}</span> <span className="text-muted-foreground">…{s.keyHint || "••••"}</span></span>
+                  : <span className="text-xs text-muted-foreground">none</span> },
+                { id: "last", header: "Last fetch", filter: false, cell: (s) => s.lastFetchedAt
+                  ? <span className="leading-tight"><span className={`block text-xs ${s.lastResult?.startsWith("Failed") ? "text-tone-bad" : ""}`}>{s.lastResult}</span><span className="block text-xs text-muted-foreground">{when(s.lastFetchedAt)}</span></span>
+                  : <span className="text-xs text-muted-foreground">never</span> },
+                { id: "act", header: <span className="sr-only">Actions</span>, nowrap: true, filter: false, cell: (s) => (
+                  <span className="inline-flex gap-1">
+                    <Button size="sm" variant={openId === s.id ? "default" : "outline"} onClick={() => setOpenId(s.id)}><CloudDownload /> Open</Button>
+                    <Button size="icon" variant="ghost" title="Edit address or key" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s)}><Pencil /></Button>
+                    <Button size="icon" variant="ghost" title="Delete" aria-label={`Delete ${s.name}`} onClick={() => void remove(s)}><Trash2 /></Button>
+                  </span>
+                ) },
+              ]} />
+          )}
+        </CardContent>
+      </Card>
+
+      {editing && (
+        <SourceForm key={editing === "new" ? "new" : editing.id} source={editing === "new" ? null : editing}
+          onCancel={() => setEditing(null)}
+          onSaved={(s, created) => { setEditing(null); setNotice(`Data source "${s.name}" ${created ? "added" : "saved"}.`); setOpenId(s.id); void load(); }} />
+      )}
+
+      {open && <SourceWorkbench key={open.id} source={open} onChanged={() => void load()} />}
+
+      <Collapsible className="rounded-xl border bg-card">
+        <CollapsibleTrigger className="w-full px-6 py-4 text-left text-sm font-medium">
+          Other way round: a system sends data into this app with a key made here (inbound keys) ▸
+        </CollapsibleTrigger>
+        <CollapsibleContent className="px-6 pb-6"><ApiKeysPanel /></CollapsibleContent>
+      </Collapsible>
+    </div>
+  );
+}
+
+/** Add or edit a source: the request line as in Postman (GET + address), the key name and the key. */
+function SourceForm({ source, onCancel, onSaved }: { source: Source | null; onCancel: () => void; onSaved: (s: Source, created: boolean) => void }) {
+  const [name, setName] = useState(source?.name ?? "");
+  const [url, setUrl] = useState(source?.url ?? "");
+  const [headerName, setHeaderName] = useState(source?.headerName ?? "X-API-KEY");
+  const [key, setKey] = useState("");
+  const [clearKey, setClearKey] = useState(false);
+  const [numberFormat, setNumberFormat] = useState<"en" | "id">(source?.numberFormat ?? "en");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save() {
+    setBusy(true); setError("");
+    try {
+      const noKey = clearKey || (!key.trim() && !source?.hasKey);
+      const r = await api<{ source: Source }>("/api/keys", {
+        method: "POST",
+        body: { action: "sourceSave", id: source?.id, name, url, headerName: noKey ? "" : headerName, key: key.trim() || undefined, clearKey, numberFormat },
+      });
+      setKey("");
+      onSaved(r.source, !source);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{source ? `Edit ${source.name}` : "Add a data source"}</CardTitle>
+        <CardDescription>Copy these from the other system, as you would into Postman: the address, the key name (Postman: Authorization, type API Key, "Key") and the key ("Value"), sent in the header.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form className="grid gap-4" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+          <Message kind="error">{error}</Message>
+          <div className="space-y-1.5">
+            <Label htmlFor="src-name">Name</Label>
+            <Input id="src-name" className="max-w-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder="SAP PO lines (n8n)" maxLength={80} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="src-url">Address</Label>
+            <div className="flex items-center gap-2">
+              <span className="rounded-md border bg-muted px-2.5 py-1.5 font-mono text-xs font-semibold">GET</span>
+              <Input id="src-url" className="font-mono text-xs" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://n8n.example.com/webhook/…" />
+            </div>
+            <p className="text-xs text-muted-foreground">Must start with https://. Do not put the key in the address: use the key box below.</p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-[14rem_1fr]">
+            <div className="space-y-1.5">
+              <Label htmlFor="src-header">Key name (header)</Label>
+              <Input id="src-header" className="font-mono text-xs" value={headerName} onChange={(e) => setHeaderName(e.target.value)} placeholder="X-API-KEY" disabled={clearKey} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="src-key">Key (value)</Label>
+              <Input id="src-key" type="password" className="font-mono text-xs" value={key} onChange={(e) => setKey(e.target.value)} disabled={clearKey} autoComplete="new-password"
+                placeholder={source?.hasKey ? `Stored, ends …${source.keyHint || "••••"}. Paste a new key to replace it.` : "Paste the key from the other system"} />
+              {source?.hasKey && (
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} /> This source needs no key: remove the stored one
+                </label>
+              )}
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Numbers sent as text are written</Label>
+            <Select value={numberFormat} onValueChange={(v) => setNumberFormat(v as "en" | "id")}>
+              <SelectTrigger className="w-72"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="en">English: 1,234.56 (usual for JSON)</SelectItem>
+                <SelectItem value="id">Indonesian: 1.234,56</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex gap-2">
+            <Button type="submit" disabled={busy || !name.trim() || !url.trim()}>Save</Button>
+            <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** One source opened: Fetch, see what came back, map fields per template, preview, save. */
+function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () => void }) {
+  const [fetched, setFetched] = useState<Fetched | null>(null);
+  const [type, setType] = useState<DataType>("supplier");
+  const [mappings, setMappings] = useState<Partial<Record<DataType, Mapping>>>({});
+  const [report, setReport] = useState<SourceReport | null>(null);
+  const [busy, setBusy] = useState<"" | "fetch" | "preview" | "save">("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function fetchNow() {
+    setBusy("fetch"); setError(""); setNotice(""); setReport(null);
+    try {
+      const r = await api<Fetched>("/api/uploads", { method: "POST", body: { action: "sourceFetch", sourceId: source.id } });
+      setFetched(r);
+      // Start from the mapping saved on the source; otherwise from the guess by field names.
+      setMappings(Object.fromEntries(LOAD_ORDER.map((t) => [t, source.mapping[t] && Object.keys(source.mapping[t]!).length ? source.mapping[t] : r.guesses[t]])));
+    } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
+  }
+
+  async function preview() {
+    setBusy("preview"); setError(""); setNotice(""); setReport(null);
+    try {
+      setReport(await api<SourceReport>("/api/uploads", { method: "POST", body: { action: "sourcePreview", sourceId: source.id, dataType: type, mapping: mappings[type] ?? {} } }));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 422 && e.body) setReport(e.body as SourceReport);
+      else setError((e as Error).message);
+    } finally { setBusy(""); onChanged(); }
+  }
+
+  async function save() {
+    if (!report) return;
+    setBusy("save"); setError("");
+    try {
+      const r = await api<SourceReport>("/api/uploads", { method: "POST", body: { action: "sourceLoad", sourceId: source.id, batchId: report.batchId } });
+      setReport(r);
+      setNotice(`${TEMPLATES[r.dataType].label}: ${num(r.rowsOk)} rows saved from ${source.name}.`);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
+  }
+
+  async function discard() {
+    if (!report) return;
+    try {
+      await api("/api/uploads", { method: "POST", body: { action: "discard", batchId: report.batchId } });
+      setReport(null);
+      setNotice("Preview discarded. Nothing was saved.");
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  const mapping = mappings[type] ?? {};
+  const setColumn = (col: string, v: ColumnSource | null) => {
+    setReport(null);
+    setMappings((m) => {
+      const next = { ...(m[type] ?? {}) };
+      if (v) next[col] = v; else delete next[col];
+      return { ...m, [type]: next };
+    });
+  };
+  const mappedCount = (t: DataType) => Object.keys(mappings[t] ?? {}).length;
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1.5">
+          <CardTitle className="flex items-center gap-2"><CloudDownload className="size-4 text-muted-foreground" />{source.name}</CardTitle>
+          <CardDescription className="font-mono text-xs [overflow-wrap:anywhere]">GET {source.url}{source.hasKey && <> · {source.headerName}: …{source.keyHint || "••••"}</>}</CardDescription>
+        </div>
+        <Button onClick={() => void fetchNow()} disabled={busy !== ""}><CloudDownload /> {busy === "fetch" ? "Fetching…" : fetched ? "Fetch again" : "Fetch"}</Button>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        <Message kind="error">{error}</Message>
+        <Message kind="success">{notice}</Message>
+        {!fetched && !error && <p className="text-sm text-muted-foreground">Press Fetch to call the address with the key and see what it sends.</p>}
+
+        {fetched && (
+          <>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Pill tone="good"><CircleCheck className="size-3.5" /> 200 OK</Pill>
+              <span><span className="font-medium">{num(fetched.recordsTotal)}</span> records, <span className="font-medium">{fetched.fields.length}</span> fields, {fetched.seconds} s</span>
+            </div>
+            <SampleRecords fetched={fetched} />
+
+            <div className="space-y-3">
+              <div>
+                <h3 className="text-sm font-medium">Fill the app's columns from these fields</h3>
+                <p className="text-xs text-muted-foreground">Load in this order: suppliers and items first, then PO lines, then GRPO receipts, because later data looks up codes from earlier data.
+                  One feed can fill several: a PO-line feed also carries its suppliers and items (repeated rows are merged).</p>
+              </div>
+              <Tabs value={type} onValueChange={(v) => { setType(v as DataType); setReport(null); }}>
+                <PillTabsList className="w-auto flex-wrap">
+                  {LOAD_ORDER.map((t, i) => (
+                    <PillTab key={t} value={t}>{i + 1}. {TEMPLATES[t].label}{mappedCount(t) > 0 && <Badge variant="secondary" className="ml-1 px-1.5">{mappedCount(t)}</Badge>}</PillTab>
+                  ))}
+                </PillTabsList>
+              </Tabs>
+              <MappingTable type={type} fields={fetched.fields} first={fetched.sample[0]} mapping={mapping} onChange={setColumn} />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button onClick={() => void preview()} disabled={busy !== "" || Object.keys(mapping).length === 0}>{busy === "preview" ? "Fetching and checking…" : `Preview ${TEMPLATES[type].label.toLowerCase()}`}</Button>
+                <span className="text-xs text-muted-foreground">Fetches again, applies the mapping and runs every check of a file upload. Nothing is saved yet. The mapping is remembered for next time.</span>
+              </div>
+            </div>
+          </>
+        )}
+
+        {report?.mapping && (
+          <p className="text-sm text-muted-foreground">
+            {num(report.mapping.recordsIn)} records fetched{report.mapping.repeatsMerged > 0 && <>; {num(report.mapping.repeatsMerged)} repeated rows merged</>}
+            {report.mapping.emptySkipped > 0 && <>; {num(report.mapping.emptySkipped)} records with none of the mapped fields skipped</>}.
+            {report.mapping.missingFields.length > 0 && <span className="text-tone-warn"> <TriangleAlert className="inline size-3.5" /> Not in the feed any more: {report.mapping.missingFields.join(", ")}.</span>}
+          </p>
+        )}
+        {report && <PreviewReport report={report} busy={busy !== ""} onSave={() => void save()} onDiscard={() => void discard()} fromSource />}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** The first records, turned on their side (fields down, records across), so no table scrolls sideways. */
+function SampleRecords({ fetched }: { fetched: Fetched }) {
+  const shown = fetched.sample.slice(0, 3);
+  return (
+    <Collapsible defaultOpen className="rounded-lg border">
+      <CollapsibleTrigger className="w-full px-3 py-2 text-left text-sm font-medium">What came back: the first {shown.length} records ▸</CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="max-h-80 overflow-y-auto border-t">
+          <Table>
+            <TableHeader>
+              <TableRow><TableHead className="w-48">Field</TableHead>{shown.map((_, i) => <TableHead key={i}>Record {i + 1}</TableHead>)}</TableRow>
+            </TableHeader>
+            <TableBody>
+              {fetched.fields.map((f) => (
+                <TableRow key={f}>
+                  <TableCell className="font-mono text-xs">{f}</TableCell>
+                  {shown.map((r, i) => <TableCell key={i} className="text-xs">{r[f] ?? ""}</TableCell>)}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** One row per template column: which field fills it (or a fixed value), and what record 1 gives. */
+function MappingTable({ type, fields, first, mapping, onChange }: {
+  type: DataType; fields: string[]; first: Record<string, string> | undefined; mapping: Mapping; onChange: (col: string, v: ColumnSource | null) => void;
+}) {
+  const sorted = useMemo(() => [...fields].sort((a, b) => a.localeCompare(b)), [fields]);
+  return (
+    <div className="rounded-lg border">
+      <Table>
+        <TableHeader>
+          <TableRow><TableHead className="w-56">App column</TableHead><TableHead className="w-72">Filled from</TableHead><TableHead>Record 1 gives</TableHead></TableRow>
+        </TableHeader>
+        <TableBody>
+          {TEMPLATES[type].columns.map((c) => {
+            const src = mapping[c.name];
+            const value = !src ? NONE : "fixed" in src ? FIXED : `f:${src.field}`;
+            const example = !src ? "" : "fixed" in src ? src.fixed : (first?.[src.field] ?? "");
+            return (
+              <TableRow key={c.name}>
+                <TableCell>
+                  <span className="block font-mono text-xs">{c.name}{c.required ? <span className="text-tone-bad"> *</span> : <span className="text-muted-foreground"> (optional)</span>}</span>
+                  <span className="block text-xs text-muted-foreground">{c.help}</span>
+                </TableCell>
+                <TableCell>
+                  <div className="space-y-1.5">
+                    <Select value={value} onValueChange={(v) => onChange(c.name, v === NONE ? null : v === FIXED ? { fixed: "fixed" in (src ?? {}) ? (src as { fixed: string }).fixed : "" } : { field: v.slice(2) })}>
+                      <SelectTrigger className="w-full" aria-label={`Fill ${c.name} from`}><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NONE}>{c.required ? "Not mapped (needed)" : "Leave empty"}</SelectItem>
+                        <SelectItem value={FIXED}>Same value for every row…</SelectItem>
+                        {sorted.map((f) => <SelectItem key={f} value={`f:${f}`}>{f}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    {src && "fixed" in src && (
+                      <Input className="h-8 text-xs" value={src.fixed} placeholder={`for example ${c.example}`} aria-label={`Fixed value for ${c.name}`}
+                        onChange={(e) => onChange(c.name, { fixed: e.target.value })} />
+                    )}
+                  </div>
+                </TableCell>
+                <TableCell className="text-xs">{src && "field" in src && !fields.includes(src.field)
+                  ? <span className="text-tone-warn">field "{src.field}" not in this feed</span>
+                  : example || <span className="text-muted-foreground">{src ? "(empty)" : ""}</span>}</TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}

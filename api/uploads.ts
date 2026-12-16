@@ -8,6 +8,10 @@
 //   POST action=ncfSync  NCF records from the NCF platform, as JSON (data.upload for now; the daily
 //                        sync will use an API key once Q-34 is answered). Not a file upload: there is
 //                        no NCF upload screen (SPEC section 2). See api/_lib/ncf/sync.ts.
+//   POST action=sourceFetch    fetch a data source and show its fields and first records (Admin)
+//   POST action=sourcePreview  fetch, map the fields to one template, then preview as for a file (Admin)
+//   POST action=sourceLoad     fetch again and save that preview; refused if the data changed (Admin)
+//                              Data sources: migration 0012, api/_lib/sources/.
 //
 // One endpoint for all of this, to stay under the Vercel Hobby limit on functions (docs/PLAN.md).
 import { createHash } from "node:crypto";
@@ -22,6 +26,10 @@ import { saveRows, type TableCounts } from "./_lib/uploads/save.js";
 import type { NumberFormat } from "./_lib/uploads/parse.js";
 import { MAX_NCF_RECORDS, checkNcfRecords, saveNcfRecords } from "./_lib/ncf/sync.js";
 import { endShowcase } from "./_lib/uploads/end-showcase.js";
+import { can } from "./_lib/permissions.js";
+import { fetchSource } from "./_lib/sources/fetch.js";
+import { checkMapping, guessMapping, toCsv, type MappedFile } from "./_lib/sources/mapping.js";
+import { recordFetch, saveMapping, sourceForFetch } from "./_lib/sources/store.js";
 
 /** How many row errors one answer carries; the rest are in the log (GET ?id=). */
 const ERRORS_SHOWN = 200;
@@ -65,6 +73,9 @@ export const POST = handle(async (request) => {
     case "ncfSync": return ncfSync(user, body);
     // One-off: removes what is left of the masked showcase copy (Admin only; api/_lib/uploads/end-showcase.ts).
     case "endShowcase": return json(await inTransaction((db) => endShowcase(db, user, body.confirm)));
+    case "sourceFetch": return sourceFetch(adminOnly(user), body);
+    case "sourcePreview": return sourcePreview(adminOnly(user), body);
+    case "sourceLoad": return sourceLoad(adminOnly(user), body);
     default: throw new HttpError(400, 'Say what to do: action "preview", "save", "discard" or "ncfSync".');
   }
 });
@@ -75,6 +86,8 @@ interface FileInput {
   content: string;
   numberFormat: NumberFormat | "auto";
   sha256: string;
+  /** Set when the rows came from a data source rather than a file. */
+  sourceId?: number;
 }
 
 function readFile(body: Record<string, unknown>): FileInput {
@@ -149,9 +162,10 @@ async function preview(user: CurrentUser, file: FileInput) {
     const check = await checkFile(db, file.dataType, file.content, file.numberFormat);
     const failed = check.missingColumns.length > 0 || check.rows.length === 0;
     const b = await db.query(
-      `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by)
-       values ('upload', $1, $2, $3, $4, $5, $6, $7, case when $3 = 'failed' then now() end, $8, $8) returning id`,
-      [file.dataType, file.fileName, failed ? "failed" : "preview", check.rowsTotal, check.rows.length, check.rowsError, file.sha256, user.email],
+      `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by, data_source_id)
+       values ($9, $1, $2, $3, $4, $5, $6, $7, case when $3 = 'failed' then now() end, $8, $8, $10) returning id`,
+      [file.dataType, file.fileName, failed ? "failed" : "preview", check.rowsTotal, check.rows.length, check.rowsError, file.sha256, user.email,
+        file.sourceId ? "data_source" : "upload", file.sourceId ?? null],
     );
     const batchId = Number(b.rows[0].id);
     await saveErrors(db, batchId, check.errors, user.email);
@@ -187,15 +201,18 @@ async function preview(user: CurrentUser, file: FileInput) {
 async function save(user: CurrentUser, file: FileInput, batchId: number) {
   const out = await inTransaction(async (db) => {
     const b = await db.query(
-      "select status, data_type, file_sha256, rows_ok, rows_error, created_by from import_batch where id = $1 and deleted_at is null for update",
+      "select status, data_type, file_sha256, rows_ok, rows_error, created_by, data_source_id from import_batch where id = $1 and deleted_at is null for update",
       [batchId],
     );
     const batch = b.rows[0];
     if (!batch) throw new HttpError(404, "This preview does not exist. Preview the file again.");
     if (batch.status !== "preview") throw new HttpError(409, `This upload is already ${batch.status}. Preview the file again to load it.`);
     if (batch.created_by !== user.email) throw new HttpError(403, "Only the person who previewed this file can save it.");
+    if (Number(batch.data_source_id ?? 0) !== (file.sourceId ?? 0)) throw new HttpError(409, "This preview came from another file or data source. Preview it again.");
     if (batch.file_sha256 !== file.sha256 || batch.data_type !== file.dataType) {
-      throw new HttpError(409, "This is not the file that was previewed (the file, its type or the number format changed). Preview it again.");
+      throw new HttpError(409, file.sourceId
+        ? "The data source sent different data than at the preview (or the mapping changed). Preview it again."
+        : "This is not the file that was previewed (the file, its type or the number format changed). Preview it again.");
     }
 
     // Check again: the database may have changed since the preview (another upload, a feed).
@@ -263,4 +280,85 @@ async function ncfSync(user: CurrentUser, body: Record<string, unknown>) {
     return { batchId, rowsTotal: total, rowsOk: total - rowsError, rowsError, tables, errors: errors.slice(0, ERRORS_SHOWN), errorsTotal: errors.length };
   });
   return json(out);
+}
+
+// ---------- Data sources (migration 0012): fetch, map, then the same preview and save as a file ----------
+
+/** Data sources hold another system's key: only a person signed in as Admin may use them. */
+function adminOnly(user: CurrentUser): CurrentUser {
+  if (user.apiKeyId !== undefined || !can(user.role, "keys.manage")) throw new HttpError(403, "Only the Admin can use data sources.");
+  return user;
+}
+
+const FETCH_SAMPLE = 20;
+
+/** Fetches the source and shows what it sent: field names, the first records, and a first guess at the mapping. */
+async function sourceFetch(_user: CurrentUser, body: Record<string, unknown>) {
+  const { source, key } = await sourceForFetch(body.sourceId);
+  const started = Date.now();
+  let got;
+  try {
+    got = await fetchSource(source.url, source.headerName, key);
+  } catch (err) {
+    await recordFetch(source.id, `Failed: ${(err as Error).message}`);
+    throw err;
+  }
+  await recordFetch(source.id, `${got.httpStatus} OK, ${got.rows.length.toLocaleString("en")} records`);
+  const guesses = Object.fromEntries(Object.keys(TEMPLATES).map((t) => [t, guessMapping(t as DataType, got.fields)]));
+  return json({
+    sourceId: source.id, fields: got.fields, recordsTotal: got.rows.length, seconds: Math.round((Date.now() - started) / 100) / 10,
+    sample: got.rows.slice(0, FETCH_SAMPLE), guesses,
+  });
+}
+
+/** Fetches, maps the records to one template and builds the same input a file upload would give. */
+async function mappedFile(sourceId: unknown, dataType: DataType, mappingFrom: "body" | "stored", body: Record<string, unknown>): Promise<{ file: FileInput; mapped: MappedFile }> {
+  const { source, key } = await sourceForFetch(sourceId);
+  const mapping = mappingFrom === "body" ? checkMapping(dataType, body.mapping) : source.mapping[dataType];
+  if (!mapping || Object.keys(mapping).length === 0) throw new HttpError(400, `Map at least one field to ${TEMPLATES[dataType].label} first.`);
+  let got;
+  try {
+    got = await fetchSource(source.url, source.headerName, key);
+  } catch (err) {
+    await recordFetch(source.id, `Failed: ${(err as Error).message}`);
+    throw err;
+  }
+  await recordFetch(source.id, `${got.httpStatus} OK, ${got.rows.length.toLocaleString("en")} records`);
+  const mapped = toCsv(dataType, got.fields, got.rows, mapping, source.numberFormat);
+  if (mapped.content.length > MAX_FILE_CHARS) {
+    throw new HttpError(413, `The mapped ${TEMPLATES[dataType].label} come to more than 4 MB. Ask for a smaller feed (for example one month at a time).`);
+  }
+  const file: FileInput = {
+    dataType, fileName: `${source.name} · ${TEMPLATES[dataType].label}`.slice(0, 200), content: mapped.content,
+    numberFormat: source.numberFormat, sha256: mapped.sha256, sourceId: source.id,
+  };
+  return { file, mapped };
+}
+
+const mappingReport = (m: MappedFile) => ({ recordsIn: m.recordsIn, repeatsMerged: m.repeatsMerged, emptySkipped: m.emptySkipped, missingFields: m.missingFields });
+
+function readDataType(v: unknown): DataType {
+  if (!isDataType(v)) throw new HttpError(400, `Choose what to load: ${Object.keys(TEMPLATES).join(", ")}.`);
+  return v;
+}
+
+async function sourcePreview(user: CurrentUser, body: Record<string, unknown>) {
+  const dataType = readDataType(body.dataType);
+  const { file, mapped } = await mappedFile(body.sourceId, dataType, "body", body);
+  // The mapping is kept on the source, so the next fetch starts from it and the load uses it.
+  await inTransaction((db) => saveMapping(db, user, file.sourceId!, dataType, checkMapping(dataType, body.mapping)));
+  const res = await preview(user, file);
+  const out = await res.json();
+  return json({ ...out, mapping: mappingReport(mapped) }, res.status);
+}
+
+async function sourceLoad(user: CurrentUser, body: Record<string, unknown>) {
+  const batchId = readBatchId(body);
+  const b = (await getPool().query("select data_type, data_source_id from import_batch where id = $1 and deleted_at is null", [batchId])).rows[0];
+  if (!b?.data_source_id) throw new HttpError(404, "This preview does not exist or did not come from a data source.");
+  if (Number(b.data_source_id) !== Number(body.sourceId)) throw new HttpError(409, "This preview came from another data source.");
+  const { file, mapped } = await mappedFile(b.data_source_id, b.data_type, "stored", body);
+  const res = await save(user, file, batchId);
+  const out = await res.json();
+  return json({ ...out, mapping: mappingReport(mapped) }, res.status);
 }
