@@ -1,54 +1,48 @@
 # Handoff: Supplier Evaluation (VMS Release 1)
-Written: 15 Dec 2026 · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 8 + redesign, built; NCF dummy data loaded
+Written: 16 Dec 2026 · Branch: claude/modest-fermi-m1dfua (also published to `main` = production, by exception) · Step: 4-5 (build and test) · Slice: 9 Reports, built
 
 ## Where we are
-Slices 1 to 8 are built (slice 6 without the NCF sync) and live on https://pch-vm-eval-gagarin.vercel.app (dummy login until 21 Dec 2026); none is reviewed yet. Home is now a Dashboard of the latest run; "Master data" lists everything loaded with a page per supplier; "Runs and review" has a step bar (Data → Settings → Run → Review → Submit → Approve and lock) that says who acts next. Each supplier has a total, grade and action. The evaluator excludes lines with a reason, marks real price changes, clears flags with a note and submits; the Div. Head checks every exclusion and approves and locks, or sends back. "Switch role (showcase)" in the account menu lets anyone try each role.
+Slices 1 to 9 are built and live on https://pch-vm-eval-gagarin.vercel.app (dummy login until 21 Dec 2026); none is reviewed yet. NCF data reaches the app through the NCF sync entry (dummy NCFs from the Excel are loaded). A new "Reports" menu has the PCH report (ranked, filters, "Download for Excel") and a scorecard per supplier (period before, receipts behind each Delivery line, "Download PDF"). Use run **2026-H1 version 4** on production: it is the first run that keeps receipts per Delivery line.
 
 ## Done this session
-- **NCF dummy data now on production:** the Excel's Data_NCF sheet (355 NCFs, masked) sent through the new NCF sync entry (the same entry the NCF platform sync will use; no upload screen). Run **2026-H1 version 3** has all four scores: A17 B46 C31 D12 E10, average 79.1. Resending changes nothing.
-- Excel comparison now also covers Quality (115/116 match; the 1 is a SAP return with no NCF, flagged as agreed) and Responsiveness (all suppliers with NCFs match after "incomplete reply = 0"; 59 differ only by the no-NCF rule, SPEC Q-39).
-- Faster: screens load on first use (first download 415 kB, was 540); Dashboard needs one request. Live from a US test machine: first page about 2 s, then 0.8 s per page; from Indonesia it should be less (not measured).
-- Admin-first testing: on a run, Admin sees "Act as Evaluator / Div. Head (showcase)" to do the next step without signing out.
-- Masked copy of the Excel H1 2026 data on production (user's choice; DECISIONS). Compared with the Excel: scope, PO value, Price, total and grade formula 0 mismatches; Delivery differs only by Q-13 and 2 refused receipts (Q-37).
-- Q-13 answered by the user: a never-delivered line is not counted (owner to confirm).
-- Speed: functions moved to Singapore (sin1). Full run 17.5 s → 3.9 s; pages 0.4-0.8 s from a US test machine.
-- Slice 8 (F-08, F-11; REQ-016 to REQ-018, REQ-021): migration 0010; total / grade / action; flag rules applied on each run; exclude / restore, real price change, clear flag, notes; submit (blocked by open hold flags), send back (interim Q-09), approve and lock. Interim rules written as SPEC Q-38.
-- Redesign (user request): Dashboard, Master data (`api/master.ts`, 8th API function), grouped role menus, step bar, reasons on greyed-out buttons, instant AND/OR switch.
-- Production: deploy e68cf88 READY, 10 migrations; new run 2026-H1 version 2 (draft): 116 in scope, grades A10 B14 C38 D31 E23, average 68.8, same as local.
-- Tests: 180 automatic tests pass. Local browser walkthrough (evaluator and Div. Head: exclude, submit, approve dialog, send back) with no errors; production screens load with no errors.
+- **Slice 9 (F-09; REQ-019, REQ-020):** PCH report API (`GET /api/runs?run=ID&report=pch`), Reports screen, scorecard under `#/reports/<run>/supplier/<id>` (read only), period before on the scorecard, receipts stored with each Delivery line, print-to-PDF A4 layout, CSV for Excel. Interim rules written as SPEC Q-40.
+- ASIATECH check passes on the masked copy: Local; top item = the "392 NS D2" glue item code, 48.96% of its PO value.
+- Production: deploy 5449758 READY; new run 2026-H1 version 4 (draft): 116 in scope, A17 B46 C31 D12 E10, same report as local (0 differences). Report 0.6 s (API), screen 3.5 s cold from a US test machine; no browser errors.
+- Earlier this session: NCF sync entry plus 355 masked dummy NCFs; incomplete reply = 0; faster screens; "Act as Evaluator / Div. Head" on runs; Q-39 answered (no NCF → 100).
+- Tests: 190 automatic tests pass (new `tests/reports.test.ts`). Local browser walk as Admin and Buyer: report, filters, CSV, scorecard, receipts, PDF.
 
 ## Not finished
-- Nobody has tried slices 1 to 8 on the live link yet; TEST.md rows for slices 3 to 7 and the user rows of slice 8 are still open.
-- NCF platform sync not built (needs Q-34): Quality and Responsiveness show n/a, so totals use Delivery and Price only.
-- Run 2026-H1 version 1 on production has no totals (made before slice 8); version 2 is the one to use.
+- Nobody has tried slices 1 to 9 on the live link yet; most user rows in TEST.md are open.
+- Production has no approved run, so Buyer and Management see "No report yet" until the Div. Head approves one (try: Admin → Runs and review → version 4 → Act as Evaluator → Submit → Act as Div. Head → Approve).
+- The "period before" can only be seen with two periods of data; the showcase has H1 2026 only.
+- Daily NCF sync job waits for Q-34.
 
 ## Next steps (in order)
-1. User: test the live link as Admin first (Dashboard, Master data, Runs and review → version 3, Settings, Users, Audit), then "Act as Evaluator" (exclude a line, submit) and "Act as Div. Head" (approve and lock, or send back). Then Buyer and Management see the run only once it is locked.
-2. Owner: confirm SPEC Q-38 (slice 8 rules), OPEN-3 (grade with few scores), Q-09 (send back), Q-13, Q-37, the masked showcase data, and Q-01 / OPEN-1 / OPEN-2.
+1. User: test as Admin: Reports → version 4, filters, "Download for Excel", open a supplier, open a Delivery line, "Download PDF". Then approve version 4 (via Act as) and check Reports as Buyer and Management.
+2. Owner: confirm SPEC Q-40 (report rules), Q-38 (slice 8), OPEN-3, Q-09, Q-13, Q-37, the masked showcase data, Q-01 / OPEN-1 / OPEN-2.
 3. Reviewers: be named and review the commits on `main` (Level 3 needs two).
-4. When Q-34 arrives: build the NCF platform sync. Then slice 9 (reports and PDF scorecard).
+4. Slice 10 (read-only feeds) when Q-34 (NCF API) and the feed details arrive; slice 11 (H1 2026 recompute, restore test).
 5. Account owner: delete the old Neon project `integra-pch-vm`.
 
-## Decisions made
-- Q-39: no NCF → Responsiveness 100, as SPEC (user, 15 Dec 2026; owner to confirm). (all in `docs/DECISIONS.md`, 15 Dec 2026)
-- Masked showcase data on production (breaks section 6 for SHOW codes; until 21 Dec 2026).
-- Price change rounded like the Excel; functions in Singapore; Q-13 = not counted.
-- Redesign: Dashboard, read-only Master data, role menus, step bar, showcase role switch; AND/OR switch flips at once.
-- Slice 8 interim rules = SPEC Q-38 (pending owner).
+## Decisions made (all in `docs/DECISIONS.md`)
+- PDF = browser print window ("Save as PDF"), no library; the page lays itself out at A4 width first; charts no longer animate.
+- Excel = CSV (semicolons, decimal commas), no .xlsx library.
+- New Reports menu for every role; viewers see locked runs only; reviewing stays under Runs and review.
+- Receipts kept with each Delivery line in the run (a locked scorecard never changes).
+- Q-39: no NCF → Responsiveness 100 (user, 15 Dec 2026; owner to confirm).
 
 ## Open questions for the owner
-- Q-38 slice 8 rules; OPEN-3; Q-09 send back; Q-37 receipts returning more than received.
-- Q-34 NCF platform API details; Q-01, OPEN-1, OPEN-2, Q-05, Q-06, Q-11, Q-14, Q-20 to Q-36.
+- Q-40 report rules; Q-38; OPEN-3; Q-09; Q-37; Q-34 NCF API details; Q-01, OPEN-1, OPEN-2, Q-05, Q-06, Q-11, Q-14, Q-20 to Q-36.
 - Whether 21 Dec 2026 holds.
 
 ## Watch out
 - Production holds masked real data (real amounts and item codes remain). Remove or replace it when the showcase ends.
 - Production runs unreviewed code with a dummy login: anyone with the link can sign in as any role. Every push of this branch to `main` publishes.
-- Public repository: never commit the Excel, SAP or NCF exports, masked files or the name map (they are only in the session scratchpad, which is temporary).
+- Public repository: never commit the Excel, SAP or NCF exports, masked files or the name map (they are only in the temporary session scratchpad).
+- Runs made before 16 Dec (versions 1 to 3) show "made before receipts were kept" when a Delivery line is opened.
+- PDF has the summary, scores, flags, notes and charts, not the line tables (they are in the app).
 - Vercel Hobby allows about 12 API functions (needs verification); the app uses 8.
-- The first page after a quiet spell takes 1-2 s while the function and Neon wake up; a keep-warm ping would exceed Neon's free compute hours, so it was not added.
-- The masked files (incl. ncf.json) and the name map live only in the temporary session scratchpad.
-- The main screen bundle is 540 kB (build warning); fine for now, split it if pages get slow.
+- First page after a quiet spell takes 1-2 s (function and Neon wake up); no keep-warm (Neon free compute hours).
 - Tests wipe the database in TEST_DATABASE_URL.
 
 ## Uncommitted work
