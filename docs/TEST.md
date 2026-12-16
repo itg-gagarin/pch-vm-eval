@@ -42,9 +42,12 @@ Checks are copied from `docs/SPEC.md` section 5. Expected results marked "WOZ" w
 | 8 | Each role sees only its menus; the step bar says who acts next; greyed buttons say why | pass (local browser) | Claude | 15 Dec 2026 | Evaluator and Div. Head walked through. Users to test on the link |
 | 8 | AND / OR switch on a draft run answers in under a second | pass (local browser) | Claude | 15 Dec 2026 | 0.16 s locally; production to check |
 | 8 | Master data lists page and search on the server; a supplier profile shows POs, receipts, lead times and scores by run | pass (local browser) | Claude | 15 Dec 2026 | |
-| 9 | ASIATECH on the PCH report: Local; top item glue 392 NS D2 at 49% | | | | WOZ: accepted with changes |
-| 9 | Each score drills down to its PO, GRPO and NCF lines | | | | |
-| 9 | Scorecard downloads as PDF; PCH report exports to Excel | | | | |
+| 9 | ASIATECH on the PCH report: Local; top item glue 392 NS D2 at 49% | pass (masked copy, local) | Claude | 16 Dec 2026 | Local; top item = the 392 NS D2 glue item code at 48.96% of its PO value. Masked: check by item code, names are masked. Automatic twin: tests/reports.test.ts (75%, cancelled and USD lines left out) |
+| 9 | PCH report ranks in-scope suppliers by total (ties by PO value); filters by vendor group, Local / Import, grade | pass (automated + local browser) | Claude | 16 Dec 2026 | 116 suppliers, order checked; Import filter 14 rows |
+| 9 | Each score drills down to its PO, GRPO and NCF lines | pass (automated + local browser) | Claude | 16 Dec 2026 | Delivery: open a PO line for its receipts (GRPO lines, kept with the run). Runs made before 16 Dec show "made before receipts were kept": re-run |
+| 9 | Scorecard shows the period before (locked version first) | pass (automated) | Claude | 16 Dec 2026 | Showcase has one period only, so it shows "No earlier run" |
+| 9 | Scorecard downloads as PDF; PCH report exports to Excel | pass (local browser) | Claude | 16 Dec 2026 | PDF: 2 A4 pages (summary, scores, flags, notes, charts; no line tables). Excel: CSV, keeps the filters. Users to try in their own browser |
+| 9 | Buyers and management see Reports with locked runs only; no review buttons | pass (automated + local browser) | Claude | 16 Dec 2026 | A draft run's report answers "This run does not exist" to a buyer |
 | 10 | Daily NCF sync loads new NCFs; a second run changes nothing | partly: entry built (automated + 355 dummy NCFs: second send 0 changed) | Claude | 15 Dec 2026 | The daily job waits for Q-34 |
 | 10 | A change in the Delivery Google Sheet appears after the next sync | | | | |
 | 10 | n8n batch without a valid API key is refused; a valid one lands in the upload tables | | | | |

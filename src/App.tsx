@@ -23,6 +23,7 @@ const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) =>
 const UploadScreen = lazy(() => import("./screens/UploadScreen").then((m) => ({ default: m.UploadScreen })));
 const MasterScreen = lazy(() => import("./screens/MasterScreen").then((m) => ({ default: m.MasterScreen })));
 const UsersScreen = lazy(() => import("./screens/UsersScreen").then((m) => ({ default: m.UsersScreen })));
+const ReportsScreen = lazy(() => import("./screens/ReportsScreen").then((m) => ({ default: m.ReportsScreen })));
 const AuditScreen = lazy(() => import("./screens/AuditScreen").then((m) => ({ default: m.AuditScreen })));
 
 export interface User {
@@ -147,9 +148,9 @@ export function App() {
   );
 
   return (
-    <div className="flex min-h-svh bg-background">
+    <div className="flex min-h-svh bg-background print:bg-white">
       {/* Side menu (laptop screens) */}
-      <aside className="sticky top-0 hidden h-svh w-64 shrink-0 flex-col px-3 py-4 md:flex">
+      <aside className="sticky top-0 hidden h-svh w-64 shrink-0 flex-col px-3 py-4 md:flex print:hidden">
         <div className="flex items-center gap-3 px-2 pb-6">
           <div className="flex size-9 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <ClipboardCheck className="size-4" />
@@ -192,9 +193,9 @@ export function App() {
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col md:py-2 md:pr-2">
+      <div className="flex min-w-0 flex-1 flex-col md:py-2 md:pr-2 print:p-0">
         {/* Small screens: the menu becomes a row of links, the account sits on the right */}
-        <header className="sticky top-0 z-10 flex items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:hidden">
+        <header className="sticky top-0 z-10 flex items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur md:hidden print:hidden">
           <nav className="flex flex-1 gap-1 overflow-x-auto" aria-label="Main menu (small screens)">
             {screens.map((s) => (
               <a key={s.id} href={`#/${s.id}`} className={cn("rounded-md px-2 py-1 text-sm whitespace-nowrap", screenId === s.id ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground")}>
@@ -205,8 +206,8 @@ export function App() {
           <div className="w-44 shrink-0">{account}</div>
         </header>
 
-        <main className="flex-1 bg-panel md:rounded-2xl md:border">
-          <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 md:px-8 md:py-8">
+        <main className="flex-1 bg-panel md:rounded-2xl md:border print:border-0 print:bg-transparent">
+          <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 md:px-8 md:py-8 print:max-w-none print:gap-4 print:p-0">
             <Suspense fallback={<p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>}>
             {!canOpen(user.role, screenId) ? (
               <NoAccess />
@@ -214,8 +215,10 @@ export function App() {
               <UsersScreen me={user} />
             ) : screenId === "audit" ? (
               <AuditScreen />
-            ) : screenId === "runs" && runPart !== null && supplierPart !== null ? (
-              <SupplierScreen role={user.role} runId={runPart} supplierId={supplierPart} />
+            ) : (screenId === "runs" || screenId === "reports") && runPart !== null && supplierPart !== null ? (
+              <SupplierScreen role={user.role} runId={runPart} supplierId={supplierPart} base={screenId} />
+            ) : screenId === "reports" ? (
+              <ReportsScreen key={user.role} initialRunId={runPart} />
             ) : screenId === "runs" ? (
               <RunScreen key={user.role} role={user.role} initialRunId={runPart} actAs={actAs} />
             ) : screenId === "settings" ? (

@@ -22,6 +22,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Avatar, DeliveryResult, METRICS, RunStatusPill, ScopePill, fmt, rp, supplierHref,
   type DeliveryLine, type FlagItem, type PriceLine, type ReviewLists, type Rule, type RunSettings, type RunStatus, type SupplierRow,
+  saveCsv,
 } from "./runs/shared";
 
 interface RunListItem { id: number; period: string; periodId: number; version: number; status: RunStatus; scopeRule: Rule; suppliers: number; createdAt: string; createdBy: string }
@@ -39,20 +40,6 @@ interface RunDetail {
   suppliers: SupplierRow[];
   hiddenSuppliers: number;
   issues: { type: string; table: string | null; entityId: number | null; message: string }[];
-}
-
-/** A CSV file that opens in Excel (semicolons and decimal commas, for Indonesian Excel). */
-function saveCsv(fileName: string, header: string[], rows: (string | number)[][]) {
-  const cell = (v: string | number) => {
-    const s = typeof v === "number" ? String(v).replace(".", ",") : v;
-    return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const lines = [header.join(";"), ...rows.map((r) => r.map(cell).join(";"))];
-  const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = fileName;
-  a.click();
 }
 
 // The tab chosen last, so coming back from a supplier page lands on the same list.

@@ -38,6 +38,11 @@ describe("screens per role (SPEC section 4)", () => {
     expect(canOpen("buyer", "master")).toBe(false);
   });
 
+  it("reports (slice 9): every role opens them; the API shows viewers locked runs only", () => {
+    for (const r of ["evaluator", "div_head", "buyer", "management", "admin"] as const) expect(canOpen(r, "reports")).toBe(true);
+    expect(screensFor("buyer").map((s) => s.id)).toEqual(["home", "reports", "settings"]);
+  });
+
   it("an unknown screen address opens nothing", () => {
     expect(canOpen("admin", "settings-hack")).toBe(false);
   });

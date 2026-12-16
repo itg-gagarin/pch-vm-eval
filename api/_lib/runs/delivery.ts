@@ -65,8 +65,11 @@ export interface LineInput {
   requiredDate: string | null;
   docStatus: string;
   qty: number;
-  receipts: { date: string; goodQty: number }[];
+  receipts: Receipt[];
 }
+
+/** One GRPO line behind a PO line; stored with the result so a locked scorecard shows what was scored (slice 9). */
+export interface Receipt { grpoNo?: string; date: string; qty?: number; returnedQty?: number; goodQty: number }
 
 export interface LineResult {
   status: "counted" | "not_counted_yet";
@@ -75,6 +78,7 @@ export interface LineResult {
     poNo: string; lineNo: number; itemCode: string; poDate: string; requiredDate: string | null;
     leadTimeDays: number | null; leadTimeSource: LeadTimeSource; dueDate: string | null;
     qtyOrdered: number; qtyByDue: number | null; pctByDue: number | null; reason?: string;
+    receipts?: Receipt[];
   };
 }
 
@@ -90,6 +94,7 @@ export function evaluateLine(line: LineInput, due: string | null, lead: { days: 
   const base = {
     poNo: line.poNo, lineNo: line.lineNo, itemCode: line.itemCode, poDate: line.poDate, requiredDate: line.requiredDate,
     leadTimeDays: lead.days, leadTimeSource: lead.source, dueDate: due, qtyOrdered: line.qty,
+    ...(line.receipts.length ? { receipts: line.receipts } : {}),
   };
   const notCounted = (reason: string): LineResult => ({ status: "not_counted_yet", points: null, detail: { ...base, qtyByDue: null, pctByDue: null, reason } });
   if (due === null) return notCounted("No due date: no lead time and no required date");
@@ -141,18 +146,20 @@ export async function computeDelivery(client: pg.ClientBase, ctx: DeliveryContex
     [supplierIds, ctx.start, ctx.end],
   )).rows;
   const lineIds = lines.map((l) => Number(l.id));
-  const receipts = new Map<number, { date: string; goodQty: number }[]>();
+  const receipts = new Map<number, Receipt[]>();
   if (lineIds.length) {
     const r = await client.query(
-      `select gl.po_line_id, to_char(g.grpo_date, 'YYYY-MM-DD') as d, (gl.qty - gl.returned_qty)::float8 as good
+      `select gl.po_line_id, g.grpo_no || '/' || gl.line_no as grpo_no, to_char(g.grpo_date, 'YYYY-MM-DD') as d,
+              gl.qty::float8 as qty, gl.returned_qty::float8 as ret, (gl.qty - gl.returned_qty)::float8 as good
          from grpo_line gl join grpo g on g.id = gl.grpo_id and g.deleted_at is null
-        where gl.deleted_at is null and gl.po_line_id = any($1)`,
+        where gl.deleted_at is null and gl.po_line_id = any($1)
+        order by g.grpo_date, g.grpo_no, gl.line_no`,
       [lineIds],
     );
     for (const x of r.rows) {
       const k = Number(x.po_line_id);
       if (!receipts.has(k)) receipts.set(k, []);
-      receipts.get(k)!.push({ date: x.d, goodQty: Number(x.good) });
+      receipts.get(k)!.push({ grpoNo: x.grpo_no, date: x.d, qty: Number(x.qty), returnedQty: Number(x.ret), goodQty: Number(x.good) });
     }
   }
 

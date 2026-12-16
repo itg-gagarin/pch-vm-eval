@@ -163,3 +163,32 @@
 @layer utilities {
   .nums { font-variant-numeric: tabular-nums; }
 }
+
+/* Print and "Download PDF" (slice 9, SPEC Q-40): A4, colours kept, no menus or buttons. */
+@page {
+  size: A4;
+  margin: 12mm;
+}
+/* Set just before the print window opens: the page takes the A4 width (210 mm minus margins). */
+html.printing main > div {
+  max-width: 186mm;
+  margin-left: 0;
+}
+/* ...with the columns paper gets (wide-screen grids fall back), so the charts measure the same. */
+html.printing main [class*="lg:grid-cols"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+html.printing main [class*="xl:grid-cols-4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media print {
+  html,
+  body {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    background: white;
+  }
+  [data-slot="card"] {
+    break-inside: avoid;
+  }
+}

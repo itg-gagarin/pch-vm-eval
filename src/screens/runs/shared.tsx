@@ -48,6 +48,8 @@ export interface DeliveryLine extends Partial<LineReview> {
   poNo: string; lineNo: number; itemCode: string; poDate: string; requiredDate: string | null;
   leadTimeDays: number | null; leadTimeSource: string; dueDate: string | null;
   qtyOrdered: number; qtyByDue: number | null; pctByDue: number | null; reason?: string;
+  /** The receipts (GRPO lines) behind the line, kept with runs from slice 9 on. */
+  receipts?: { grpoNo?: string; date: string; qty?: number; returnedQty?: number; goodQty: number }[];
   vendorCode?: string; name?: string; supplierId?: number;
 }
 /** An item with NCF returns (slice 6, Quality). */
@@ -91,7 +93,22 @@ export function initials(name: string): string {
   if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
   return (words[0]![0]! + words[1]![0]!).toUpperCase();
 }
-export const supplierHref = (runId: number, supplierId: number) => `#/runs/${runId}/supplier/${supplierId}`;
+export /** A CSV file that opens in Excel (semicolons and decimal commas, for Indonesian Excel). */
+function saveCsv(fileName: string, header: string[], rows: (string | number)[][]) {
+  const cell = (v: string | number) => {
+    const s = typeof v === "number" ? String(v).replace(".", ",") : v;
+    return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [header.join(";"), ...rows.map((r) => r.map(cell).join(";"))];
+  const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fileName;
+  a.click();
+}
+
+/** The supplier page (scorecard) in a run; from the Reports menu it lives under #/reports. */
+export const supplierHref = (runId: number, supplierId: number, base: "runs" | "reports" = "runs") => `#/${base}/${runId}/supplier/${supplierId}`;
 
 /** The square with a supplier's initials, as in the reference screen. */
 export function Avatar({ name, size = "md" }: { name: string; size?: "md" | "lg" }) {

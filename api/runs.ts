@@ -10,6 +10,8 @@
 // POST { action: "setScopeRule", runId, rule }     -> runs.create, draft runs only
 // GET ?run=ID&review=1      every exclusion, flag and note of the run (what the Div. Head checks)
 // GET ?dashboard=1          the latest run this role may see, summed up for the Dashboard
+// GET ?run=ID&report=pch    the PCH report (slice 9, F-09; REQ-020): suppliers in scope, ranked, with
+//                           the largest-value item; same visibility as the run (viewers: locked only)
 // Slice 8 (F-08, F-11; SPEC 3.8 to 3.10), all on draft runs only unless said otherwise:
 // POST exclude { lineId, reason } / restore { lineId }                 -> review.edit (evaluator)
 // POST realPriceChange { lineId, on, reason }                          -> review.edit
@@ -113,7 +115,9 @@ export const GET = handle(async (request) => {
     const supplier = (await supplierRows(runId, groups, supplierId)).find((r) => r.groupShown);
     if (!supplier) throw new HttpError(404, "This supplier is not part of this run.");
     const review = await reviewLists(runId, supplierId);
+    const previous = await previousResult(user, run.period, supplierId);
     return json({
+      previous,
       run: { id: Number(run.id), period: run.period, version: run.version, status: run.status, scopeRule: run.scope_rule, settings: runSettings(snapshot), trialRound: run.trial_round },
       supplier,
       lines: lines.map((l) => ({ ...l.detail, id: Number(l.id), metric: l.metric, status: l.status, points: l.points, exclusion: l.exclusion, flags: l.flags })),
@@ -153,6 +157,31 @@ export const GET = handle(async (request) => {
   }
 
   if (params.get("review") !== null) return json(await reviewLists(runId, null));
+
+  if (params.get("report") === "pch") {
+    const start = snapshot.period?.startDate ?? null;
+    const end = snapshot.period?.endDate ?? null;
+    const rows = (await supplierRows(runId, groups)).filter((r) => r.groupShown && r.inScope);
+    const top = await topItems(runId, start, end);
+    const flags = new Map((await db.query(
+      `select s.supplier_id, count(*) filter (where f.status = 'cleared')::int as cleared
+         from flag f join supplier_score s on s.id = f.supplier_score_id
+        where f.score_run_id = $1 and f.deleted_at is null and f.flag_type = 'rule' group by s.supplier_id`, [runId],
+    )).rows.map((r) => [Number(r.supplier_id), r.cleared as number]));
+    const country = new Map((await db.query("select code, country_type from vendor_group where deleted_at is null")).rows.map((g) => [g.code, g.country_type]));
+    // Rank: total, highest first; ties by PO value. No total (held by a flag): last, no rank (SPEC Q-40).
+    rows.sort((a, z) => (a.total === null) !== (z.total === null) ? (a.total === null ? 1 : -1) : ((z.total ?? 0) - (a.total ?? 0)) || (z.poValue - a.poValue));
+    let rank = 0;
+    return json({
+      run: { id: Number(run.id), period: run.period, version: run.version, status: run.status, scopeRule: run.scope_rule, lockedAt: run.locked_at, approvedBy: run.approved_by, settings: runSettings(snapshot) },
+      rows: rows.map((r) => ({
+        rank: r.total === null ? null : ++rank, supplierId: r.supplierId, vendorCode: r.vendorCode, name: r.name, groupCode: r.groupCode, groupName: r.groupName,
+        countryType: country.get(r.groupCode) ?? null, topItem: top.get(r.supplierId) ?? null, poValue: r.poValue, receipts: r.grpoLines,
+        delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, price: r.price, total: r.total, grade: r.grade, action: r.action,
+        naReasons: r.naReasons, openFlags: r.openFlags, clearedFlags: flags.get(r.supplierId) ?? 0, exclusions: r.exclusions,
+      })),
+    });
+  }
 
   const rows = await supplierRows(runId, groups);
   const issues = (await db.query(
@@ -556,6 +585,57 @@ const REVIEW_ACTIONS: Record<string, ReviewAction> = {
     return json({ ok: true });
   } },
 };
+
+/**
+ * The largest-value item of each supplier in the period (SPEC 3.11, Q-40): highest IDR PO value on
+ * its PO lines dated in the period (not cancelled), with its share of the supplier's PO value.
+ */
+async function topItems(runId: number, start: string | null, end: string | null) {
+  const out = new Map<number, { itemCode: string; description: string; poValue: number; sharePct: number | null }>();
+  if (!start || !end) return out;
+  const r = await getPool().query(
+    `with v as (
+       select o.supplier_id, l.item_id, sum(l.line_total)::float8 as value
+         from po_line l join purchase_order o on o.id = l.purchase_order_id
+        where l.deleted_at is null and o.deleted_at is null and o.doc_status <> 'Cancelled' and o.currency = 'IDR'
+          and o.po_date between $2 and $3
+          and o.supplier_id in (select supplier_id from supplier_score where score_run_id = $1 and in_scope and deleted_at is null)
+        group by o.supplier_id, l.item_id),
+     ranked as (select v.*, sum(value) over (partition by supplier_id) as total,
+                       row_number() over (partition by supplier_id order by value desc, item_id) as n from v)
+     select r.supplier_id, i.item_code, i.description, r.value, r.total from ranked r join item i on i.id = r.item_id where r.n = 1`,
+    [runId, start, end],
+  );
+  for (const x of r.rows) {
+    out.set(Number(x.supplier_id), {
+      itemCode: x.item_code, description: x.description, poValue: Number(x.value),
+      sharePct: Number(x.total) > 0 ? Math.round((Number(x.value) / Number(x.total)) * 10000) / 100 : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * The supplier's result in the period before (SPEC 3.11, Q-40): the latest locked version of that
+ * period if there is one, else the latest run this role may see.
+ */
+async function previousResult(user: CurrentUser, period: string, supplierId: number) {
+  const r = (await getPool().query(
+    `select r.id, p.code as period, r.version, r.status, s.in_scope, s.delivery::float8 as delivery, s.quality::float8 as quality,
+            s.responsiveness::float8 as responsiveness, s.price::float8 as price, s.total::float8 as total, s.grade, s.action
+       from score_run r join period p on p.id = r.period_id
+       join supplier_score s on s.score_run_id = r.id and s.supplier_id = $2 and s.deleted_at is null
+      where r.deleted_at is null and r.job_status = 'done'
+        and p.code = (select max(p2.code) from period p2 join score_run r2 on r2.period_id = p2.id and r2.deleted_at is null where p2.code < $1 and p2.deleted_at is null)
+      order by (r.status = 'locked') desc, r.version desc`,
+    [period, supplierId],
+  )).rows.filter((x) => canSeeRun(user.role, x.status as RunStatus))[0];
+  if (!r) return null;
+  return {
+    runId: Number(r.id), period: r.period, version: r.version, status: r.status, inScope: r.in_scope,
+    delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, price: r.price, total: r.total, grade: r.grade, action: r.action,
+  };
+}
 
 /** Counts for the review step bar and the approval. */
 async function reviewCounts(runId: number, db: pg.ClientBase | pg.Pool = getPool()) {

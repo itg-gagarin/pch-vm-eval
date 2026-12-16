@@ -14,6 +14,10 @@ Write each entry in plain words, describing what users will notice.
 - A reply marked incomplete scores 0 points straight away, as in the Excel.
 - Pages open faster: each screen loads only when you first open it, and the Dashboard needs one request.
 - When you look at a run as Admin (or any role that cannot act), an "Act as Evaluator / Div. Head" button lets you try the next step without signing out.
+- New "Reports" menu (16 Dec): the PCH report ranks the suppliers in scope by total, with each one's largest-value item, Local / Import, the four scores, grade and flags. Filter by vendor group, Local / Import or grade, and "Download for Excel".
+- Each supplier's scorecard shows the period before next to each score, and "Download PDF" (choose "Save as PDF" in the print window).
+- On the scorecard, open a Delivery line to see the receipts (GRPO lines) behind it. Runs made before 16 Dec need a re-run to show them.
+- Buyers and management now see the reports of approved runs.
 - Data shown is a masked copy of the H1 2026 Excel data: supplier names and codes are not real.
 
 ## [version], [date]

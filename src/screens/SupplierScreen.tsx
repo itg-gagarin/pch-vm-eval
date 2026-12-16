@@ -3,8 +3,12 @@
 // SPEC 3.4 to 3.7). The same roles that see the run see this page. Slice 8 (SPEC 3.8 to 3.10): the
 // total, grade and action; on a draft run the evaluator excludes or restores lines (with a reason),
 // marks real price changes, clears this supplier's flags and adds notes. Everyone else reads.
+// Slice 9 (F-09; REQ-019, SPEC 3.11): the same page is the supplier scorecard under Reports
+// (#/reports/<run>/supplier/<id>, read only, every role that sees the run): the period before next
+// to each score, the receipts behind each Delivery line, and "Download PDF" (the browser's print
+// window, Save as PDF; SPEC Q-40). Print hides the menus, buttons and the line tables.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowLeft, Ban, Check, CircleCheck, CircleX, Clock, Database, Flag, MessageSquarePlus, MessageSquareReply, PackageCheck, ShieldCheck, Tag, TriangleAlert, Undo2 } from "lucide-react";
+import { ArrowLeft, Ban, Check, ChevronDown, ChevronRight, Download, CircleCheck, CircleX, Clock, Database, Flag, MessageSquarePlus, MessageSquareReply, PackageCheck, ShieldCheck, Tag, TriangleAlert, Undo2 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, XAxis, YAxis } from "recharts";
 import { api } from "../api";
 import { Message, when } from "@/components/page";
@@ -30,6 +34,13 @@ interface PageData {
   supplierFlags: FlagItem[];
   notes: NoteItem[];
   estimates: Estimate[];
+  /** The supplier's result in the period before (slice 9), the locked version if there is one. */
+  previous: Previous | null;
+}
+interface Previous {
+  runId: number; period: string; version: number; status: RunStatus; inScope: boolean;
+  delivery: number | null; quality: number | null; responsiveness: number | null; price: number | null;
+  total: number | null; grade: string | null; action: string | null;
 }
 
 /** A line the evaluator can exclude: a counted Delivery line, or a counted or non-standard Price line. */
@@ -40,7 +51,7 @@ const lineName = (l: ReviewLine) => `PO ${l.poNo}/${l.lineNo}`;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const monthLabel = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(2, 4)}`;
 
-export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId: number; supplierId: number }) {
+export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { role: Role; runId: number; supplierId: number; base?: "runs" | "reports" }) {
   const [data, setData] = useState<PageData | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -48,6 +59,7 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
   const [marking, setMarking] = useState<PriceLine | null>(null);
   const [clearing, setClearing] = useState<FlagItem | null>(null);
   const [noting, setNoting] = useState(false);
+  const [opened, setOpened] = useState<Set<string>>(new Set());
   useEffect(() => {
     setData(null);
     api<PageData>(`/api/runs?run=${runId}&supplier=${supplierId}`).then(setData).catch((e) => setError(e.message));
@@ -73,7 +85,9 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
     };
   }, [data]);
 
-  const back = <a href={`#/runs/${runId}`} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Runs and review</a>;
+  const backHref = `#/${base}/${runId}`;
+  const backLabel = base === "reports" ? "PCH report" : "Runs and review";
+  const back = <a href={backHref} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground print:hidden"><ArrowLeft className="size-4" /> {backLabel}</a>;
   if (error) return <>{back}<Message kind="error">{error}</Message></>;
   if (!data) return <>{back}<p className="py-10 text-center text-sm text-muted-foreground">Loading…</p></>;
 
@@ -86,8 +100,12 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
   const repliesScored = parts.replies.filter((r) => r.status === "counted");
   const na = (m: MetricId) => s.naReasons?.[m] ?? (s.inOr ? "" : "Not in scope");
   const rate = parts.quality[0]?.supplierRatePct;
-  const mayReview = can(role, "review.edit") && run.status === "draft";
-  const reviewWhy = mayReview ? "" : run.status !== "draft" ? "The run is no longer a draft." : "Only the evaluator reviews lines.";
+  // Reviewing happens under Runs and review; the scorecard under Reports only reads.
+  const mayReview = base === "runs" && can(role, "review.edit") && run.status === "draft";
+  const reviewWhy = mayReview ? "" : run.status !== "draft" ? "The run is no longer a draft." : base === "reports" ? "Open the run under Runs and review." : "Only the evaluator reviews lines.";
+  const prev = data.previous;
+  const lineKey = (l: DeliveryLine) => `${l.poNo}-${l.lineNo}`;
+  const toggle = (k: string) => setOpened((o) => { const n = new Set(o); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
   /** The review cell of a Delivery or Price line: its exclusion and flags, and the evaluator's buttons. */
   const reviewCell = (l: ReviewLine) => {
@@ -112,13 +130,18 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
   return (
     <>
       {/* Where am I: breadcrumb back to the run */}
-      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground print:hidden">
         {back}
         <span>/</span>
-        <a href={`#/runs/${runId}`} className="hover:text-foreground">{run.period} · version {run.version}</a>
+        <a href={backHref} className="hover:text-foreground">{run.period} · version {run.version}</a>
         <span>/</span>
         <span className="text-foreground">{s.name}</span>
       </nav>
+
+      {/* Printed copy only: what this page is and when it was printed */}
+      <div className="hidden text-xs text-muted-foreground print:block">
+        Supplier scorecard · Supplier Evaluation (PCH-VM) · {run.period} version {run.version} ({run.status === "locked" ? "approved and locked" : `${run.status}, not approved`}) · printed {new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short" })}
+      </div>
 
       {/* Who */}
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -137,8 +160,11 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <RunStatusPill status={run.status} />
-          {canOpen(role, "master") && <Button variant="outline" className="bg-card" asChild><a href={`#/master/suppliers/${s.supplierId}`}><Database /> Supplier profile</a></Button>}
-          <Button variant="outline" className="bg-card" asChild><a href={`#/runs/${runId}`}><ArrowLeft /> Back to the run</a></Button>
+          <span className="flex flex-wrap items-center gap-3 print:hidden">
+            {canOpen(role, "master") && <Button variant="outline" className="bg-card" asChild><a href={`#/master/suppliers/${s.supplierId}`}><Database /> Supplier profile</a></Button>}
+            <Button variant="outline" className="bg-card" onClick={printPdf} title="Opens the print window: choose Save as PDF"><Download /> Download PDF</Button>
+            <Button variant="outline" className="bg-card" asChild><a href={backHref}><ArrowLeft /> {base === "reports" ? "Back to the report" : "Back to the run"}</a></Button>
+          </span>
         </div>
       </div>
       <Message kind="success">{notice}</Message>
@@ -157,6 +183,7 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
             <div className="text-muted-foreground">Recommended action{run.trialRound ? " (trial round)" : ""}</div>
             <div className="font-medium">{s.action ?? (s.naReasons?.total ?? (s.inScope ? "No total yet" : "Not in scope: no grade"))}</div>
           </div>
+          <PreviousResult prev={prev} total={s.total} />
           <div className="text-xs text-muted-foreground">
             Weights: {(["delivery", "quality", "responsiveness", "price"] as const).map((m) => `${m[0]!.toUpperCase()}${m.slice(1)} ${st.weights[m]}`).join(" · ")}.
             <br />Scores with no data are left out of the total.
@@ -166,13 +193,13 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
 
       {/* The four scores */}
       <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
-        <ScoreTile label="Delivery" icon={<PackageCheck />} value={s.delivery} st={st} reason={na("delivery")}
+        <ScoreTile label="Delivery" icon={<PackageCheck />} value={s.delivery} prev={prev ? { period: prev.period, value: prev.delivery } : null} st={st} reason={na("delivery")}
           sub={`${on} of ${s.deliveryCounted} lines on time and complete${s.deliveryWaiting ? ` · ${s.deliveryWaiting} not counted yet` : ""}`} />
-        <ScoreTile label="Quality" icon={<ShieldCheck />} value={s.quality} st={st} reason={na("quality")}
+        <ScoreTile label="Quality" icon={<ShieldCheck />} value={s.quality} prev={prev ? { period: prev.period, value: prev.quality } : null} st={st} reason={na("quality")}
           sub={rate !== undefined ? `Weighted reject rate ${fmt(rate)}%` : "Goods received, no NCF return"} />
-        <ScoreTile label="Responsiveness" icon={<MessageSquareReply />} value={s.responsiveness} st={st} reason={na("responsiveness")}
+        <ScoreTile label="Responsiveness" icon={<MessageSquareReply />} value={s.responsiveness} prev={prev ? { period: prev.period, value: prev.responsiveness } : null} st={st} reason={na("responsiveness")}
           sub={repliesScored.length ? `${repliesScored.reduce((n, r) => n + (r.points ?? 0), 0)} of ${top * repliesScored.length} points over ${repliesScored.length} NCFs` : "Goods received, no NCF"} />
-        <ScoreTile label="Price" icon={<Tag />} value={s.price} st={st} reason={na("price")}
+        <ScoreTile label="Price" icon={<Tag />} value={s.price} prev={prev ? { period: prev.period, value: prev.price } : null} st={st} reason={na("price")}
           sub={`${priceCounted.reduce((n, p) => n + (p.points ?? 0), 0)} points over ${priceCounted.length} lines${s.priceNonStandard ? ` · ${s.priceNonStandard} non-standard` : ""}`} />
       </div>
 
@@ -239,7 +266,8 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
       </Card>
 
       {/* Every line behind the scores */}
-      <Tabs defaultValue="delivery" className="gap-4">
+      <p className="hidden text-xs text-muted-foreground print:block">The line-by-line detail behind each score is in the app (this scorecard's Delivery, Quality, Responsiveness and Price tabs).</p>
+      <Tabs defaultValue="delivery" className="gap-4 print:hidden">
         <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
           {([["delivery", "Delivery", parts.delivery.length], ["quality", "Quality", parts.quality.length], ["responsiveness", "Responsiveness", parts.replies.length], ["price", "Price", parts.prices.length]] as const).map(([v, label, n]) => (
             <TabsTrigger key={v} value={v} className="group h-8 flex-none rounded-full border bg-card px-3 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
@@ -261,10 +289,15 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
                   ))}
                 </div>
               )}
-              <DataTable rows={parts.delivery} rowKey={(l) => `${l.poNo}-${l.lineNo}`} label="Delivery lines" empty="No Delivery line in this run."
+              <DataTable rows={parts.delivery} rowKey={lineKey} label="Delivery lines" empty="No Delivery line in this run."
                 search={(l) => `${l.poNo} ${l.itemCode}`} searchPlaceholder="Search PO or item"
+                expand={(l) => (opened.has(lineKey(l)) ? <Receipts line={l} /> : null)}
                 columns={[
-                  { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => <span className="font-mono text-xs">{l.poNo}/{l.lineNo}</span> },
+                  { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => (
+                    <button type="button" className="inline-flex items-center gap-1 font-mono text-xs hover:underline" aria-expanded={opened.has(lineKey(l))}
+                      title="Show the receipts (GRPO lines) behind this line" onClick={() => toggle(lineKey(l))}>
+                      {opened.has(lineKey(l)) ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}{l.poNo}/{l.lineNo}
+                    </button>) },
                   { id: "item", header: "Item", sort: (l) => l.itemCode, cell: (l) => <span className="font-mono text-xs">{l.itemCode}</span> },
                   { id: "poDate", header: "PO date", sort: (l) => l.poDate, cell: (l) => <span className="nums">{l.poDate}</span> },
                   { id: "lead", header: "Lead time", sort: (l) => l.leadTimeDays, cell: (l) => <span className="nums leading-tight">{l.leadTimeDays === null ? "–" : `${l.leadTimeDays} days`}<span className="block text-xs text-muted-foreground">{SOURCE_LABELS[l.leadTimeSource] ?? ""}</span></span> },
@@ -274,7 +307,7 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
                   { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), cell: (l) => <DeliveryResult line={l} /> },
                   { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), cell: reviewCell },
                 ]} rowClassName={(l) => (l.exclusion ? "opacity-60" : "")} />
-              {reviewWhy && <p className="text-xs text-muted-foreground">Excluding lines: {reviewWhy}</p>}
+              <p className="text-xs text-muted-foreground">Open a PO line to see the receipts (GRPO lines) behind it.{reviewWhy && ` Excluding lines: ${reviewWhy}`}</p>
             </CardContent>
           </Card>
         </TabsContent>
@@ -352,8 +385,51 @@ export function SupplierScreen({ role, runId, supplierId }: { role: Role; runId:
   );
 }
 
+/**
+ * "Download PDF": lays the page out at A4 width first, so the charts measure themselves for paper,
+ * then opens the browser's print window (Save as PDF). No PDF library (SPEC Q-40).
+ */
+function printPdf() {
+  const html = document.documentElement;
+  html.classList.add("printing");
+  window.dispatchEvent(new Event("resize"));
+  window.setTimeout(() => {
+    window.print();
+    html.classList.remove("printing");
+    window.dispatchEvent(new Event("resize"));
+  }, 400);
+}
+
+/** The receipts behind one Delivery line: what came in, when, and what counted by the due date. */
+function Receipts({ line }: { line: DeliveryLine }) {
+  if (!line.receipts) return <p className="text-xs text-muted-foreground">This run was made before receipts were kept with each line. A new run shows them.</p>;
+  if (line.receipts.length === 0) return <p className="text-xs text-muted-foreground">No receipt (GRPO) yet.</p>;
+  const cutoff = line.dueDate;
+  return (
+    <div className="space-y-2">
+      <table className="text-xs" aria-label={`Receipts of PO ${line.poNo}/${line.lineNo}`}>
+        <thead className="text-muted-foreground">
+          <tr><th className="pr-6 text-left font-medium">GRPO / line</th><th className="pr-6 text-left font-medium">Date</th><th className="pr-6 text-right font-medium">Received</th><th className="pr-6 text-right font-medium">Returned</th><th className="text-right font-medium">Good</th></tr>
+        </thead>
+        <tbody>
+          {line.receipts.map((r, i) => (
+            <tr key={`${r.grpoNo ?? ""}-${i}`}>
+              <td className="pr-6 font-mono">{r.grpoNo ?? "–"}</td>
+              <td className={`nums pr-6 ${cutoff && r.date > cutoff ? "text-tone-bad" : ""}`}>{r.date}</td>
+              <td className="nums pr-6 text-right">{r.qty === undefined ? "–" : fmt(r.qty)}</td>
+              <td className="nums pr-6 text-right">{r.returnedQty ? fmt(r.returnedQty) : "–"}</td>
+              <td className="nums text-right">{fmt(r.goodQty)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-xs text-muted-foreground">Due {line.dueDate ?? "–"}; a date in red is after the due date (the tolerance in Settings still applies). Good = received minus returned.</p>
+    </div>
+  );
+}
+
 /** One score: the number in ink, its state as a pill, and a thin bar in the state's colour. */
-function ScoreTile({ label, icon, value, st, sub, reason }: { label: string; icon: ReactNode; value: number | null; st: RunSettings; sub: string; reason: string }) {
+function ScoreTile({ label, icon, value, prev, st, sub, reason }: { label: string; icon: ReactNode; value: number | null; prev: { period: string; value: number | null } | null; st: RunSettings; sub: string; reason: string }) {
   const tone = scoreTone(value, st.gradeBands);
   return (
     <Card data-score={label}>
@@ -370,8 +446,33 @@ function ScoreTile({ label, icon, value, st, sub, reason }: { label: string; ico
           {value !== null && <div className={`h-full rounded-full ${TONE_BAR[tone]}`} style={{ width: `${Math.max(2, value)}%` }} />}
         </div>
         <p className="text-xs text-muted-foreground">{value === null ? reason : sub}</p>
+        {prev && <p className="nums text-xs text-muted-foreground">{prev.period}: {prev.value === null ? "n/a" : fmt(prev.value, 1)}{value !== null && prev.value !== null && <Change now={value} before={prev.value} />}</p>}
       </CardContent>
     </Card>
+  );
+}
+
+/** The change from the period before, in points: green up, red down. */
+function Change({ now, before }: { now: number; before: number }) {
+  const d = Math.round((now - before) * 10) / 10;
+  if (d === 0) return <span> · no change</span>;
+  return <span className={d > 0 ? "text-tone-good" : "text-tone-bad"}> · {d > 0 ? "+" : ""}{fmt(d, 1)}</span>;
+}
+
+/** The total and grade of the period before (slice 9, SPEC 3.11); its locked version when there is one. */
+function PreviousResult({ prev, total }: { prev: Previous | null; total: number | null }) {
+  return (
+    <div className="space-y-1 text-sm" data-testid="previous">
+      <div className="text-muted-foreground">Period before</div>
+      {prev === null ? <div className="text-muted-foreground">No earlier run</div> : (
+        <div className="flex flex-wrap items-center gap-2">
+          <GradePill grade={prev.grade} title={prev.action ?? undefined} />
+          <span className="nums font-medium">{prev.total === null ? "n/a" : fmt(prev.total, 1)}</span>
+          {total !== null && prev.total !== null && <span className="nums text-xs"><Change now={total} before={prev.total} /></span>}
+          <span className="text-xs text-muted-foreground">{prev.period} v{prev.version}{prev.status === "locked" ? "" : ` (${prev.status})`}{prev.inScope ? "" : " · not in scope"}</span>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -468,7 +569,7 @@ function DeliveryChart({ lines }: { lines: DeliveryLine[] }) {
         <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fill: "#64748b", fontSize: 12 }} />
         <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tickFormatter={(v) => `${v}%`} tickLine={false} axisLine={false} width={40} tick={{ fill: "#64748b", fontSize: 12 }} />
         <ChartTooltip cursor={{ fill: "var(--muted)" }} content={<InkTooltip render={(r) => <><div className="font-medium">{String(r.month)}</div><div>{String(r.on)} of {String(r.n)} lines on time ({fmt(Number(r.pct), 1)}%)</div></>} />} />
-        <Bar dataKey="pct" fill="var(--color-pct)" radius={[4, 4, 0, 0]} maxBarSize={40} />
+        <Bar dataKey="pct" fill="var(--color-pct)" radius={[4, 4, 0, 0]} maxBarSize={40} isAnimationActive={false} />
       </BarChart>
     </ChartContainer>
   );
@@ -493,7 +594,7 @@ function PriceChart({ prices, st }: { prices: PriceLine[]; st: RunSettings }) {
         <XAxis type="number" allowDecimals={false} tickLine={false} axisLine={false} tick={{ fill: "#64748b", fontSize: 12 }} />
         <YAxis type="category" dataKey="label" tickLine={false} axisLine={false} width={92} tick={{ fill: "#64748b", fontSize: 12 }} />
         <ChartTooltip cursor={{ fill: "var(--muted)" }} content={<InkTooltip render={(r) => <>{String(r.label)}: {String(r.n)} line{r.n === 1 ? "" : "s"}</>} />} />
-        <Bar dataKey="n" radius={[0, 4, 4, 0]} maxBarSize={22}>
+        <Bar dataKey="n" radius={[0, 4, 4, 0]} maxBarSize={22} isAnimationActive={false}>
           {cats.map((c) => <Cell key={c.key} fill={c.color} />)}
         </Bar>
       </BarChart>
