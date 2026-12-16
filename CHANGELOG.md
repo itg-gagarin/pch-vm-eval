@@ -2,6 +2,10 @@
 Write each entry in plain words, describing what users will notice.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)
+- **New period now asks for the first and last day** (half-years and the full year are one click). The period picker shows each period's dates.
+- Runs and review now says what data is loaded for the chosen period, and warns when no PO dated in it is loaded yet (that is why 2026-H2 came out empty: the POs loaded end on 30 June 2026).
+- The Admin can **void** a run (with a reason) that should not count; it disappears from lists and reports but stays in the audit trail. A period can be deleted once its final runs are voided.
+- Data sources can be fetched and loaded **every night** (switch on the source), and "Load all mapped now" does the same at once. The nightly load starts once the account owner sets CRON_SECRET in Vercel.
 - New **Data sources** tab in Master data (Admin): paste the address and key you got from another system (for example the n8n webhook with SAP PO lines), press Fetch to see what it sends, choose which of its fields fill which column, then preview and save as with a file. The key is stored encrypted and only its last 4 characters are ever shown. The old "Receive data (API keys)" tab is folded inside it as "the other way round".
 - Runs no longer stay "Draft" for ever: the Division Head or Admin presses **Finalise** on a run to make it final. A final run cannot be changed. Open hold flags must be cleared first.
 - Admin can delete a period, with its runs, from Runs and review (the bin next to the period picker; type the period code to confirm). A period with a locked run cannot be deleted.

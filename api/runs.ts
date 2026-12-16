@@ -51,6 +51,8 @@ export const GET = handle(async (request) => {
   const runParam = new URL(request.url).searchParams.get("run");
 
   if (new URL(request.url).searchParams.get("dashboard") !== null) return json(await dashboard(user));
+  const coverageParam = new URL(request.url).searchParams.get("coverage");
+  if (coverageParam !== null) return json(await coverage(toId(coverageParam, "coverage")));
 
   if (runParam === null) {
     const runs = (await db.query(
@@ -58,12 +60,14 @@ export const GET = handle(async (request) => {
               (select count(*) from supplier_score s where s.score_run_id = r.id and s.deleted_at is null)::int as suppliers
          from score_run r join period p on p.id = r.period_id
         where r.deleted_at is null
-        order by p.code desc, r.version desc`,
+        order by p.start_date desc, p.code desc, r.version desc`,
     )).rows.filter((r) => canSeeRun(user.role, r.status as RunStatus));
     // Every period: settings are general (migration 0011), so a run can start in any of them.
     const periods = can(user.role, "runs.create")
-      ? (await db.query("select id, code, trial_round from period where deleted_at is null order by code desc")).rows
-          .map((p) => ({ id: Number(p.id), code: p.code, trialRound: p.trial_round }))
+      ? (await db.query(
+        `select id, code, trial_round, to_char(start_date, 'YYYY-MM-DD') as start_date, to_char(end_date, 'YYYY-MM-DD') as end_date
+           from period where deleted_at is null order by start_date desc, code desc`)).rows
+          .map((p) => ({ id: Number(p.id), code: p.code, trialRound: p.trial_round, startDate: p.start_date, endDate: p.end_date }))
       : [];
     return json({
       runs: runs.map((r) => ({
@@ -592,6 +596,35 @@ const REVIEW_ACTIONS: Record<string, ReviewAction> = {
   } },
 
   /**
+   * Void a run (user request 16 Dec 2026, migration 0013): Admin only, with a reason. The run leaves
+   * every list, the Dashboard and the reports, but stays in the database with who voided it and
+   * why; the audit trail keeps the entry. For a final run this is the only change the database
+   * allows (guard_locked_run). Used for a run that should not count, e.g. finalised before the
+   * period's data was loaded.
+   */
+  void: { permission: "users.manage", async run(user, body) {
+    if (user.apiKeyId !== undefined) throw new HttpError(403, "An API key cannot void a run.");
+    const runId = toId(body.runId, "runId");
+    const reason = String(body.reason ?? "").trim();
+    if (reason.length < 5 || reason.length > 500) throw new HttpError(400, "Say why the run is voided (5 to 500 characters).");
+    await inTransaction(async (client) => {
+      const run = (await client.query(
+        `select r.id, r.status, r.version, p.code from score_run r join period p on p.id = r.period_id where r.id = $1 and r.deleted_at is null for update of r`, [runId],
+      )).rows[0];
+      if (!run) throw new HttpError(404, "This run does not exist.");
+      await client.query(
+        "update score_run set deleted_at = now(), voided_by = $2, void_reason = $3, updated_by = $4 where id = $1",
+        [runId, user.id, reason, user.email],
+      );
+      await writeAudit(client, user, {
+        action: "run.void", entity: "score_run", entityId: runId, runId,
+        before: { status: run.status, period: run.code, version: run.version }, after: { voided: true, reason },
+      });
+    });
+    return json({ ok: true });
+  } },
+
+  /**
    * Submitted -> locked (SPEC 3.9). The Div. Head must have seen every exclusion: the screen sends
    * the number it showed, and a different number (something changed meanwhile) is refused.
    */
@@ -652,7 +685,10 @@ async function previousResult(user: CurrentUser, period: string, supplierId: num
        from score_run r join period p on p.id = r.period_id
        join supplier_score s on s.score_run_id = r.id and s.supplier_id = $2 and s.deleted_at is null
       where r.deleted_at is null and r.job_status = 'done'
-        and p.code = (select max(p2.code) from period p2 join score_run r2 on r2.period_id = p2.id and r2.deleted_at is null where p2.code < $1 and p2.deleted_at is null)
+        -- The period before = the one with runs that starts latest before this one starts (periods have any dates, migration 0013).
+        and p.id = (select p2.id from period p2 join score_run r2 on r2.period_id = p2.id and r2.deleted_at is null
+                     where p2.deleted_at is null and p2.start_date < (select p3.start_date from period p3 where p3.code = $1 and p3.deleted_at is null)
+                     order by p2.start_date desc, p2.id desc limit 1)
       order by (r.status = 'locked') desc, r.version desc`,
     [period, supplierId],
   )).rows.filter((x) => canSeeRun(user.role, x.status as RunStatus))[0];
@@ -729,10 +765,10 @@ async function reviewLists(runId: number, supplierId: number | null) {
 async function dashboard(user: CurrentUser) {
   const db = getPool();
   const runs = (await db.query(
-    `select r.id, p.code as period, r.version, r.status, r.scope_rule, r.settings_snapshot, r.created_at, r.locked_at
+    `select r.id, p.code as period, p.start_date::text as period_start, r.version, r.status, r.scope_rule, r.settings_snapshot, r.created_at, r.locked_at
        from score_run r join period p on p.id = r.period_id
       where r.deleted_at is null and r.job_status = 'done'
-      order by p.code desc, r.version desc`,
+      order by p.start_date desc, p.code desc, r.version desc`,
   )).rows.filter((r) => canSeeRun(user.role, r.status));
   if (runs.length === 0) return { run: null };
   const latest = runs[0];
@@ -765,7 +801,7 @@ async function dashboard(user: CurrentUser) {
     };
   };
   // The previous period's latest visible run, for the change in average total and grades.
-  const prevRun = runs.find((r) => r.period < latest.period);
+  const prevRun = runs.find((r) => r.period_start < latest.period_start);
   // In parallel: the latest run, the previous one, and the review counts for the step bar (so the
   // Dashboard needs one request, not a second one for the whole run).
   const [now, prev, review] = await Promise.all([
@@ -782,4 +818,24 @@ async function dashboard(user: CurrentUser) {
     previous: prev ? { run: prev.run, avgTotal: prev.avgTotal, grades: prev.grades, inScope: prev.inScope } : null,
     runsAvailable: runs.length,
   };
+}
+
+/**
+ * What data is loaded for a period (user request 16 Dec 2026: "why is it not showing anything"):
+ * POs and receipts dated inside its dates, and the newest dates loaded at all, so the screen can say
+ * "no PO dated in this period is loaded yet" before anyone runs or finalises it.
+ */
+async function coverage(periodId: number) {
+  const r = (await getPool().query(
+    `with p as (select start_date, end_date from period where id = $1 and deleted_at is null)
+     select (select count(*) from purchase_order o, p where o.deleted_at is null and o.doc_status <> 'Cancelled' and o.po_date between p.start_date and p.end_date)::int as pos,
+            (select count(*) from grpo g, p where g.deleted_at is null and g.grpo_date between p.start_date and p.end_date)::int as receipts,
+            (select count(*) from ncf n, p where n.deleted_at is null and n.sent_at::date between p.start_date and p.end_date)::int as ncfs,
+            (select max(po_date)::text from purchase_order where deleted_at is null) as latest_po,
+            (select max(grpo_date)::text from grpo where deleted_at is null) as latest_receipt,
+            exists (select 1 from p) as found`,
+    [periodId],
+  )).rows[0];
+  if (!r.found) throw new HttpError(404, "This period does not exist.");
+  return { pos: r.pos, receipts: r.receipts, ncfs: r.ncfs, latestPo: r.latest_po, latestReceipt: r.latest_receipt };
 }

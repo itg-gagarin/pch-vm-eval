@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GET as keys, POST as keysPost } from "../api/keys";
+import { GET as uploadsGet } from "../api/uploads";
 import { POST as uploads } from "../api/uploads";
 import { decryptSecret, encryptSecret } from "../api/_lib/sources/crypto";
 import { checkUrl, toRows } from "../api/_lib/sources/fetch";
@@ -199,6 +200,41 @@ describe.skipIf(!TEST_DATABASE_URL)("Data sources (fetch from another system wit
       await expect(sourceForFetch(sourceId)).rejects.toThrow(/paste the key again/);
     } finally {
       process.env.AUTH_SECRET = before;
+    }
+  });
+
+  it("nightly fetch: only the scheduler with CRON_SECRET; loads every mapped kind in the name of the Admin who switched it on", async () => {
+    const cron = (auth?: string) => uploadsGet(new Request("https://app.example.test/api/uploads?cron=sources", { headers: auth ? { authorization: auth } : {} }));
+    delete process.env.CRON_SECRET;
+    expect((await cron("Bearer whatever")).status).toBe(503);
+    process.env.CRON_SECRET = "made-up-cron-secret-0123456789";
+    try {
+      expect((await cron()).status).toBe(401);
+      expect((await cron("Bearer wrong-secret-0123456789xx")).status).toBe(401);
+      // Off: nothing is fetched.
+      expect(await (await cron("Bearer made-up-cron-secret-0123456789")).json()).toMatchObject({ sources: 0 });
+      // Switched on; the feed has a new PO line meanwhile.
+      const on = await (await savePost(admin, { action: "sourceSave", id: sourceId, name: "SAP PO lines", url: `${base}/feed`, headerName: "X-API-KEY", autoFetch: true })).json();
+      expect(on.source.autoFetch).toBe(true);
+      feed = [...feed, line("PO-4", 0, "VK1", "GLUE", 700)];
+      const r = await (await cron("Bearer made-up-cron-secret-0123456789")).json();
+      expect(r).toMatchObject({ sources: 1, leftForTomorrow: 0 });
+      expect(r.loaded[0].loaded.map((l: { dataType: string }) => l.dataType)).toEqual(["supplier", "item", "po"]);
+      expect((await sql("select count(*)::int as n from po_line")).rows[0].n).toBe(4);
+      const batch = (await sql("select created_by, file_name, status from import_batch order by id desc limit 1")).rows[0];
+      expect(batch).toMatchObject({ created_by: AS.admin, file_name: "SAP PO lines · PO lines (nightly)", status: "saved" });
+      expect((await sql("select last_result from data_source where id = $1", [sourceId])).rows[0].last_result).toMatch(/^Nightly: 4 records; saved Suppliers 2, Items 2, PO lines 4$/);
+      // Loading all by hand does the same, in the name of the Admin pressing the button.
+      expect((await post(evaluator, { action: "sourceLoadAll", sourceId })).status).toBe(403);
+      const all = await post(admin, { action: "sourceLoadAll", sourceId });
+      expect(all.status).toBe(200);
+      // Once the Admin who switched it on is no longer Admin, the nightly load stops.
+      await sql("update app_user set role = 'evaluator' where email = $1", [AS.admin]);
+      const stopped = await (await cron("Bearer made-up-cron-secret-0123456789")).json();
+      expect(stopped.loaded[0].error).toBe("no admin");
+      await sql("update app_user set role = 'admin' where email = $1", [AS.admin]);
+    } finally {
+      delete process.env.CRON_SECRET;
     }
   });
 

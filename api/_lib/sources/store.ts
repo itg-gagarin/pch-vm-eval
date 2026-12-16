@@ -21,18 +21,21 @@ export interface SourceView {
   mapping: Partial<Record<DataType, Mapping>>;
   lastFetchedAt: string | null;
   lastResult: string | null;
+  /** Fetched and loaded every night (migration 0013). */
+  autoFetch: boolean;
+  lastAutoAt: string | null;
   updatedBy: string;
   updatedAt: string;
 }
 
 const SELECT = `select id, name, url, header_name, key_encrypted is not null as has_key, key_hint, number_format, mapping,
-                       last_fetched_at, last_result, updated_by, updated_at from data_source`;
+                       last_fetched_at, last_result, auto_fetch, last_auto_at, updated_by, updated_at from data_source`;
 
 const view = (r: Record<string, unknown>): SourceView => ({
   id: Number(r.id), name: String(r.name), url: String(r.url), headerName: (r.header_name as string) ?? null,
   hasKey: Boolean(r.has_key), keyHint: (r.key_hint as string) || null, numberFormat: r.number_format as "en" | "id",
   mapping: (r.mapping ?? {}) as SourceView["mapping"], lastFetchedAt: (r.last_fetched_at as string) ?? null,
-  lastResult: (r.last_result as string) ?? null, updatedBy: String(r.updated_by), updatedAt: String(r.updated_at),
+  lastResult: (r.last_result as string) ?? null, autoFetch: Boolean(r.auto_fetch), lastAutoAt: (r.last_auto_at as string) ?? null, updatedBy: String(r.updated_by), updatedAt: String(r.updated_at),
 });
 
 export async function listSources(): Promise<SourceView[]> {
@@ -85,12 +88,14 @@ export async function upsertSource(user: CurrentUser, body: Record<string, unkno
       mapping[t] = checkMapping(t, m);
     }
   }
+  if (body.autoFetch !== undefined && typeof body.autoFetch !== "boolean") throw new HttpError(400, "The nightly fetch must be on or off.");
+  const autoFetch = body.autoFetch as boolean | undefined;
   const id = body.id === undefined || body.id === null ? null : Number(body.id);
   if (id !== null && (!Number.isSafeInteger(id) || id <= 0)) throw new HttpError(400, "The source id is not valid.");
 
   return inTransaction(async (db) => {
     const before = id === null ? null : (await db.query(
-      "select id, name, url, header_name, key_encrypted, key_hint, number_format from data_source where id = $1 and deleted_at is null for update", [id],
+      "select id, name, url, header_name, key_encrypted, key_hint, number_format, auto_fetch from data_source where id = $1 and deleted_at is null for update", [id],
     )).rows[0];
     if (id !== null && !before) throw new HttpError(404, "This data source does not exist.");
     const keepKey = !newKey && !clearKey && before?.key_encrypted;
@@ -109,18 +114,21 @@ export async function upsertSource(user: CurrentUser, body: Record<string, unkno
         [id, name, url, encrypted ? headerName : null, encrypted, encrypted ? hint : null, numberFormat, body.mapping === undefined ? null : JSON.stringify(mapping), user.email],
       );
       savedId = id!;
+      if (autoFetch !== undefined && autoFetch !== before.auto_fetch) {
+        await db.query("update data_source set auto_fetch = $2, auto_fetch_by = case when $2 then $3::bigint end where id = $1", [id, autoFetch, user.id]);
+      }
     } else {
       savedId = Number((await db.query(
-        `insert into data_source (name, url, header_name, key_encrypted, key_hint, number_format, mapping, created_by, updated_by)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $8) returning id`,
-        [name, url, encrypted ? headerName : null, encrypted, encrypted ? hint : null, numberFormat, JSON.stringify(mapping), user.email],
+        `insert into data_source (name, url, header_name, key_encrypted, key_hint, number_format, mapping, auto_fetch, auto_fetch_by, created_by, updated_by)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8 then $9::bigint end, $10, $10) returning id`,
+        [name, url, encrypted ? headerName : null, encrypted, encrypted ? hint : null, numberFormat, JSON.stringify(mapping), autoFetch === true, user.id, user.email],
       )).rows[0].id);
     }
     const keyChange = newKey ? (before?.key_encrypted ? "replaced" : "added") : clearKey && before?.key_encrypted ? "removed" : "unchanged";
     await writeAudit(db, user, {
       action: before ? "data_source.update" : "data_source.create", entity: "data_source", entityId: savedId,
-      before: before ? { name: before.name, url: before.url, headerName: before.header_name, numberFormat: before.number_format } : undefined,
-      after: { name, url, headerName: encrypted ? headerName : null, numberFormat, key: keyChange },
+      before: before ? { name: before.name, url: before.url, headerName: before.header_name, numberFormat: before.number_format, autoFetch: before.auto_fetch } : undefined,
+      after: { name, url, headerName: encrypted ? headerName : null, numberFormat, key: keyChange, autoFetch: autoFetch ?? before?.auto_fetch ?? false },
     });
     return view((await db.query(`${SELECT} where id = $1`, [savedId])).rows[0]);
   });

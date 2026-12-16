@@ -32,7 +32,8 @@ import {
 } from "./runs/shared";
 
 interface RunListItem { id: number; period: string; periodId: number; version: number; status: RunStatus; scopeRule: Rule; suppliers: number; createdAt: string; createdBy: string }
-interface PeriodItem { id: number; code: string; trialRound: boolean }
+interface PeriodItem { id: number; code: string; trialRound: boolean; startDate: string; endDate: string }
+interface Coverage { pos: number; receipts: number; ncfs: number; latestPo: string | null; latestReceipt: string | null }
 interface Side { suppliers: number; poValue: number; poValuePct: number | null }
 interface RunDetail {
   run: {
@@ -70,17 +71,25 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   const [periodError, setPeriodError] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [finalising, setFinalising] = useState(false);
+  const [voiding, setVoiding] = useState(false);
+  const [coverage, setCoverage] = useState<Coverage | null>(null);
 
   async function loadList(select?: number) {
     const r = await api<{ runs: RunListItem[]; periods: PeriodItem[] }>("/api/runs");
     setRuns(r.runs);
     setPeriods(r.periods);
     // The newest period without a run yet, else the newest period.
-    const newest = [...r.periods].sort((a, b) => b.code.localeCompare(a.code));
+    const newest = r.periods; // newest first by first day (server order)
     setPeriodId((p) => p || String((newest.find((x) => !r.runs.some((run) => run.periodId === x.id)) ?? newest[0])?.id ?? ""));
     setRunId((cur) => select ?? (cur !== null && r.runs.some((x) => x.id === cur) ? cur : r.runs[0]?.id ?? null));
   }
   useEffect(() => { loadList().catch((e) => setError(e.message)); }, []);
+  // What data is loaded for the chosen period's dates (user request 16 Dec 2026: "why is it not showing anything").
+  useEffect(() => {
+    setCoverage(null);
+    if (!periodId || !mayRun) return;
+    api<Coverage>(`/api/runs?coverage=${periodId}`).then(setCoverage).catch(() => setCoverage(null));
+  }, [periodId, runs]);
   useEffect(() => {
     if (runId === null) { setDetail(null); return; }
     // Keep the address in step, so a link or "back" returns to this run.
@@ -165,7 +174,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   }, [detail]);
 
   const periodChoice = periods.find((p) => String(p.id) === periodId);
-  const ruleWhy = !detail ? "" : !mayRun ? "Only the evaluator and Admin can change the scope rule." : detail.run.status !== "draft" ? "The rule is fixed once the run is submitted." : "";
+  const ruleWhy = !detail ? "" : !mayRun ? "Only the evaluator and Admin can change the scope rule." : detail.run.status !== "draft" ? (APPROVAL_FLOW ? "The rule is fixed once the run is submitted." : "The rule is fixed once the run is final.") : "";
   const mayReview = !!detail && can(role, "review.edit") && detail.run.status === "draft";
   const go = (r: SupplierRow) => { if (detail) window.location.hash = supplierHref(detail.run.id, r.supplierId); };
 
@@ -180,8 +189,11 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
             <Select value={periodId} onValueChange={setPeriodId}>
               <SelectTrigger aria-label="Period to run" className="w-48 bg-card"><SelectValue placeholder="Choose a period" /></SelectTrigger>
               <SelectContent>
-                {[...periods].sort((a, b) => b.code.localeCompare(a.code)).map((p) => (
-                  <SelectItem key={p.id} value={String(p.id)}>{p.code}{p.trialRound ? " (trial round)" : ""}</SelectItem>
+                {periods.map((p) => (
+                  <SelectItem key={p.id} value={String(p.id)}>
+                    {p.code}{p.trialRound ? " (trial round)" : ""}
+                    <span className="ml-2 text-xs text-muted-foreground">{dateRange(p.startDate, p.endDate)}</span>
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -240,10 +252,10 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
       )}
       {newPeriod !== null && (
         <NewPeriodDialog initial={newPeriod} busy={busy} error={periodError} onClose={() => setNewPeriod(null)}
-          onCreate={async (code, trialRound) => {
+          onCreate={async (code, startDate, endDate, trialRound) => {
             setBusy(true); setPeriodError("");
             try {
-              const r = await api<{ period: { id: number; code: string } }>("/api/settings", { method: "POST", body: { action: "createPeriod", code, trialRound } });
+              const r = await api<{ period: { id: number; code: string } }>("/api/settings", { method: "POST", body: { action: "createPeriod", code, startDate, endDate, trialRound } });
               await loadList();
               setPeriodId(String(r.period.id));
               setNewPeriod(null);
@@ -253,6 +265,19 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
       )}
       <Message kind="error">{error}</Message>
       <Message kind="success">{notice}</Message>
+      {mayRun && periodChoice && coverage && <CoverageLine period={periodChoice} c={coverage} />}
+      {voiding && detail && (
+        <ReasonDialog open onOpenChange={(v) => { if (!v) setVoiding(false); }}
+          title={`Void ${detail.run.period} · version ${detail.run.version}`} confirm="Void the run" label="Why is this run voided?"
+          description="The run leaves every list, the Dashboard and the reports. It is not erased: the database keeps it with your reason, and the audit trail shows who voided it. This cannot be undone; run the period again for a new version."
+          onConfirm={async (reason) => {
+            await api("/api/runs", { method: "POST", body: { action: "void", runId: detail.run.id, reason } });
+            setVoiding(false);
+            setRunId(null);
+            await loadList();
+            setNotice(`${detail.run.period} version ${detail.run.version} voided.`);
+          }} />
+      )}
 
       {runs.length === 0 ? (
         <Card>
@@ -278,6 +303,10 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
                 {/* Approval off (Q-41): the Div. Head or Admin finalise a draft run in one step. */}
                 {!APPROVAL_FLOW && detail.run.status === "draft" && can(role, "runs.approve") && (
                   <Button size="sm" onClick={() => setFinalising(true)}><Lock /> Finalise</Button>
+                )}
+                {/* Admin: void a run that should not count (16 Dec 2026), e.g. finalised before its data was loaded. */}
+                {can(role, "users.manage") && (
+                  <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setVoiding(true)}><Ban /> Void</Button>
                 )}
                 <div className="text-sm leading-relaxed">
                   <div>Run by <span className="font-medium">{detail.run.createdBy}</span>, {when(detail.run.createdAt)}</div>
@@ -876,6 +905,34 @@ function ReviewPanel({ lists, detail, mayReview, onDone, onError }: {
           await api("/api/runs", { method: "POST", body: { action: "addNote", runId, note } });
           await onDone("Note added.");
         }} />
+    </div>
+  );
+}
+
+/** 1 Jul – 31 Dec 2026 */
+function dateRange(start: string, end: string): string {
+  const f = (d: string, year: boolean) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) });
+  return `${f(start, start.slice(0, 4) !== end.slice(0, 4))} – ${f(end, true)}`;
+}
+const day = (d: string | null) => (d ? dateRange(d, d).split(" – ")[1] : "none");
+
+/** What is loaded for the chosen period's dates, so an empty run is explained before it is made. */
+function CoverageLine({ period, c }: { period: PeriodItem; c: Coverage }) {
+  const noPo = c.pos === 0;
+  return (
+    <div className={`flex items-start gap-2 rounded-lg border px-4 py-3 text-sm ${noPo ? "border-tone-warn-border bg-tone-warn-bg text-tone-warn" : "bg-card"}`}>
+      {noPo ? <TriangleAlert className="mt-0.5 size-4 shrink-0" /> : <Check className="mt-0.5 size-4 shrink-0 text-tone-good" />}
+      <div className="space-y-0.5">
+        <div>
+          Period to run: <span className="font-medium">{period.code}</span> counts data dated <span className="font-medium">{dateRange(period.startDate, period.endDate)}</span>.
+          {" "}Loaded for these dates: <span className="font-medium">{num(c.pos)}</span> PO{c.pos === 1 ? "" : "s"}, <span className="font-medium">{num(c.receipts)}</span> receipt{c.receipts === 1 ? "" : "s"}, <span className="font-medium">{num(c.ncfs)}</span> NCF{c.ncfs === 1 ? "" : "s"}.
+        </div>
+        <div className={noPo ? "" : "text-muted-foreground"}>
+          {noPo
+            ? <>No PO dated in this period is loaded yet (newest PO loaded: {day(c.latestPo)}), so PO value is Rp 0 and the AND rule puts no supplier in scope. Load the period's PO lines first (Master data → Upload and preview or Data sources), then run.</>
+            : <>Newest loaded: PO {day(c.latestPo)}, receipt {day(c.latestReceipt)}. Data loaded after a run does not change it: run again for a new version, and finalise once the period's data is complete.</>}
+        </div>
+      </div>
     </div>
   );
 }

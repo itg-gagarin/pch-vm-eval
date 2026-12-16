@@ -4,7 +4,8 @@
 // fields to the app's templates. Then the usual preview and save, with every check of a file upload.
 // The key is stored encrypted on the server and never comes back to the browser (DECISIONS, 16 Dec 2026).
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownToLine, CircleCheck, CloudDownload, KeyRound, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowDownToLine, CircleCheck, CloudDownload, KeyRound, MoonStar, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
 import { api, ApiError } from "../api";
 import { LOAD_ORDER, TEMPLATES, type DataType } from "../../api/_lib/uploads/templates";
 import { PreviewReport, type Report } from "../screens/UploadScreen";
@@ -29,7 +30,7 @@ type Mapping = Record<string, ColumnSource>;
 interface Source {
   id: number; name: string; url: string; headerName: string | null; hasKey: boolean; keyHint: string | null;
   numberFormat: "en" | "id"; mapping: Partial<Record<DataType, Mapping>>; lastFetchedAt: string | null; lastResult: string | null;
-  updatedBy: string; updatedAt: string;
+  autoFetch: boolean; lastAutoAt: string | null; updatedBy: string; updatedAt: string;
 }
 interface Fetched { sourceId: number; fields: string[]; recordsTotal: number; seconds: number; sample: Record<string, string>[]; guesses: Record<DataType, Mapping> }
 type SourceReport = Report & { mapping?: { recordsIn: number; repeatsMerged: number; emptySkipped: number; missingFields: string[] } };
@@ -89,6 +90,9 @@ export function DataSourcesPanel() {
                 { id: "key", header: "Key", filter: (s) => (s.hasKey ? "Stored" : "None"), cell: (s) => s.hasKey
                   ? <span className="inline-flex items-center gap-1 text-xs"><KeyRound className="size-3.5 text-muted-foreground" /><span className="font-mono">{s.headerName}</span> <span className="text-muted-foreground">…{s.keyHint || "••••"}</span></span>
                   : <span className="text-xs text-muted-foreground">none</span> },
+                { id: "auto", header: "Every night", filter: (s) => (s.autoFetch ? "On" : "Off"), cell: (s) => s.autoFetch
+                  ? <Pill tone="good" title={s.lastAutoAt ? `Last nightly load ${when(s.lastAutoAt)}` : "Not run yet: about 02:00 Jakarta time"}><MoonStar className="size-3.5" /> On</Pill>
+                  : <span className="text-xs text-muted-foreground">Off</span> },
                 { id: "last", header: "Last fetch", filter: false, cell: (s) => s.lastFetchedAt
                   ? <span className="leading-tight"><span className={`block text-xs ${s.lastResult?.startsWith("Failed") ? "text-tone-bad" : ""}`}>{s.lastResult}</span><span className="block text-xs text-muted-foreground">{when(s.lastFetchedAt)}</span></span>
                   : <span className="text-xs text-muted-foreground">never</span> },
@@ -130,6 +134,7 @@ function SourceForm({ source, onCancel, onSaved }: { source: Source | null; onCa
   const [key, setKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [numberFormat, setNumberFormat] = useState<"en" | "id">(source?.numberFormat ?? "en");
+  const [autoFetch, setAutoFetch] = useState(source?.autoFetch ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -139,7 +144,7 @@ function SourceForm({ source, onCancel, onSaved }: { source: Source | null; onCa
       const noKey = clearKey || (!key.trim() && !source?.hasKey);
       const r = await api<{ source: Source }>("/api/keys", {
         method: "POST",
-        body: { action: "sourceSave", id: source?.id, name, url, headerName: noKey ? "" : headerName, key: key.trim() || undefined, clearKey, numberFormat },
+        body: { action: "sourceSave", id: source?.id, name, url, headerName: noKey ? "" : headerName, key: key.trim() || undefined, clearKey, numberFormat, autoFetch },
       });
       setKey("");
       onSaved(r.source, !source);
@@ -193,6 +198,14 @@ function SourceForm({ source, onCancel, onSaved }: { source: Source | null; onCa
               </SelectContent>
             </Select>
           </div>
+          <div className="flex items-start gap-2">
+            <Switch id="src-auto" checked={autoFetch} onCheckedChange={setAutoFetch} />
+            <div className="space-y-0.5">
+              <Label htmlFor="src-auto">Fetch and load every night (about 02:00 Jakarta time)</Label>
+              <p className="text-xs text-muted-foreground">Loads every kind of data whose mapping passed a preview, in load order, with the same checks: clean rows are saved, rows with errors are skipped and listed in the upload log.
+                It runs in your name; it stops if you are no longer Admin. Fetch, preview and save by hand still work.</p>
+            </div>
+          </div>
           <div className="flex gap-2">
             <Button type="submit" disabled={busy || !name.trim() || !url.trim()}>Save</Button>
             <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
@@ -209,7 +222,7 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
   const [type, setType] = useState<DataType>("supplier");
   const [mappings, setMappings] = useState<Partial<Record<DataType, Mapping>>>({});
   const [report, setReport] = useState<SourceReport | null>(null);
-  const [busy, setBusy] = useState<"" | "fetch" | "preview" | "save">("");
+  const [busy, setBusy] = useState<"" | "fetch" | "preview" | "save" | "all">("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -243,6 +256,18 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
     } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
   }
 
+  /** What the nightly load does, now: one fetch, every kind of data whose mapping passed a preview. */
+  async function loadAll() {
+    const kinds = LOAD_ORDER.filter((t) => source.mapping[t] && Object.keys(source.mapping[t]!).length);
+    if (!kinds.length) { setError("No mapping has passed a preview yet: preview at least one kind of data first."); return; }
+    if (!confirm(`Fetch ${source.name} and save ${kinds.map((t) => TEMPLATES[t].label).join(", ")} now? Rows with errors are skipped and listed in the upload log.`)) return;
+    setBusy("all"); setError(""); setNotice(""); setReport(null);
+    try {
+      const r = await api<{ records: number; loaded: { dataType: DataType; rowsOk: number; rowsError: number }[] }>("/api/uploads", { method: "POST", body: { action: "sourceLoadAll", sourceId: source.id } });
+      setNotice(`${num(r.records)} records fetched. Saved: ${r.loaded.map((l) => `${TEMPLATES[l.dataType].label} ${num(l.rowsOk)}${l.rowsError ? ` (${num(l.rowsError)} with errors, see the upload log)` : ""}`).join(", ")}.`);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
+  }
+
   async function discard() {
     if (!report) return;
     try {
@@ -270,7 +295,12 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
           <CardTitle className="flex items-center gap-2"><CloudDownload className="size-4 text-muted-foreground" />{source.name}</CardTitle>
           <CardDescription className="font-mono text-xs [overflow-wrap:anywhere]">GET {source.url}{source.hasKey && <> · {source.headerName}: …{source.keyHint || "••••"}</>}</CardDescription>
         </div>
-        <Button onClick={() => void fetchNow()} disabled={busy !== ""}><CloudDownload /> {busy === "fetch" ? "Fetching…" : fetched ? "Fetch again" : "Fetch"}</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => void loadAll()} disabled={busy !== ""} title="Fetch once and save every kind of data whose mapping passed a preview (what the nightly load does)">
+            {busy === "all" ? "Loading…" : "Load all mapped now"}
+          </Button>
+          <Button onClick={() => void fetchNow()} disabled={busy !== ""}><CloudDownload /> {busy === "fetch" ? "Fetching…" : fetched ? "Fetch again" : "Fetch"}</Button>
+        </div>
       </CardHeader>
       <CardContent className="space-y-6">
         <Message kind="error">{error}</Message>
@@ -301,7 +331,7 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
               <MappingTable type={type} fields={fetched.fields} first={fetched.sample[0]} mapping={mapping} onChange={setColumn} />
               <div className="flex flex-wrap items-center gap-2">
                 <Button onClick={() => void preview()} disabled={busy !== "" || Object.keys(mapping).length === 0}>{busy === "preview" ? "Fetching and checking…" : `Preview ${TEMPLATES[type].label.toLowerCase()}`}</Button>
-                <span className="text-xs text-muted-foreground">Fetches again, applies the mapping and runs every check of a file upload. Nothing is saved yet. The mapping is remembered for next time.</span>
+                <span className="text-xs text-muted-foreground">Fetches again, applies the mapping and runs every check of a file upload. Nothing is saved yet. A mapping whose preview passes is remembered, and used by "Load all" and the nightly load.</span>
               </div>
             </div>
           </>

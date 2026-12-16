@@ -64,7 +64,7 @@ describe.skipIf(!TEST_DATABASE_URL)("Delete a period (/api/settings deletePeriod
     await sql("update score_run set status = 'locked', submitted_by = (select id from app_user limit 1), submitted_at = now(), approved_by = (select id from app_user limit 1), locked_at = now() where id = $1", [r]);
     const res = await set({ action: "deletePeriod", periodId: id, confirm: "2032-H1" });
     expect(res.status).toBe(409);
-    expect(res.body.error).toMatch(/locked/);
+    expect(res.body.error).toMatch(/final run.*void it first/);
     expect((await sql("select deleted_at from period where id = $1", [id])).rows[0].deleted_at).toBeNull();
   });
 
@@ -81,5 +81,55 @@ describe.skipIf(!TEST_DATABASE_URL)("Delete a period (/api/settings deletePeriod
     const rule = await runsPost(req("/api/runs", { method: "POST", cookie: admin, body: { action: "setScopeRule", runId, rule: "OR" } }));
     expect(rule.status).toBe(409);
     expect((await sql("select count(*)::int as n from audit_log where action = 'run.finalise' and run_id = $1", [runId])).rows[0].n).toBe(1);
+  });
+
+  it("a period takes any dates and a free name; half-year names still fill their own dates", async () => {
+    const q = await set({ action: "createPeriod", code: "2034 Q1", startDate: "2034-01-01", endDate: "2034-03-31" });
+    expect(q.status).toBe(201);
+    expect(q.body.period).toMatchObject({ code: "2034 Q1", startDate: "2034-01-01", endDate: "2034-03-31" });
+    expect((await set({ action: "createPeriod", code: "2034-h2" })).body.period).toMatchObject({ code: "2034-H2", startDate: "2034-07-01", endDate: "2034-12-31" });
+    expect((await set({ action: "createPeriod", code: "Bad", startDate: "2034-05-01", endDate: "2034-04-01" })).status).toBe(400);
+    expect((await set({ action: "createPeriod", code: "Bad", startDate: "2034-02-30", endDate: "2034-04-01" })).status).toBe(400);
+    expect((await set({ action: "createPeriod", code: "No dates" })).status).toBe(400);
+    expect((await set({ action: "createPeriod", code: "2034 q1", startDate: "2034-01-01", endDate: "2034-01-31" })).status).toBe(409);
+    // Newest first by start date, not by name.
+    const list = await (await runsGet(req("/api/runs", { cookie: admin }))).json();
+    const codes = list.periods.map((p: { code: string }) => p.code);
+    expect(codes.indexOf("2034-H2")).toBeLessThan(codes.indexOf("2034 Q1"));
+    expect(list.periods.find((p: { code: string }) => p.code === "2034 Q1")).toMatchObject({ startDate: "2034-01-01", endDate: "2034-03-31" });
+  });
+
+  it("coverage says what is loaded for a period's dates", async () => {
+    await sql(`insert into vendor_group (code, name, created_by, updated_by) values ('CG', 'Cov group', 't', 't')`);
+    await sql(`insert into supplier (vendor_code, name, vendor_group_id, created_by, updated_by) values ('CV1', 'PT CV1', (select id from vendor_group where code = 'CG'), 't', 't')`);
+    await sql(`insert into purchase_order (po_no, po_date, supplier_id, currency, doc_status, created_by, updated_by)
+               values ('CPO1', '2035-02-10', (select id from supplier where vendor_code = 'CV1'), 'IDR', 'Open', 't', 't')`);
+    const id = (await set({ action: "createPeriod", code: "2035 Feb", startDate: "2035-02-01", endDate: "2035-02-28" })).body.period.id;
+    const other = (await set({ action: "createPeriod", code: "2035 Mar", startDate: "2035-03-01", endDate: "2035-03-31" })).body.period.id;
+    const cov = async (pid: number) => (await runsGet(req(`/api/runs?coverage=${pid}`, { cookie: admin }))).json();
+    expect(await cov(id)).toMatchObject({ pos: 1, receipts: 0, latestPo: "2035-02-10" });
+    expect((await cov(other)).pos).toBe(0);
+  });
+
+  it("the Admin can void a final run with a reason; then its period can be deleted", async () => {
+    const id = (await set({ action: "createPeriod", code: "2036-H1" })).body.period.id;
+    const runId = await run(id);
+    const post = (cookie: string, body: Record<string, unknown>) => runsPost(req("/api/runs", { method: "POST", cookie, body }));
+    expect((await post(admin, { action: "finalise", runId })).status).toBe(200);
+    expect((await post(await signIn(AS.divHead), { action: "void", runId, reason: "Finalised before data" })).status).toBe(403);
+    expect((await post(admin, { action: "void", runId, reason: "x" })).status).toBe(400);
+    // The database still refuses any other change to a final run.
+    await expect(sql("update score_run set scope_rule = 'OR' where id = $1", [runId])).rejects.toThrow(/locked/);
+    await expect(sql("update score_run set deleted_at = now() where id = $1", [runId])).rejects.toThrow();
+    expect((await post(admin, { action: "void", runId, reason: "Finalised before the H1 data was loaded" })).status).toBe(200);
+    const row = (await sql("select status, deleted_at, void_reason from score_run where id = $1", [runId])).rows[0];
+    expect(row).toMatchObject({ status: "locked", void_reason: "Finalised before the H1 data was loaded" });
+    expect(row.deleted_at).not.toBeNull();
+    // A voided run cannot be changed or un-voided.
+    await expect(sql("update score_run set deleted_at = null, void_reason = null, voided_by = null where id = $1", [runId])).rejects.toThrow(/locked/);
+    const list = await (await runsGet(req("/api/runs", { cookie: admin }))).json();
+    expect(list.runs.map((r: { id: number }) => r.id)).not.toContain(runId);
+    expect((await sql("select after from audit_log where action = 'run.void' and run_id = $1", [runId])).rows[0].after.reason).toMatch(/H1 data/);
+    expect((await set({ action: "deletePeriod", periodId: id, confirm: "2036-H1" })).status).toBe(200);
   });
 });

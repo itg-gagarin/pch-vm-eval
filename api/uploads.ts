@@ -30,6 +30,8 @@ import { can } from "./_lib/permissions.js";
 import { fetchSource } from "./_lib/sources/fetch.js";
 import { checkMapping, guessMapping, toCsv, type MappedFile } from "./_lib/sources/mapping.js";
 import { recordFetch, saveMapping, sourceForFetch } from "./_lib/sources/store.js";
+import { timingSafeEqual } from "node:crypto";
+import { LOAD_ORDER } from "./_lib/uploads/templates.js";
 
 /** How many row errors one answer carries; the rest are in the log (GET ?id=). */
 const ERRORS_SHOWN = 200;
@@ -37,6 +39,9 @@ const SAMPLE_ROWS = 10;
 const ERRORS_IN_DETAIL = 5000;
 
 export const GET = handle(async (request) => {
+  // Nightly fetch of data sources (Vercel Cron, vercel.json). Checked before any sign-in: Vercel
+  // sends "Authorization: Bearer <CRON_SECRET>", and without that secret nothing happens.
+  if (new URL(request.url).searchParams.get("cron") === "sources") return json(await nightlySources(request));
   await requirePermission(request, "data.read");
   const url = new URL(request.url);
   const db = getPool();
@@ -76,6 +81,8 @@ export const POST = handle(async (request) => {
     case "sourceFetch": return sourceFetch(adminOnly(user), body);
     case "sourcePreview": return sourcePreview(adminOnly(user), body);
     case "sourceLoad": return sourceLoad(adminOnly(user), body);
+    // The nightly load, started by hand: every mapped kind of data at once, in the Admin's name.
+    case "sourceLoadAll": return json(await autoLoad(Number(body.sourceId), adminOnly(user)));
     default: throw new HttpError(400, 'Say what to do: action "preview", "save", "discard" or "ncfSync".');
   }
 });
@@ -345,10 +352,11 @@ function readDataType(v: unknown): DataType {
 async function sourcePreview(user: CurrentUser, body: Record<string, unknown>) {
   const dataType = readDataType(body.dataType);
   const { file, mapped } = await mappedFile(body.sourceId, dataType, "body", body);
-  // The mapping is kept on the source, so the next fetch starts from it and the load uses it.
-  await inTransaction((db) => saveMapping(db, user, file.sourceId!, dataType, checkMapping(dataType, body.mapping)));
   const res = await preview(user, file);
   const out = await res.json();
+  // The mapping is kept on the source once its preview passes, so the next fetch starts from it and
+  // the load (and the nightly load) uses it. A rejected mapping is not kept.
+  if (res.status === 200) await inTransaction((db) => saveMapping(db, user, file.sourceId!, dataType, checkMapping(dataType, body.mapping)));
   return json({ ...out, mapping: mappingReport(mapped) }, res.status);
 }
 
@@ -361,4 +369,90 @@ async function sourceLoad(user: CurrentUser, body: Record<string, unknown>) {
   const res = await save(user, file, batchId);
   const out = await res.json();
   return json({ ...out, mapping: mappingReport(mapped) }, res.status);
+}
+
+// ---------- Nightly fetch (user request 16 Dec 2026: "the data will flow in non stop") ----------
+
+/** Seconds after which no further source is started in one nightly call; the rest go first next night. */
+const NIGHTLY_BUDGET_MS = 15_000;
+
+async function nightlySources(request: Request) {
+  const secret = process.env.CRON_SECRET;
+  const given = request.headers.get("authorization") ?? "";
+  const expected = `Bearer ${secret}`;
+  if (!secret || secret.length < 16) throw new HttpError(503, "The nightly fetch is not set up: CRON_SECRET is missing in Vercel.");
+  if (given.length !== expected.length || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) throw new HttpError(401, "Not the scheduler.");
+  const started = Date.now();
+  // Oldest first, so when the time runs out the ones skipped tonight go first tomorrow.
+  const ids = (await getPool().query(
+    "select id from data_source where auto_fetch and deleted_at is null order by last_auto_at nulls first, id",
+  )).rows.map((r) => Number(r.id));
+  const done = [];
+  for (const id of ids) {
+    if (Date.now() - started > NIGHTLY_BUDGET_MS) break;
+    done.push(await autoLoad(id).catch((err) => ({ sourceId: id, error: (err as Error).message })));
+  }
+  return { sources: ids.length, loaded: done, leftForTomorrow: ids.length - done.length };
+}
+
+/**
+ * Fetches a source once and loads every kind of data that has a mapping, in load order (suppliers
+ * before PO lines, ...). Each kind is checked as a file upload would be: clean rows are saved, rows
+ * with errors are skipped and listed in the upload log. It acts in the name of the Admin who
+ * switched the nightly fetch on; if that person is no longer Admin, nothing is loaded.
+ */
+async function autoLoad(sourceId: number, byHand?: CurrentUser) {
+  const { source, key } = await sourceForFetch(sourceId);
+  const label = byHand ? "Loaded all" : "Nightly";
+  const who = byHand ?? (await getPool().query(
+    `select u.id, u.email, u.name, u.role from data_source d join app_user u on u.id = d.auto_fetch_by and u.deleted_at is null where d.id = $1`, [source.id],
+  )).rows[0];
+  const finish = async (result: string) => {
+    await getPool().query(
+      `update data_source set ${byHand ? "" : "last_auto_at = now(), "}last_fetched_at = now(), last_result = $2 where id = $1`, [source.id, result.slice(0, 300)],
+    );
+  };
+  if (!byHand && (!who || who.role !== "admin")) {
+    await finish("Nightly fetch stopped: the Admin who switched it on is no longer Admin. Switch it on again.");
+    return { sourceId: source.id, error: "no admin" };
+  }
+  const user: CurrentUser = { id: Number(who.id), email: String(who.email), name: String(who.name), role: who.role };
+  let got;
+  try {
+    got = await fetchSource(source.url, source.headerName, key);
+  } catch (err) {
+    await finish(`${label}: fetch failed: ${(err as Error).message}`);
+    throw err;
+  }
+  const loaded: { dataType: DataType; batchId: number; rowsOk: number; rowsError: number }[] = [];
+  for (const dataType of LOAD_ORDER) {
+    const mapping = source.mapping[dataType];
+    if (!mapping || Object.keys(mapping).length === 0) continue;
+    const mapped = toCsv(dataType, got.fields, got.rows, mapping, source.numberFormat);
+    const name = `${source.name} · ${TEMPLATES[dataType].label}${byHand ? "" : " (nightly)"}`.slice(0, 200);
+    loaded.push(await inTransaction(async (db) => {
+      const check = await checkFile(db, dataType, mapped.content.length > MAX_FILE_CHARS ? "" : mapped.content, source.numberFormat);
+      const failed = check.missingColumns.length > 0 || check.rows.length === 0;
+      const b = await db.query(
+        `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by, data_source_id)
+         values ('data_source', $1, $2, $3, $4, $5, $6, $7, now(), $8, $8, $9) returning id`,
+        [dataType, name, failed ? "failed" : "saved", check.rowsTotal, check.rows.length, check.rowsError, mapped.sha256, user.email, source.id],
+      );
+      const batchId = Number(b.rows[0].id);
+      if (mapped.content.length > MAX_FILE_CHARS) check.errors.unshift({ rowNo: 1, column: null, message: "The mapped data is larger than 4 MB; ask for a smaller feed." });
+      await saveErrors(db, batchId, check.errors, user.email);
+      const tables = failed ? {} : await saveRows(db, check, batchId, user.email);
+      await db.query("update import_batch set summary = $2 where id = $1", [batchId, JSON.stringify(summary(check, tables))]);
+      await writeAudit(db, user, {
+        action: failed ? "upload.failed" : "upload.save", entity: "import_batch", entityId: batchId,
+        after: { nightly: !byHand, source: source.name, dataType, rowsOk: check.rows.length, rowsError: check.rowsError, tables },
+      });
+      return { dataType, batchId, rowsOk: check.rows.length, rowsError: check.rowsError };
+    }));
+  }
+  const text = loaded.length
+    ? loaded.map((l) => `${TEMPLATES[l.dataType].label} ${l.rowsOk.toLocaleString("en")}${l.rowsError ? ` (${l.rowsError.toLocaleString("en")} with errors)` : ""}`).join(", ")
+    : "nothing mapped yet";
+  await finish(`${label}: ${got.rows.length.toLocaleString("en")} records; saved ${text}`);
+  return { sourceId: source.id, records: got.rows.length, loaded };
 }

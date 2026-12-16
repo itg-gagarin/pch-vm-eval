@@ -1,7 +1,17 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["sin1"],
+  "regions": [
+    "sin1"
+  ],
   "functions": {
-    "api/uploads.ts": { "maxDuration": 60 }
-  }
+    "api/uploads.ts": {
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/uploads?cron=sources",
+      "schedule": "17 19 * * *"
+    }
+  ]
 }

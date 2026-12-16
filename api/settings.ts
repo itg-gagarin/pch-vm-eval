@@ -30,7 +30,7 @@ export const GET = handle(async (request) => {
   const general = await inTransaction((client) => generalSetId(client, user.email));
   const periods = (await db.query(
     `select id, code, to_char(start_date, 'YYYY-MM-DD') as start_date, to_char(end_date, 'YYYY-MM-DD') as end_date, trial_round
-       from period where deleted_at is null order by code desc`,
+       from period where deleted_at is null order by start_date desc, code desc`,
   )).rows;
   const sets = (await db.query(
     `select s.id, s.period_id, s.status, s.copied_from_id, s.approved_at, u.name as approved_by, s.updated_at, s.updated_by
@@ -64,21 +64,36 @@ export const POST = handle(async (request) => {
 type Action = (user: CurrentUser, body: Record<string, unknown>) => Promise<Response>;
 
 const ACTIONS: Record<string, Action> = {
-  /** A new period (year-H1 or year-H2). It holds runs only: settings are general (migration 0011). */
+  /**
+   * A new period. Any start and end date (user request 16 Dec 2026, migration 0013); the name is
+   * free (e.g. "2027-H1" or "2027 Q1"). A half-year name with no dates gets that half-year's dates.
+   * The scope limits stay as set in Settings whatever the length (user's choice, 16 Dec 2026).
+   * It holds runs only: settings are general (migration 0011).
+   */
   async createPeriod(user, body) {
-    const code = String(body.code ?? "").trim().toUpperCase();
-    const m = /^(\d{4})-H([12])$/.exec(code);
-    if (!m || Number(m[1]) < 2020 || Number(m[1]) > 2100) throw new HttpError(400, "Write the period as year-H1 (Jan-Jun) or year-H2 (Jul-Dec), for example 2027-H1.");
+    let code = String(body.code ?? "").trim();
+    if (!code || code.length > 40) throw new HttpError(400, "Name the period (up to 40 characters), for example 2027-H1.");
+    const half = /^(\d{4})-H([12])$/i.exec(code);
+    if (half) code = code.toUpperCase();
+    let startDate = typeof body.startDate === "string" ? body.startDate : "";
+    let endDate = typeof body.endDate === "string" ? body.endDate : "";
+    if (!startDate && !endDate && half) {
+      startDate = `${half[1]}-${half[2] === "1" ? "01-01" : "07-01"}`;
+      endDate = `${half[1]}-${half[2] === "1" ? "06-30" : "12-31"}`;
+    }
+    if (!isIsoDate(startDate) || !isIsoDate(endDate)) throw new HttpError(400, "Choose the first and the last day of the period.");
+    if (endDate < startDate) throw new HttpError(400, "The last day must be on or after the first day.");
+    if (startDate < "2020-01-01" || endDate > "2100-12-31") throw new HttpError(400, "The dates must be between 2020 and 2100.");
+    if ((Date.parse(endDate) - Date.parse(startDate)) / 86_400_000 > 731) throw new HttpError(400, "A period can be at most two years long.");
     const trialRound = body.trialRound === undefined ? false : body.trialRound;
     if (typeof trialRound !== "boolean") throw new HttpError(400, "Trial round must be on or off.");
     const period = await inTransaction(async (client) => {
-      const taken = await client.query("select 1 from period where code = $1 and deleted_at is null", [code]);
+      const taken = await client.query("select 1 from period where lower(code) = lower($1) and deleted_at is null", [code]);
       if (taken.rowCount) throw new HttpError(409, `Period ${code} already exists.`);
       const p = (await client.query(
-        // start_date and end_date are worked out by the database from the code (migration 0004).
-        `insert into period (code, trial_round, created_by, updated_by) values ($1, $2, $3, $3)
+        `insert into period (code, start_date, end_date, trial_round, created_by, updated_by) values ($1, $2, $3, $4, $5, $5)
          returning id, code, to_char(start_date, 'YYYY-MM-DD') as start_date, to_char(end_date, 'YYYY-MM-DD') as end_date, trial_round`,
-        [code, trialRound, user.email],
+        [code, startDate, endDate, trialRound, user.email],
       )).rows[0];
       await writeAudit(client, user, { action: "settings.period.create", entity: "period", entityId: p.id, after: p });
       return p;
@@ -114,13 +129,13 @@ const ACTIONS: Record<string, Action> = {
     const removed = await inTransaction(async (client) => {
       const p = (await client.query("select id, code, trial_round from period where id = $1 and deleted_at is null for update", [periodId])).rows[0];
       if (!p) throw new HttpError(404, "This period does not exist.");
-      if (String(body.confirm ?? "").trim().toUpperCase() !== p.code) throw new HttpError(400, `Type ${p.code} to confirm.`);
+      if (String(body.confirm ?? "").trim().toUpperCase() !== String(p.code).toUpperCase()) throw new HttpError(400, `Type ${p.code} to confirm.`);
       const runs = (await client.query(
         "select id, version, status from score_run where period_id = $1 and deleted_at is null order by version", [periodId],
       )).rows;
       const locked = runs.filter((r) => r.status === "locked");
       if (locked.length) {
-        throw new HttpError(409, `${p.code} has ${locked.length === 1 ? "an approved and locked run" : `${locked.length} approved and locked runs`} (version ${locked.map((r) => r.version).join(", ")}). A locked run never changes, so the period stays.`);
+        throw new HttpError(409, `${p.code} has ${locked.length === 1 ? "a final run" : `${locked.length} final runs`} (version ${locked.map((r) => r.version).join(", ")}). A final run never changes: void it first (open the run, Void), then delete the period.`);
       }
       await client.query("update score_run set deleted_at = now(), updated_by = $2 where period_id = $1 and deleted_at is null", [periodId, user.email]);
       await client.query("update period set deleted_at = now(), updated_by = $2 where id = $1", [periodId, user.email]);
@@ -259,7 +274,7 @@ const ACTIONS: Record<string, Action> = {
     // The general settings have no period: preview over the latest period (or this half-year).
     const p = d.period ?? (await db.query(
       `select to_char(start_date, 'YYYY-MM-DD') as "startDate", to_char(end_date, 'YYYY-MM-DD') as "endDate"
-         from period where deleted_at is null order by code desc limit 1`,
+         from period where deleted_at is null order by start_date desc, code desc limit 1`,
     )).rows[0] ?? halfYear(new Date());
     return json({ preview: await previewListed(db, rule.condition, p.startDate, p.endDate) });
   },
@@ -331,3 +346,10 @@ async function previewListed(db: pg.Pool, c: Condition, start: string, end: stri
   };
 }
 
+
+/** yyyy-mm-dd and a real calendar day. */
+function isIsoDate(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}

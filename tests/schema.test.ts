@@ -31,8 +31,11 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
                      values ('head' || floor(random()*1e9) || '@example.test', 'Head', 'div_head', $1, $1) returning id`, [by])).rows[0].id;
   }
   async function run(periodCode: string, version = 1) {
-    const p = (await q(`insert into period (code, created_by, updated_by) values ($1, $2, $2)
-                        on conflict (code) where deleted_at is null do update set code = excluded.code returning id`, [periodCode, by])).rows[0].id;
+    // Periods have any dates since migration 0013; these tests use half-years.
+    const y = periodCode.slice(0, 4), h1 = periodCode.endsWith("H1");
+    const p = (await q(`insert into period (code, start_date, end_date, created_by, updated_by) values ($1, $3, $4, $2, $2)
+                        on conflict (code) where deleted_at is null do update set code = excluded.code returning id`,
+                       [periodCode, by, `${y}-${h1 ? "01-01" : "07-01"}`, `${y}-${h1 ? "06-30" : "12-31"}`])).rows[0].id;
     // One draft per period (migration 0006): reuse it for every run of the period.
     const s = (await q(`select id from setting_set where period_id = $1 and status = 'draft' and deleted_at is null`, [p])).rows[0]?.id
       ?? (await q(`insert into setting_set (period_id, created_by, updated_by) values ($1, $2, $2) returning id`, [p, by])).rows[0].id;
@@ -103,7 +106,7 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
     const r = await run("2027-H1", 1);
     await expect(q("update score_run set status = 'archived' where id = $1", [r.id])).rejects.toThrow(/check constraint/);
     await expect(q("update score_run set scope_rule = 'XOR' where id = $1", [r.id])).rejects.toThrow(/check constraint/);
-    await expect(q(`insert into period (code, created_by, updated_by) values ('2027-Q1', $1, $1)`, [by])).rejects.toThrow(/check constraint/);
+    await expect(q(`insert into period (code, start_date, end_date, created_by, updated_by) values (' ', '2027-01-01', '2027-03-31', $1, $1)`, [by])).rejects.toThrow(/check constraint/);
   });
 
   it("scores are between 0 and 100; null means n/a (ERD rule 6)", async () => {
@@ -204,15 +207,11 @@ describe.skipIf(!TEST_DATABASE_URL)("database schema (docs/ERD.md)", () => {
     return { run: r, ss, line, item: it };
   }
 
-  it("period dates come from the code: H1 = Jan-Jun, H2 = Jul-Dec", async () => {
-    await run("2029-H1");
-    await run("2029-H2");
-    const r = await q(`select code, start_date::text s, end_date::text e from period where code like '2029-%' order by code`);
-    expect(r.rows).toEqual([
-      { code: "2029-H1", s: "2029-01-01", e: "2029-06-30" },
-      { code: "2029-H2", s: "2029-07-01", e: "2029-12-31" },
-    ]);
-    await expect(q(`insert into period (code, start_date, created_by, updated_by) values ('2030-H1', '2030-02-01', $1, $1)`, [by])).rejects.toThrow(/non-DEFAULT value/);
+  it("a period has its own dates (migration 0013): any range, the last day not before the first", async () => {
+    const r = await q(`insert into period (code, start_date, end_date, created_by, updated_by) values ('2029 Q1', '2029-01-01', '2029-03-31', $1, $1) returning start_date::text s, end_date::text e`, [by]);
+    expect(r.rows[0]).toEqual({ s: "2029-01-01", e: "2029-03-31" });
+    await expect(q(`insert into period (code, start_date, end_date, created_by, updated_by) values ('Back', '2029-05-01', '2029-04-01', $1, $1)`, [by])).rejects.toThrow(/check constraint/);
+    await expect(q(`insert into period (code, created_by, updated_by) values ('No dates', $1, $1)`, [by])).rejects.toThrow(/not-null/);
   });
 
   it("a line result's run must be the run of its supplier score", async () => {

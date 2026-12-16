@@ -221,7 +221,7 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     expect(r.status).toBe(201);
     const list = await (await GET(req("/api/runs", { cookie: evaluator }))).json();
     expect(list.runs.map((x: { version: number }) => x.version)).toEqual([2, 1]);
-    expect(list.periods).toEqual([{ id: periodId, code: "2027-H1", trialRound: false }]);
+    expect(list.periods).toEqual([{ id: periodId, code: "2027-H1", trialRound: false, startDate: "2027-01-01", endDate: "2027-06-30" }]);
     const audit = (await sql("select after from audit_log where action = 'run.create' order by id")).rows;
     expect(audit).toHaveLength(2);
     expect(audit[0].after).toMatchObject({ period: "2027-H1", version: 1, suppliers: 6, inScopeAnd: 1, inScopeOr: 4, dataIssues: 1 });

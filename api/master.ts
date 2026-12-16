@@ -156,7 +156,7 @@ export const GET = handle(async (request) => {
               s.price::float8 as price, s.responsiveness::float8 as responsiveness, s.total::float8 as total, s.grade, s.action
          from supplier_score s join score_run r on r.id = s.score_run_id join period p on p.id = r.period_id
         where s.supplier_id = $1 and s.deleted_at is null and r.deleted_at is null
-        order by p.code desc, r.version desc`, [id],
+        order by p.start_date desc, p.code desc, r.version desc`, [id],
     )).rows.filter((r) => canSeeRun(user.role, r.status as RunStatus));
     return json({
       supplier: {

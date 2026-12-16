@@ -21,7 +21,7 @@ Notes:
 ## 2. Steps, in ITG's own words
 TO-BE flow from FD section 3.
 1. **Data preparation.** The evaluator uploads SAP data (supplier, PO lines with PO status, GRPO receipts), the holiday list and, until the sync works, the Delivery spreadsheet. Every file is shown as a preview with its row errors before it is saved. NCF records come from the NCF platform API every day. Later, SAP and MIS data come in by read-only feed instead of the monthly upload.
-2. **Scoring run.** The evaluator opens the period (Jan-Jun or Jul-Dec), checks the settings, flips the AND / OR scope switch to compare, and runs a draft: scope, 4 scores, total, grade.
+2. **Scoring run.** The evaluator opens the period (usually Jan-Jun or Jul-Dec; any dates since 16 Dec 2026), checks the settings, flips the AND / OR scope switch to compare, and runs a draft: scope, 4 scores, total, grade.
 3. **Review.** The evaluator works through the non-standard price list and the flags, excludes invalid lines with a reason, adds notes, and submits the run.
 4. **Approve, lock and report.** The Purchasing Div. Head sees every exclusion, approves and locks the run. The PCH report and scorecards are downloaded, and Purchasing takes the action that goes with each grade.
 
@@ -40,7 +40,7 @@ TO-BE flow from FD section 3.
 - Codes (vendor, item) come from SAP. Never create local codes.
 
 ### 3.2 Settings, parameters and formulas (F-02; REQ-007)
-- Period: Jan-Jun or Jul-Dec.
+- Period: any first and last day, chosen when the period is made (changed 16 Dec 2026, DECISIONS); Jan-Jun and Jul-Dec are the usual choice. The scope limits are the same whatever the length.
 - Every metric is a setting Purchasing can edit: weights (default 35/35/20/10), grade bands, points, score bands (quality table, response days), thresholds, tolerance, price settings, working-day calendar.
 - Formulas are **chosen from a list of variants built into the system** (for example Price conversion: points ÷ (2 × lines), or within-allowance = 100). A new variant is added by the builder after a change request and then becomes selectable. No free-text formula editor (OPEN-9).
 - Settings are **copied into each run** and cannot change after the run is locked.
