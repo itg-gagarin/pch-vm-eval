@@ -79,21 +79,20 @@ describe.skipIf(!TEST_DATABASE_URL)("Review, submit, approve and lock (/api/runs
     for (const u of [1050, 1030, 1020, 1100]) await poLine("VB", "2027-02-11", u, { required: "2027-02-20", receivedOn: "2027-03-10" });
     await poLine("VB", "2027-02-12", 700);
 
-    const set = (await (await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H1" } }))).json()).set;
+    const set = (await (await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H1" } }))).json());
     periodId = set.period.id;
     const p = JSON.parse(JSON.stringify(DEFAULT_PARAMETERS));
     p.gradeBands = BANDS;
     p.calendar.workingWeek = "mon-fri";
     p.scope = { poValue: { on: true, minIdr: 1 }, grpoLines: { on: false, min: 10 } };
-    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", setId: set.id, parameters: p } }));
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", parameters: p } }));
     const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
-    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", setId: set.id, metric: "price", variantId: Number(price) } }));
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", metric: "price", variantId: Number(price) } }));
     const rule = await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: {
-      action: "saveFlagRule", setId: set.id,
+      action: "saveFlagRule",
       rule: { name: "Watch VB", condition: { type: "listed_suppliers", codes: ["VB"] }, action: "hold_from_scoring", active: true },
     } }));
     expect(rule.status, await rule.clone().text()).toBeLessThan(300);
-    expect((await settings(req("/api/settings", { method: "POST", cookie: divHead, body: { action: "approve", setId: set.id } }))).status).toBe(200);
 
     const r = await post(evaluator, { action: "create", periodId });
     expect(r.status, await r.clone().text()).toBe(201);
@@ -203,6 +202,6 @@ describe.skipIf(!TEST_DATABASE_URL)("Review, submit, approve and lock (/api/runs
     expect(d.run).toMatchObject({ period: "2027-H1", version: 3 });
     expect(d.grades.E).toBe(1);
     const b = await (await GET(req("/api/runs?dashboard=1", { cookie: buyer }))).json();
-    expect(b.run).toMatchObject({ version: 1, status: "locked" }); // buyers: locked runs only
+    expect(b.run).toMatchObject({ version: 3 }); // approval flow off (16 Dec 2026): buyers see the latest run too
   });
 });

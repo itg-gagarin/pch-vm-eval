@@ -30,6 +30,7 @@ export const PERMISSIONS = [
   "users.manage", //         add users, change roles, remove users (F-10)
   "audit.read_all", //       read every audit entry (F-10)
   "audit.read_own", //       read your own audit entries (F-10)
+  "keys.manage", //          make and revoke API keys for systems that send data (Admin)
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -55,8 +56,9 @@ const MATRIX: Record<Role, readonly Permission[]> = {
   buyer: ["settings.read", "runs.read_locked", "review.read", "reports.read"],
   // Read access to data; reports of locked runs only.
   management: ["data.read", "settings.read", "runs.read_locked", "review.read", "reports.read"],
-  // SPEC section 1 also gives Admin settings C R U: open question SPEC Q-16.
-  admin: ["data.read", "settings.read", "settings.edit", "runs.read_all", "reports.read", "users.manage", "audit.read_all"],
+  // User request 16 Dec 2026 (docs/DECISIONS.md): the Admin can do everything any role can, and
+  // manages API keys. Every action is still in the audit trail under the Admin's name.
+  admin: PERMISSIONS,
 };
 
 export function can(role: Role, permission: Permission): boolean {
@@ -69,8 +71,15 @@ export function isRole(value: unknown): value is Role {
 
 export type RunStatus = "draft" | "submitted" | "locked";
 
-/** Buyers and management see only approved-and-locked runs (SPEC section 1, slice 1 check). */
+/**
+ * The submit / approve / lock flow for runs (SPEC 3.8, REQ-018). Switched off at the user's request
+ * (16 Dec 2026, docs/DECISIONS.md): no step bar or approval buttons, and viewers see every run.
+ * The API actions stay, so switching it back on is this one line.
+ */
+export const APPROVAL_FLOW = false;
+
+/** With the approval flow on, buyers and management see only approved-and-locked runs (SPEC section 1). */
 export function canSeeRun(role: Role, status: RunStatus): boolean {
   if (can(role, "runs.read_all")) return true;
-  return can(role, "runs.read_locked") && status === "locked";
+  return can(role, "runs.read_locked") && (!APPROVAL_FLOW || status === "locked");
 }

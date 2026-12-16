@@ -1,15 +1,15 @@
 // /api/settings (F-02, F-03 switches, F-11; REQ-007, REQ-009, REQ-023).
 //
-// GET                 periods, their setting sets, and the formula variants (every role: settings.read)
-// GET ?set=ID         one setting set in full
+// GET                 the general settings, the periods and the formula variants (every role: settings.read)
+// GET ?set=ID         one setting set in full (the general one, or a copy frozen for a run)
 // POST { action, ... } changes, each in one transaction with its audit entry (SPEC 3.2: "Setting
 //                     changes are in the audit trail"):
-//   createPeriod, updatePeriod, newDraft, discardDraft, saveParameters, chooseVariant,
+//   createPeriod, updatePeriod, saveParameters, chooseVariant,
 //   setVendorGroup, saveFlagRule, removeFlagRule, previewFlagRule   -> settings.edit (evaluator, Admin)
-//   approve                                                          -> settings.approve (Div. Head)
 //
-// Interim flow while SPEC Q-16 is open: drafts are edited, the Div. Head approves, an approved set
-// never changes again (the database refuses it too, migration 0006). A change means a new draft.
+// Since 16 Dec 2026 (user request, migration 0011): settings are general, not per period, and
+// there is no approval. Changes apply to the next run; each run freezes a copy of the settings it
+// used (runs.ts, freezeForRun), which never changes. setId may be left out: it means the general set.
 import type pg from "pg";
 import { requirePermission, type CurrentUser } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
@@ -17,15 +17,16 @@ import { getPool } from "./_lib/db.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
 import { CONDITION_TARGET, checkFlagRule, isListed, type Condition } from "./_lib/settings/flags.js";
 import { FORMULA_METRICS, checkParameters, type FormulaMetric } from "./_lib/settings/parameters.js";
-import { copyToDraft, createDefaultDraft, loadSet } from "./_lib/settings/store.js";
+import { generalSetId, loadSet } from "./_lib/settings/store.js";
 
 export const GET = handle(async (request) => {
-  await requirePermission(request, "settings.read");
+  const user = await requirePermission(request, "settings.read");
   const db = getPool();
   const setParam = new URL(request.url).searchParams.get("set");
   if (setParam !== null) {
     return json({ set: await loadSet(db, toId(setParam, "set")) });
   }
+  const general = await inTransaction((client) => generalSetId(client, user.email));
   const periods = (await db.query(
     `select id, code, to_char(start_date, 'YYYY-MM-DD') as start_date, to_char(end_date, 'YYYY-MM-DD') as end_date, trial_round
        from period where deleted_at is null order by code desc`,
@@ -39,6 +40,7 @@ export const GET = handle(async (request) => {
     `select id, code, metric, name, description from formula_variant where active and deleted_at is null order by metric, id`,
   )).rows;
   return json({
+    general: await loadSet(db, general),
     periods: periods.map((p) => ({
       id: Number(p.id), code: p.code, startDate: p.start_date, endDate: p.end_date, trialRound: p.trial_round,
       sets: sets.filter((s) => s.period_id === p.id).map((s) => ({
@@ -53,11 +55,7 @@ export const GET = handle(async (request) => {
 export const POST = handle(async (request) => {
   const body = await readJson(request);
   const action = String(body.action ?? "");
-  if (action === "approve") {
-    const user = await requirePermission(request, "settings.approve");
-    return approve(user, body);
-  }
-  if (!ACTIONS[action]) throw new HttpError(400, `Unknown action. Use one of: ${[...Object.keys(ACTIONS), "approve"].join(", ")}.`);
+  if (!ACTIONS[action]) throw new HttpError(400, `Unknown action. Use one of: ${Object.keys(ACTIONS).join(", ")}.`);
   const user = await requirePermission(request, "settings.edit");
   return ACTIONS[action](user, body);
 });
@@ -65,31 +63,26 @@ export const POST = handle(async (request) => {
 type Action = (user: CurrentUser, body: Record<string, unknown>) => Promise<Response>;
 
 const ACTIONS: Record<string, Action> = {
-  /** A new period, with a draft copied from the latest approved settings, or the defaults if none. */
+  /** A new period (year-H1 or year-H2). It holds runs only: settings are general (migration 0011). */
   async createPeriod(user, body) {
     const code = String(body.code ?? "").trim().toUpperCase();
     const m = /^(\d{4})-H([12])$/.exec(code);
     if (!m || Number(m[1]) < 2020 || Number(m[1]) > 2100) throw new HttpError(400, "Write the period as year-H1 (Jan-Jun) or year-H2 (Jul-Dec), for example 2027-H1.");
     const trialRound = body.trialRound === undefined ? false : body.trialRound;
     if (typeof trialRound !== "boolean") throw new HttpError(400, "Trial round must be on or off.");
-
-    const setId = await inTransaction(async (client) => {
+    const period = await inTransaction(async (client) => {
       const taken = await client.query("select 1 from period where code = $1 and deleted_at is null", [code]);
       if (taken.rowCount) throw new HttpError(409, `Period ${code} already exists.`);
       const p = (await client.query(
         // start_date and end_date are worked out by the database from the code (migration 0004).
         `insert into period (code, trial_round, created_by, updated_by) values ($1, $2, $3, $3)
-         returning id, code, start_date, end_date, trial_round`,
+         returning id, code, to_char(start_date, 'YYYY-MM-DD') as start_date, to_char(end_date, 'YYYY-MM-DD') as end_date, trial_round`,
         [code, trialRound, user.email],
       )).rows[0];
-      const latest = (await client.query(
-        `select id from setting_set where status = 'approved' and deleted_at is null order by approved_at desc, id desc limit 1`,
-      )).rows[0];
-      const id = latest ? await copyToDraft(client, Number(latest.id), Number(p.id), user.email) : await createDefaultDraft(client, Number(p.id), user.email);
-      await writeAudit(client, user, { action: "settings.period.create", entity: "period", entityId: p.id, after: { ...p, draftSetId: id, copiedFromSetId: latest ? Number(latest.id) : null } });
-      return id;
+      await writeAudit(client, user, { action: "settings.period.create", entity: "period", entityId: p.id, after: p });
+      return p;
     });
-    return json({ set: await loadSet(getPool(), setId) }, 201);
+    return json({ period: { id: Number(period.id), code: period.code, startDate: period.start_date, endDate: period.end_date, trialRound: period.trial_round } }, 201);
   },
 
   /** The trial-round switch (SPEC 3.9: in the trial round grade E gets an improvement letter only). */
@@ -108,36 +101,12 @@ const ACTIONS: Record<string, Action> = {
     return json({ ok: true });
   },
 
-  /** A new draft copied from any set (normally an approved one), in the same period. */
-  async newDraft(user, body) {
-    const fromId = toId(body.fromSetId, "fromSetId");
-    const setId = await inTransaction(async (client) => {
-      const from = (await client.query("select id, period_id from setting_set where id = $1 and deleted_at is null", [fromId])).rows[0];
-      if (!from) throw new HttpError(404, "The settings to copy do not exist.");
-      await refuseSecondDraft(client, Number(from.period_id));
-      const id = await copyToDraft(client, fromId, Number(from.period_id), user.email);
-      await writeAudit(client, user, { action: "settings.draft.create", entity: "setting_set", entityId: id, after: { id, copiedFromId: fromId } });
-      return id;
-    });
-    return json({ set: await loadSet(getPool(), setId) }, 201);
-  },
-
-  async discardDraft(user, body) {
-    const setId = toId(body.setId, "setId");
-    await inTransaction(async (client) => {
-      const before = await lockDraft(client, setId);
-      await client.query("update setting_set set deleted_at = now(), updated_by = $2 where id = $1", [setId, user.email]);
-      await writeAudit(client, user, { action: "settings.draft.discard", entity: "setting_set", entityId: setId, before });
-    });
-    return json({ ok: true });
-  },
-
   async saveParameters(user, body) {
-    const setId = toId(body.setId, "setId");
+    const setId = await targetSet(body);
     const { value, problems } = checkParameters(body.parameters);
     if (problems.length) return json({ error: "Some values need fixing. Nothing was saved.", problems }, 422);
     await inTransaction(async (client) => {
-      const before = await lockDraft(client, setId);
+      const before = await lockGeneral(client, setId);
       await client.query("update setting_set set parameters = $2, updated_by = $3 where id = $1", [setId, JSON.stringify(value), user.email]);
       await writeAudit(client, user, { action: "settings.parameters.save", entity: "setting_set", entityId: setId, before: before.parameters, after: value });
     });
@@ -146,12 +115,12 @@ const ACTIONS: Record<string, Action> = {
 
   /** Choose the formula variant for one metric (SPEC 3.2, OPEN-9: chosen from a built-in list). */
   async chooseVariant(user, body) {
-    const setId = toId(body.setId, "setId");
+    const setId = await targetSet(body);
     const metric = body.metric as FormulaMetric;
     if (!(FORMULA_METRICS as readonly string[]).includes(String(metric))) throw new HttpError(400, `Choose a metric: ${FORMULA_METRICS.join(", ")}.`);
     const variantId = toId(body.variantId, "variantId");
     await inTransaction(async (client) => {
-      await lockDraft(client, setId);
+      await lockGeneral(client, setId);
       const v = (await client.query(
         "select id, code from formula_variant where id = $1 and metric = $2 and active and deleted_at is null", [variantId, metric],
       )).rows[0];
@@ -176,11 +145,11 @@ const ACTIONS: Record<string, Action> = {
 
   /** Show and Score switches for one vendor group (SPEC 3.3, REQ-009). Default: both on. */
   async setVendorGroup(user, body) {
-    const setId = toId(body.setId, "setId");
+    const setId = await targetSet(body);
     const groupId = toId(body.vendorGroupId, "vendorGroupId");
     if (typeof body.show !== "boolean" || typeof body.score !== "boolean") throw new HttpError(400, "Show and Score must each be on or off.");
     await inTransaction(async (client) => {
-      await lockDraft(client, setId);
+      await lockGeneral(client, setId);
       const g = (await client.query("select id, code from vendor_group where id = $1 and deleted_at is null", [groupId])).rows[0];
       if (!g) throw new HttpError(404, "This vendor group does not exist.");
       const before = (await client.query(
@@ -202,13 +171,13 @@ const ACTIONS: Record<string, Action> = {
 
   /** Add a flag rule (no id) or change one (id). What it flags follows from the condition type. */
   async saveFlagRule(user, body) {
-    const setId = toId(body.setId, "setId");
+    const setId = await targetSet(body);
     // Body: { action: "saveFlagRule", setId, id?, rule: { name, condition, action, active } }.
     const { rule, problem } = checkFlagRule((body.rule ?? {}) as Record<string, unknown>);
     if (!rule) throw new HttpError(400, problem!);
     const target = CONDITION_TARGET[rule.condition.type];
     await inTransaction(async (client) => {
-      await lockDraft(client, setId);
+      await lockGeneral(client, setId);
       if (body.id === undefined || body.id === null) {
         const after = (await client.query(
           `insert into flag_rule (setting_set_id, name, target, condition, action, active, created_by, updated_by)
@@ -235,10 +204,10 @@ const ACTIONS: Record<string, Action> = {
   },
 
   async removeFlagRule(user, body) {
-    const setId = toId(body.setId, "setId");
+    const setId = await targetSet(body);
     const id = toId(body.id, "id");
     await inTransaction(async (client) => {
-      await lockDraft(client, setId);
+      await lockGeneral(client, setId);
       const before = (await client.query(
         "select id, name, target, condition, action, active from flag_rule where id = $1 and setting_set_id = $2 and deleted_at is null for update",
         [id, setId],
@@ -252,35 +221,19 @@ const ACTIONS: Record<string, Action> = {
 
   /** What a listed rule would catch in the set's period, before saving it. Changes nothing. */
   async previewFlagRule(_user, body) {
-    const setId = toId(body.setId, "setId");
+    const setId = await targetSet(body);
     const { rule, problem } = checkFlagRule({ name: "preview", action: "mark", condition: body.condition });
     if (!rule) throw new HttpError(400, problem!);
     const db = getPool();
     const d = await loadSet(db, setId);
-    return json({ preview: await previewListed(db, rule.condition, d.period.startDate, d.period.endDate) });
+    // The general settings have no period: preview over the latest period (or this half-year).
+    const p = d.period ?? (await db.query(
+      `select to_char(start_date, 'YYYY-MM-DD') as "startDate", to_char(end_date, 'YYYY-MM-DD') as "endDate"
+         from period where deleted_at is null order by code desc limit 1`,
+    )).rows[0] ?? halfYear(new Date());
+    return json({ preview: await previewListed(db, rule.condition, p.startDate, p.endDate) });
   },
 };
-
-/** The Div. Head approves a complete draft. From then on it never changes. */
-async function approve(user: CurrentUser, body: Record<string, unknown>): Promise<Response> {
-  const setId = toId(body.setId, "setId");
-  await inTransaction(async (client) => {
-    await lockDraft(client, setId);
-    const d = await loadSet(client, setId);
-    if (d.problems.length) throw new HttpError(409, `These settings have values to fix first: ${d.problems.map((p) => p.message).join(" ")}`);
-    if (d.missing.length) throw new HttpError(409, `Fill these in before approving: ${d.missing.join("; ")}.`);
-    await client.query(
-      "update setting_set set status = 'approved', approved_by = $2, approved_at = now(), updated_by = $3 where id = $1",
-      [setId, user.id, user.email],
-    );
-    await writeAudit(client, user, {
-      action: "settings.approve", entity: "setting_set", entityId: setId,
-      before: { status: "draft" },
-      after: { status: "approved", period: d.period.code, parameters: d.parameters, variants: d.variants, vendorGroups: d.vendorGroups.filter((g) => !g.show || !g.score), flagRules: d.flagRules },
-    });
-  });
-  return json({ set: await loadSet(getPool(), setId) });
-}
 
 // ---- helpers ----
 
@@ -290,19 +243,26 @@ function toId(value: unknown, name: string): number {
   return n;
 }
 
-/** Locks a draft for this change. Approved or discarded sets are refused with a clear message. */
-async function lockDraft(client: pg.PoolClient, setId: number) {
+/** The set a change is for: the one named, or else the general settings. */
+async function targetSet(body: Record<string, unknown>): Promise<number> {
+  if (body.setId !== undefined && body.setId !== null) return toId(body.setId, "setId");
+  return inTransaction((client) => generalSetId(client, "system"));
+}
+
+/** Locks the general settings for this change. Copies frozen for a run (or old sets) are refused. */
+async function lockGeneral(client: pg.PoolClient, setId: number) {
   const s = (await client.query(
     "select id, period_id, status, parameters from setting_set where id = $1 and deleted_at is null for update", [setId],
   )).rows[0];
-  if (!s) throw new HttpError(404, "These settings do not exist (or were discarded).");
-  if (s.status !== "draft") throw new HttpError(409, "These settings are approved and can no longer change. Start a new draft from them.");
+  if (!s) throw new HttpError(404, "These settings do not exist.");
+  if (s.period_id !== null || s.status !== "draft") throw new HttpError(409, "These are the settings a run used; they can no longer change. Edit the general settings instead.");
   return s;
 }
 
-async function refuseSecondDraft(client: pg.PoolClient, periodId: number) {
-  const d = await client.query("select id from setting_set where period_id = $1 and status = 'draft' and deleted_at is null", [periodId]);
-  if (d.rowCount) throw new HttpError(409, "This period already has a draft. Edit that draft, or discard it first.");
+/** Jan-Jun or Jul-Dec of the given day. */
+function halfYear(d: Date) {
+  const y = d.getUTCFullYear();
+  return d.getUTCMonth() < 6 ? { startDate: `${y}-01-01`, endDate: `${y}-06-30` } : { startDate: `${y}-07-01`, endDate: `${y}-12-31` };
 }
 
 /** For listed rules: which codes are known, and how many PO lines of the period they match. */

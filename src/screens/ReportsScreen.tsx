@@ -1,5 +1,6 @@
 // Reports (slice 9, F-09; REQ-020, SPEC 3.11 and Q-40): the PCH report of one run. Every role
-// with reports.read opens it; buyers and management see locked runs only (the API checks it).
+// with reports.read opens it. Since 16 Dec 2026 (approval flow off) viewers see every run, and the
+// roles that open Runs and review find the same report as a tab there (PchReport, below).
 //   * #/reports          the latest run this role may see (the locked one first)
 //   * #/reports/<run>    that run's report
 // The table: suppliers in scope ranked by total, with the largest-value item, the four scores,
@@ -36,11 +37,7 @@ const GRADES = ["A", "B", "C", "D", "E", "none"] as const;
 export function ReportsScreen({ initialRunId }: { initialRunId: number | null }) {
   const [runs, setRuns] = useState<RunListItem[] | null>(null);
   const [runId, setRunId] = useState<number | null>(initialRunId);
-  const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
-  const [group, setGroup] = useState(ALL);
-  const [country, setCountry] = useState(ALL);
-  const [grade, setGrade] = useState(ALL);
 
   // The runs this role may see; without a run in the address, open the latest locked one (else the latest).
   useEffect(() => {
@@ -50,12 +47,45 @@ export function ReportsScreen({ initialRunId }: { initialRunId: number | null })
     }).catch((e) => setError(e.message));
   }, []);
   useEffect(() => {
-    if (runId === null) return;
-    setReport(null); setError("");
-    if (window.location.hash !== `#/reports/${runId}`) window.history.replaceState(null, "", `#/reports/${runId}`);
-    api<Report>(`/api/runs?run=${runId}&report=pch`).then(setReport).catch((e) => setError(e.message));
+    if (runId !== null && window.location.hash !== `#/reports/${runId}`) window.history.replaceState(null, "", `#/reports/${runId}`);
   }, [runId]);
 
+  return (
+    <>
+      <PageHeader title="PCH report"
+        description="Suppliers in scope, ranked by total score, with the largest-value item of each. Open a row for its scorecard."
+        actions={runs && runs.length > 0 && (
+          <Select value={runId === null ? "" : String(runId)} onValueChange={(v) => setRunId(Number(v))}>
+            <SelectTrigger className="w-72 bg-card" aria-label="Run"><SelectValue placeholder="Choose a run" /></SelectTrigger>
+            <SelectContent>
+              {runs.map((r) => <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "locked" ? "approved" : r.status}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )} />
+      <Message kind="error">{error}</Message>
+      {runs && runs.length === 0 && (
+        <Card><CardHeader><CardTitle>No report yet</CardTitle><CardDescription>A report appears here once the evaluator has run a period.</CardDescription></CardHeader></Card>
+      )}
+      {runId !== null && <PchReport key={runId} runId={runId} base="reports" />}
+    </>
+  );
+}
+
+/**
+ * The PCH report of one run, as a card: filters, the ranked table and "Download for Excel".
+ * Used on Reports and as the "PCH report" tab of Runs and review (user request 16 Dec 2026).
+ * The table is sized to fit the page width without scrolling sideways: total and grade share one
+ * column, and long names are cut with the full text on hover.
+ */
+export function PchReport({ runId, base }: { runId: number; base: "runs" | "reports" }) {
+  const [report, setReport] = useState<Report | null>(null);
+  const [error, setError] = useState("");
+  const [group, setGroup] = useState(ALL);
+  const [country, setCountry] = useState(ALL);
+  const [grade, setGrade] = useState(ALL);
+  useEffect(() => {
+    api<Report>(`/api/runs?run=${runId}&report=pch`).then(setReport).catch((e) => setError(e.message));
+  }, [runId]);
   const rows = useMemo(() => (report?.rows ?? []).filter((r) =>
     (group === ALL || r.groupCode === group) &&
     (country === ALL || r.countryType === country) &&
@@ -74,24 +104,10 @@ export function ReportsScreen({ initialRunId }: { initialRunId: number | null })
   };
 
   const bands = report?.run.settings.gradeBands;
+  if (error) return <Message kind="error">{error}</Message>;
+  if (!report) return <p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>;
+  const open = (r: ReportRow) => supplierHref(report.run.id, r.supplierId, base);
   return (
-    <>
-      <PageHeader title="PCH report"
-        description="Suppliers in scope, ranked by total score, with the largest-value item of each. Open a row for its scorecard."
-        actions={runs && runs.length > 0 && (
-          <Select value={runId === null ? "" : String(runId)} onValueChange={(v) => setRunId(Number(v))}>
-            <SelectTrigger className="w-72 bg-card" aria-label="Run"><SelectValue placeholder="Choose a run" /></SelectTrigger>
-            <SelectContent>
-              {runs.map((r) => <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "locked" ? "approved" : r.status}</SelectItem>)}
-            </SelectContent>
-          </Select>
-        )} />
-      <Message kind="error">{error}</Message>
-      {runs && runs.length === 0 && (
-        <Card><CardHeader><CardTitle>No report yet</CardTitle><CardDescription>A report appears here once a run is approved and locked by the Div. Head.</CardDescription></CardHeader></Card>
-      )}
-      {runId !== null && !report && !error && <p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>}
-      {report && (
         <Card>
           <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5">
@@ -99,40 +115,43 @@ export function ReportsScreen({ initialRunId }: { initialRunId: number | null })
               <CardDescription>
                 Scope rule {report.run.scopeRule} · {report.rows.length} suppliers in scope
                 {report.run.lockedAt && ` · approved by ${report.run.approvedBy ?? "the Div. Head"}, ${when(report.run.lockedAt)}`}
-                {report.run.status !== "locked" && " · not approved yet: the numbers can still change"}
+                {report.run.status === "draft" && " · draft: the numbers change if the evaluator reviews or runs again"}
               </CardDescription>
             </div>
             <Button variant="outline" className="bg-card" onClick={download} disabled={rows.length === 0}><Download /> Download for Excel</Button>
           </CardHeader>
           <CardContent>
-            <DataTable rows={rows} rowKey={(r) => r.supplierId} label="PCH report" pageSize={20} maxHeight="44rem"
+            <DataTable dense rows={rows} rowKey={(r) => r.supplierId} label="PCH report" pageSize={20} maxHeight="44rem"
               search={(r) => `${r.vendorCode} ${r.name} ${r.topItem?.itemCode ?? ""} ${r.topItem?.description ?? ""}`} searchPlaceholder="Search supplier or item"
               empty="No supplier matches these filters."
-              onRowClick={(r) => { window.location.hash = supplierHref(report.run.id, r.supplierId, "reports"); }}
+              onRowClick={(r) => { window.location.hash = open(r); }}
               toolbar={<>
                 <Filter label="Vendor group" value={group} onChange={setGroup} options={groups.map(([code, name]) => [code, name])} width="w-56" />
                 <Filter label="Local / Import" value={country} onChange={setCountry} options={[["Local", "Local"], ["Import", "Import"]]} width="w-44" />
                 <Filter label="Grade" value={grade} onChange={setGrade} options={GRADES.map((g) => [g, g === "none" ? "No grade" : `Grade ${g}`])} width="w-32" />
               </>}
               columns={[
-                { id: "rank", header: "Rank", align: "right", sort: (r) => r.rank, cell: (r) => <span className="nums font-medium">{r.rank ?? "–"}</span> },
+                { id: "rank", header: "#", align: "right", sort: (r) => r.rank, cell: (r) => <span className="nums font-medium">{r.rank ?? "–"}</span> },
                 { id: "supplier", header: "Supplier · group", sort: (r) => r.name, cell: (r) => (
-                  <a href={supplierHref(report.run.id, r.supplierId, "reports")} className="leading-tight hover:underline" onClick={(e) => e.stopPropagation()}>
-                    <span className="block max-w-48 truncate font-medium" title={r.name}>{r.name}</span>
-                    <span className="block max-w-48 truncate text-xs text-muted-foreground" title={`${r.groupName} · ${r.countryType ?? ""}`}><span className="font-mono">{r.vendorCode}</span> · {r.groupName.replace(/^V\. /, "")} · {r.countryType ?? ""}</span>
+                  <a href={open(r)} className="leading-tight hover:underline" onClick={(e) => e.stopPropagation()}>
+                    <span className="block max-w-40 truncate font-medium" title={r.name}>{r.name}</span>
+                    <span className="block max-w-40 truncate text-xs text-muted-foreground" title={`${r.groupName} · ${r.countryType ?? ""}`}><span className="font-mono">{r.vendorCode}</span> · {r.groupName.replace(/^V\. /, "")} · {r.countryType ?? ""}</span>
                   </a>) },
                 { id: "item", header: "Largest-value item", sort: (r) => r.topItem?.sharePct ?? null, cell: (r) => r.topItem ? (
                   <span className="leading-tight" title={`${r.topItem.description}: ${rp(r.topItem.poValue)}`}>
-                    <span className="block max-w-40 truncate">{r.topItem.description}</span>
-                    <span className="block text-xs text-muted-foreground"><span className="font-mono">{r.topItem.itemCode}</span> · <span className="nums">{r.topItem.sharePct === null ? "–" : `${fmt(r.topItem.sharePct, 1)}%`}</span></span>
+                    <span className="block max-w-36 truncate">{r.topItem.description}</span>
+                    <span className="block max-w-36 truncate text-xs text-muted-foreground"><span className="font-mono">{r.topItem.itemCode}</span> · <span className="nums">{r.topItem.sharePct === null ? "–" : `${fmt(r.topItem.sharePct, 1)}%`}</span></span>
                   </span>) : <span className="text-muted-foreground">–</span> },
-                { id: "po", header: "PO value (Rp)", align: "right", sort: (r) => r.poValue, cell: (r) => <span className="nums">{Math.round(r.poValue).toLocaleString("id-ID")}</span> },
+                { id: "po", header: "PO value (Rp)", className: "max-w-28", align: "right", sort: (r) => r.poValue, cell: (r) => <span className="nums">{Math.round(r.poValue).toLocaleString("id-ID")}</span> },
                 { id: "d", header: "Deliv.", align: "right", sort: (r) => r.delivery, cell: (r) => <ScorePill value={r.delivery} bands={bands} reason={r.naReasons?.delivery} /> },
                 { id: "q", header: "Quality", align: "right", sort: (r) => r.quality, cell: (r) => <ScorePill value={r.quality} bands={bands} reason={r.naReasons?.quality} /> },
                 { id: "r", header: "Resp.", align: "right", sort: (r) => r.responsiveness, cell: (r) => <ScorePill value={r.responsiveness} bands={bands} reason={r.naReasons?.responsiveness} /> },
                 { id: "p", header: "Price", align: "right", sort: (r) => r.price, cell: (r) => <ScorePill value={r.price} bands={bands} reason={r.naReasons?.price} /> },
-                { id: "total", header: "Total", align: "right", sort: (r) => r.total, cell: (r) => <span className="nums font-semibold" title={r.total === null ? r.naReasons?.total : undefined}>{r.total === null ? "n/a" : fmt(r.total, 1)}</span> },
-                { id: "grade", header: "Grade", align: "center", sort: (r) => r.grade, cell: (r) => <GradePill grade={r.grade} title={r.action ?? r.naReasons?.total} /> },
+                { id: "total", header: "Total · grade", align: "right", sort: (r) => r.total, cell: (r) => (
+                  <span className="inline-flex items-center justify-end gap-2">
+                    <span className="nums font-semibold" title={r.total === null ? r.naReasons?.total : undefined}>{r.total === null ? "n/a" : fmt(r.total, 1)}</span>
+                    <GradePill grade={r.grade} title={r.action ?? r.naReasons?.total} />
+                  </span>) },
                 { id: "flags", header: "Flags", sort: (r) => r.openFlags * 1000 + r.clearedFlags, cell: (r) => r.openFlags + r.clearedFlags === 0 ? <span className="text-muted-foreground">–</span> : (
                   <span className="flex gap-1">
                     {r.openFlags > 0 && <Pill tone="warn" icon={<Flag />} title={`${r.openFlags} open flag${r.openFlags === 1 ? "" : "s"}`}>{r.openFlags}</Pill>}
@@ -146,8 +165,6 @@ export function ReportsScreen({ initialRunId }: { initialRunId: number | null })
             </p>
           </CardContent>
         </Card>
-      )}
-    </>
   );
 }
 

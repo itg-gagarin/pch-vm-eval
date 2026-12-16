@@ -31,7 +31,7 @@ function Json({ title, value }: { title: string; value: unknown }) {
   );
 }
 
-export function AuditScreen() {
+export function AuditScreen({ embedded = false }: { embedded?: boolean }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [scope, setScope] = useState<"all" | "own">("all");
   const [more, setMore] = useState(false);
@@ -52,14 +52,13 @@ export function AuditScreen() {
 
   return (
     <>
-      <PageHeader
-        title="Audit trail"
-        description={`${scope === "all" ? "Every change" : "Your own actions"}, newest first. Entries can never be changed or deleted.`}
-      />
+      {embedded
+        ? <p className="text-sm text-muted-foreground">{scope === "all" ? "Every change" : "Your own actions"}, newest first. Entries can never be changed or deleted.</p>
+        : <PageHeader title="Audit trail" description={`${scope === "all" ? "Every change" : "Your own actions"}, newest first. Entries can never be changed or deleted.`} />}
       <Message kind="error">{error}</Message>
       <Card>
         <CardContent>
-          <DataTable rows={entries} rowKey={(e) => e.id} label="Audit trail" empty="No entries yet." pageSize={20}
+          <DataTable dense rows={entries} rowKey={(e) => e.id} label="Audit trail" empty="No entries yet." pageSize={20}
             search={(e) => `${e.user} ${e.action} ${e.entity} ${e.entity_id ?? ""}`} searchPlaceholder="Search who, action or record"
             toolbar={more && <Button variant="outline" size="sm" className="bg-card" onClick={() => void load(entries[entries.length - 1]?.id)}>Load older entries</Button>}
             onRowClick={(e) => setOpen(open === e.id ? null : e.id)}
@@ -75,8 +74,9 @@ export function AuditScreen() {
                   {open === e.id ? <ChevronDown /> : <ChevronRight />}
                 </Button>
               ) },
-              { id: "at", header: "When", sort: (e) => e.at, cell: (e) => <span className="nums">{when(e.at, true)}</span> },
-              { id: "user", header: "Who", sort: (e) => e.user, cell: (e) => e.user },
+              { id: "at", header: "When · who", sort: (e) => e.at, cell: (e) => (
+                <span className="leading-tight"><span className="nums block">{when(e.at, true)}</span><span className="block max-w-52 truncate text-xs text-muted-foreground" title={e.user}>{e.user}</span></span>
+              ) },
               { id: "action", header: "Action", sort: (e) => e.action, cell: (e) => <Pill tone="neutral" className="font-mono">{e.action}</Pill> },
               { id: "record", header: "Record", cell: (e) => <span className="text-muted-foreground">{e.entity} <span className="font-mono">{e.entity_id}</span></span> },
             ]} />

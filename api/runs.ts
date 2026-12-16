@@ -36,7 +36,7 @@ import { rescore } from "./_lib/runs/rescore.js";
 import type { CurrentUser } from "./_lib/auth.js";
 import type pg from "pg";
 import { compare, decideScope, loadActivity, loadNonIdrPos, type ScopeRule } from "./_lib/runs/scope.js";
-import { buildSnapshot } from "./_lib/settings/store.js";
+import { buildSnapshot, freezeForRun } from "./_lib/settings/store.js";
 
 type Snapshot = Awaited<ReturnType<typeof buildSnapshot>>;
 
@@ -58,12 +58,10 @@ export const GET = handle(async (request) => {
         where r.deleted_at is null
         order by p.code desc, r.version desc`,
     )).rows.filter((r) => canSeeRun(user.role, r.status as RunStatus));
-    // Periods with approved settings: where the evaluator can start a run.
+    // Every period: settings are general (migration 0011), so a run can start in any of them.
     const periods = can(user.role, "runs.create")
-      ? (await db.query(
-          `select p.id, p.code, exists (select 1 from setting_set s where s.period_id = p.id and s.status = 'approved' and s.deleted_at is null) as has_approved
-             from period p where p.deleted_at is null order by p.code desc`,
-        )).rows.map((p) => ({ id: Number(p.id), code: p.code, hasApprovedSettings: p.has_approved }))
+      ? (await db.query("select id, code, trial_round from period where deleted_at is null order by code desc")).rows
+          .map((p) => ({ id: Number(p.id), code: p.code, trialRound: p.trial_round }))
       : [];
     return json({
       runs: runs.map((r) => ({
@@ -225,12 +223,9 @@ export const POST = handle(async (request) => {
         [periodId],
       )).rows[0];
       if (!period) throw new HttpError(404, "This period does not exist.");
-      const set = (await client.query(
-        `select id from setting_set where period_id = $1 and status = 'approved' and deleted_at is null order by approved_at desc, id desc limit 1`,
-        [periodId],
-      )).rows[0];
-      if (!set) throw new HttpError(409, `The settings for ${period.code} are not approved yet. Ask the Div. Head to approve them in Settings first.`);
-      const snapshot = await buildSnapshot(client, Number(set.id));
+      // The general settings, frozen into a copy for this run (migration 0011): later edits never reach it.
+      const set = { id: await freezeForRun(client, periodId, user) };
+      const snapshot = await buildSnapshot(client, set.id);
       const version = (await client.query(
         "select coalesce(max(version), 0) + 1 as v from score_run where period_id = $1", [periodId],
       )).rows[0].v;

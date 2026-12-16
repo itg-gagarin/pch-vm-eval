@@ -122,7 +122,6 @@ describe.skipIf(!TEST_DATABASE_URL)("Price in a run (/api/runs)", () => {
     await freshDatabase();
     evaluator = await signIn(AS.evaluator);
     buyer = await signIn(AS.buyer);
-    const divHead = await signIn(AS.divHead);
     await sql(`insert into vendor_group (code, name, created_by, updated_by) values ('G10', 'V. Local Material', 't', 't')`);
     await sql(`insert into supplier (vendor_code, name, vendor_group_id, created_by, updated_by)
                select v, 'PT ' || v, (select id from vendor_group), 't', 't' from unnest(array['VCHEAP', 'VDEAR', 'VFEW']) v`);
@@ -138,16 +137,15 @@ describe.skipIf(!TEST_DATABASE_URL)("Price in a run (/api/runs)", () => {
     await poLine("VFEW", "2027-03-01", "TAPE", 50);
     await poLine("VFEW", "2027-03-02", "TAPE", 50);
 
-    const set = (await (await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H1" } }))).json()).set;
+    const set = (await (await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H1" } }))).json());
     periodId = set.period.id;
     const p = JSON.parse(JSON.stringify(DEFAULT_PARAMETERS));
     p.gradeBands = { A: 90, B: 80, C: 70, D: 60 };
     p.calendar.workingWeek = "mon-fri";
     p.scope = { poValue: { on: true, minIdr: 1 }, grpoLines: { on: false, min: 10 } };
-    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", setId: set.id, parameters: p } }));
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", parameters: p } }));
     const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
-    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", setId: set.id, metric: "price", variantId: Number(price) } }));
-    expect((await settings(req("/api/settings", { method: "POST", cookie: divHead, body: { action: "approve", setId: set.id } }))).status).toBe(200);
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", metric: "price", variantId: Number(price) } }));
   });
 
   it("scores Price per supplier, lists non-standard lines for review and explains every n/a", async () => {
@@ -174,7 +172,7 @@ describe.skipIf(!TEST_DATABASE_URL)("Price in a run (/api/runs)", () => {
     expect(drill.run).toMatchObject({ id, period: "2027-H1", status: "draft", settings: { gradeBands: { A: 90, B: 80, C: 70, D: 60 } } });
     expect((await GET(req(`/api/runs?run=${id}&supplier=999999`, { cookie: evaluator }))).status).toBe(404);
 
-    // A buyer sees locked runs only: the review list of a draft run answers "does not exist".
-    expect((await GET(req(`/api/runs?run=${id}&lines=non_standard`, { cookie: buyer }))).status).toBe(404);
+    // Approval flow off (16 Dec 2026): a buyer reads a draft run's review list too.
+    expect((await GET(req(`/api/runs?run=${id}&lines=non_standard`, { cookie: buyer }))).status).toBe(200);
   });
 });

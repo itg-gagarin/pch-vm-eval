@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { GET, POST } from "../api/runs";
-import { POST as settings } from "../api/settings";
+import { GET as settingsGet, POST as settings } from "../api/settings";
 import { compare, decideScope } from "../api/_lib/runs/scope";
 import { DEFAULT_PARAMETERS } from "../api/_lib/settings/parameters";
 import { AS, freshDatabase, req, signIn, sql } from "./helpers";
@@ -111,15 +111,17 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     await purchase("VQ", "PO-Q1", "2026-12-20", 70_000_000, 11, "2027-01-05");  // PO before the period; receipts inside
   });
 
-  it("refuses a run until the period's settings are approved, and only the evaluator runs", async () => {
+  it("refuses a run until the general settings are filled in, and only the evaluator and Admin run", async () => {
     const created = await setAction({ action: "createPeriod", code: "2027-H1" });
-    periodId = created.body.set.period.id;
+    expect(created.status).toBe(201);
+    periodId = created.body.period.id;
     const r = await post({ action: "create", periodId });
     expect(r.status).toBe(409);
-    expect(r.body.error).toMatch(/not approved yet/);
+    expect(r.body.error).toMatch(/Fill these in under Settings/);
+    expect(await sql("select count(*)::int as n from score_run")).toMatchObject({ rows: [{ n: 0 }] });
 
-    // Approve settings with test values for the open decisions, and Score off for G90.
-    const setId = created.body.set.id;
+    // Fill in the general settings with test values for the open decisions, and Score off for G90.
+    const setId = (await (await settingsGet(req("/api/settings", { cookie: evaluator }))).json()).general.id;
     const p = JSON.parse(JSON.stringify(DEFAULT_PARAMETERS));
     p.gradeBands = { A: 90, B: 80, C: 70, D: 60 };
     p.calendar.workingWeek = "mon-fri";
@@ -128,9 +130,9 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     await setAction({ action: "chooseVariant", setId, metric: "price", variantId: Number(price) });
     const g90 = (await sql("select id from vendor_group where code = 'G90'")).rows[0].id;
     await setAction({ action: "setVendorGroup", setId, vendorGroupId: Number(g90), show: true, score: false });
-    expect((await setAction({ action: "approve", setId }, divHead)).status).toBe(200);
 
-    for (const who of [AS.divHead, AS.buyer, AS.management, AS.admin]) {
+    // No approval step any more (16 Dec 2026); the Admin can do what any role can.
+    for (const who of [AS.divHead, AS.buyer, AS.management]) {
       expect((await post({ action: "create", periodId }, await signIn(who))).status).toBe(403);
     }
   });
@@ -202,11 +204,13 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
 
   it("the run keeps the settings it used: later settings changes do not reach it", async () => {
     const before = await (await detail(runId)).json();
-    const approved = (await sql("select id from setting_set where status = 'approved'")).rows[0].id;
-    const draft = await setAction({ action: "newDraft", fromSetId: Number(approved) });
-    const p = draft.body.set.parameters;
+    const general = (await (await settingsGet(req("/api/settings", { cookie: evaluator }))).json()).general;
+    const p = general.parameters;
     p.scope.poValue.minIdr = 1;
-    expect((await setAction({ action: "saveParameters", setId: draft.body.set.id, parameters: p })).status).toBe(200);
+    expect((await setAction({ action: "saveParameters", parameters: p })).status).toBe(200);
+    // The run's own frozen copy refuses changes.
+    const frozen = (await sql("select setting_set_id from score_run where id = $1", [runId])).rows[0].setting_set_id;
+    expect((await setAction({ action: "saveParameters", setId: Number(frozen), parameters: p })).status).toBe(409);
     const after = await (await detail(runId)).json();
     expect(after.suppliers).toEqual(before.suppliers);
     expect(after.run.settings.scope.poValue.minIdr).toBe(50_000_000);
@@ -217,19 +221,19 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     expect(r.status).toBe(201);
     const list = await (await GET(req("/api/runs", { cookie: evaluator }))).json();
     expect(list.runs.map((x: { version: number }) => x.version)).toEqual([2, 1]);
-    expect(list.periods).toEqual([{ id: periodId, code: "2027-H1", hasApprovedSettings: true }]);
+    expect(list.periods).toEqual([{ id: periodId, code: "2027-H1", trialRound: false }]);
     const audit = (await sql("select after from audit_log where action = 'run.create' order by id")).rows;
     expect(audit).toHaveLength(2);
     expect(audit[0].after).toMatchObject({ period: "2027-H1", version: 1, suppliers: 6, inScopeAnd: 1, inScopeOr: 4, dataIssues: 1 });
     expect(audit[0].after.delivery).toMatchObject({ lines: expect.any(Number) });
   });
 
-  it("viewers see locked runs only; draft runs answer 'does not exist' to them", async () => {
+  it("approval flow off (16 Dec 2026): viewers see every run, read only, and cannot start one", async () => {
     const buyer = await signIn(AS.buyer);
     const list = await (await GET(req("/api/runs", { cookie: buyer }))).json();
-    expect(list.runs).toEqual([]);
+    expect(list.runs).toHaveLength(2);
     expect(list.periods).toEqual([]);
-    expect((await detail(runId, buyer)).status).toBe(404);
+    expect((await detail(runId, buyer)).status).toBe(200);
     expect((await detail(runId, divHead)).status).toBe(200);
     expect((await GET(req("/api/runs"))).status).toBe(401);
   });

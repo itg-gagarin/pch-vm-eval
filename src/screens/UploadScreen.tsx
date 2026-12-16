@@ -83,7 +83,7 @@ function downloadTemplate(type: DataType, delimiter: ";" | ",") {
   URL.revokeObjectURL(a.href);
 }
 
-export function UploadScreen({ canUpload }: { canUpload: boolean }) {
+export function UploadScreen({ canUpload, embedded = false }: { canUpload: boolean; embedded?: boolean }) {
   const [dataType, setDataType] = useState<DataType>("supplier");
   const [file, setFile] = useState<{ name: string; content: string } | null>(null);
   const [numberFormat, setNumberFormat] = useState<NumberFormat>("auto");
@@ -158,7 +158,7 @@ export function UploadScreen({ canUpload }: { canUpload: boolean }) {
 
   return (
     <>
-      <PageHeader title="Upload and preview" description="Load SAP data from CSV files. Every file is checked and previewed before anything is saved." />
+      {!embedded && <PageHeader title="Upload and preview" description="Load SAP data from CSV files. Every file is checked and previewed before anything is saved." />}
       <Message kind="error">{error}</Message>
       <Message kind="success">{notice}</Message>
 
@@ -250,15 +250,17 @@ export function UploadScreen({ canUpload }: { canUpload: boolean }) {
           <CardDescription>Every upload, saved or not, newest first.</CardDescription>
         </CardHeader>
         <CardContent>
-          <DataTable rows={log} rowKey={(b) => b.id} label="Upload log" empty="No uploads yet."
+          <DataTable dense rows={log} rowKey={(b) => b.id} label="Upload log" empty="No uploads yet."
             search={(b) => `${b.id} ${b.created_by} ${b.file_name ?? b.channel} ${b.data_type} ${b.status}`} searchPlaceholder="Search file, person or data"
             expand={(b) => (openLog === b.id ? <ErrorTable errors={logErrors} /> : null)}
             columns={[
               { id: "id", header: "#", sort: (b) => Number(b.id), cell: (b) => <span className="nums text-muted-foreground">{b.id}</span> },
-              { id: "when", header: "When", sort: (b) => b.started_at, cell: (b) => <span className="nums">{when(b.started_at)}</span> },
-              { id: "who", header: "Who", sort: (b) => b.created_by, cell: (b) => b.created_by },
+              // When and who share a column so the log fits the page width.
+              { id: "when", header: "When · who", sort: (b) => b.started_at, cell: (b) => (
+                <span className="leading-tight"><span className="nums block">{when(b.started_at)}</span><span className="block max-w-44 truncate text-xs text-muted-foreground" title={b.created_by}>{b.created_by}</span></span>
+              ) },
               { id: "data", header: "Data", sort: (b) => b.data_type, cell: (b) => (b.data_type === "ncf" ? "NCF" : TEMPLATES[b.data_type].label) },
-              { id: "file", header: "File", cell: (b) => <span className="block max-w-48 truncate" title={b.file_name ?? b.channel}>{b.file_name ?? b.channel}</span> },
+              { id: "file", header: "File", cell: (b) => <span className="block max-w-44 truncate" title={b.file_name ?? b.channel}>{b.file_name ?? b.channel}</span> },
               { id: "status", header: "Status", sort: (b) => b.status, cell: (b) => <StatusBadge status={b.status} /> },
               { id: "rows", header: "Clean rows", align: "right", sort: (b) => b.rows_ok, cell: (b) => <span className="nums">{num(b.rows_ok)} of {num(b.rows_total)}</span> },
               { id: "errors", header: "Errors", cell: (b) => (b.rows_error > 0 || b.status === "failed" ? (

@@ -113,7 +113,6 @@ describe.skipIf(!TEST_DATABASE_URL)("Delivery in a run (/api/runs)", () => {
   beforeAll(async () => {
     await freshDatabase();
     evaluator = await signIn(AS.evaluator);
-    const divHead = await signIn(AS.divHead);
     await sql(`insert into vendor_group (code, name, created_by, updated_by) values ('G10', 'V. Local Material', 't', 't')`);
     await sql(`insert into supplier (vendor_code, name, vendor_group_id, created_by, updated_by)
                select v, 'PT ' || v, (select id from vendor_group), 't', 't' from unnest(array['VASIA', 'VEST', 'VNONE']) v`);
@@ -153,16 +152,14 @@ describe.skipIf(!TEST_DATABASE_URL)("Delivery in a run (/api/runs)", () => {
     await po("VNONE", "PO-N1", "2027-05-01", "BOX", 10, []);
 
     // Settings for 2027-H1, approved.
-    const set = (await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H1" } })).then((r) => r.json())).set;
+    const set = (await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H1" } })).then((r) => r.json()));
     const p = JSON.parse(JSON.stringify(DEFAULT_PARAMETERS));
     p.gradeBands = { A: 90, B: 80, C: 70, D: 60 };
     p.calendar.workingWeek = "mon-fri";
     p.scope.poValue.minIdr = 1; // everyone with a PO is in scope
-    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", setId: set.id, parameters: p } }));
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", parameters: p } }));
     const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
-    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", setId: set.id, metric: "price", variantId: Number(price) } }));
-    const ok = await settings(req("/api/settings", { method: "POST", cookie: divHead, body: { action: "approve", setId: set.id } }));
-    expect(ok.status).toBe(200);
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", metric: "price", variantId: Number(price) } }));
     const run = await POST(req("/api/runs", { method: "POST", cookie: evaluator, body: { action: "create", periodId: set.period.id } }));
     expect(run.status, await run.clone().text()).toBe(201);
     runId = (await run.json()).runId;
@@ -214,8 +211,8 @@ describe.skipIf(!TEST_DATABASE_URL)("Delivery in a run (/api/runs)", () => {
     expect(list.lines.every((l: { status: string; reason: string }) => l.status === "not_counted_yet" && l.reason)).toBe(true);
   });
 
-  it("a buyer cannot read a draft run's lines", async () => {
+  it("with the approval flow off (16 Dec 2026), a buyer reads a draft run's lines", async () => {
     const buyer = await signIn(AS.buyer);
-    expect((await GET(req(`/api/runs?run=${runId}&supplier=${ids.VASIA}`, { cookie: buyer }))).status).toBe(404);
+    expect((await GET(req(`/api/runs?run=${runId}&supplier=${ids.VASIA}`, { cookie: buyer }))).status).toBe(200);
   });
 });

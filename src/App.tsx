@@ -2,8 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { Check, ChevronsUpDown, ClipboardCheck, FlaskConical, House, LogOut, ShieldX, UserRoundCog } from "lucide-react";
 import { SCREEN_ICONS } from "@/components/screen-icons";
 import { api } from "./api";
-import { ROLE_LABELS, can, type Role } from "../api/_lib/permissions";
-import { MENU_GROUPS, canOpen, screensFor } from "./screens";
+import { ROLE_LABELS, type Role } from "../api/_lib/permissions";
+import { MENU_GROUPS, canOpen, redirectFor, screensFor } from "./screens";
 import { ROLE_JOB } from "@/components/workflow";
 import { LoginScreen, type LoginInfo } from "./screens/LoginScreen";
 import { DashboardScreen } from "./screens/DashboardScreen";
@@ -20,7 +20,6 @@ import {
 const SupplierScreen = lazy(() => import("./screens/SupplierScreen").then((m) => ({ default: m.SupplierScreen })));
 const RunScreen = lazy(() => import("./screens/RunScreen").then((m) => ({ default: m.RunScreen })));
 const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen })));
-const UploadScreen = lazy(() => import("./screens/UploadScreen").then((m) => ({ default: m.UploadScreen })));
 const MasterScreen = lazy(() => import("./screens/MasterScreen").then((m) => ({ default: m.MasterScreen })));
 const UsersScreen = lazy(() => import("./screens/UsersScreen").then((m) => ({ default: m.UsersScreen })));
 const ReportsScreen = lazy(() => import("./screens/ReportsScreen").then((m) => ({ default: m.ReportsScreen })));
@@ -37,7 +36,13 @@ type AuthState = { state: "loading" } | { state: "error"; message: string } | { 
 
 /** The screen to show comes from the address after "#", e.g. #/users. */
 function useRoute(): string {
-  const read = () => window.location.hash.replace(/^#\/?/, "") || "home";
+  const read = () => {
+    const route = window.location.hash.replace(/^#\/?/, "") || "home";
+    // #/upload, #/users and #/audit now live inside Master data and Settings.
+    const moved = redirectFor(route);
+    if (moved) { window.history.replaceState(null, "", `#/${moved}`); return moved; }
+    return route;
+  };
   const [route, setRoute] = useState(read);
   useEffect(() => {
     const onChange = () => setRoute(read());
@@ -211,10 +216,6 @@ export function App() {
             <Suspense fallback={<p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>}>
             {!canOpen(user.role, screenId) ? (
               <NoAccess />
-            ) : screenId === "users" ? (
-              <UsersScreen me={user} />
-            ) : screenId === "audit" ? (
-              <AuditScreen />
             ) : (screenId === "runs" || screenId === "reports") && runPart !== null && supplierPart !== null ? (
               <SupplierScreen role={user.role} runId={runPart} supplierId={supplierPart} base={screenId} />
             ) : screenId === "reports" ? (
@@ -222,9 +223,8 @@ export function App() {
             ) : screenId === "runs" ? (
               <RunScreen key={user.role} role={user.role} initialRunId={runPart} actAs={actAs} />
             ) : screenId === "settings" ? (
-              <SettingsScreen role={user.role} />
-            ) : screenId === "upload" ? (
-              <UploadScreen canUpload={can(user.role, "data.upload")} />
+              <SettingsScreen role={user.role} section={parts[0] ?? "weights"}
+                admin={{ users: <UsersScreen me={user} embedded />, audit: <AuditScreen embedded /> }} />
             ) : screenId === "master" ? (
               <MasterScreen role={user.role} tab={parts[0] ?? "suppliers"} id={parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : null} />
             ) : (

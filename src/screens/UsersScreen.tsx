@@ -33,7 +33,7 @@ function RoleSelect({ value, onChange, disabled, label }: { value: Role; onChang
   );
 }
 
-export function UsersScreen({ me }: { me: User }) {
+export function UsersScreen({ me, embedded = false }: { me: User; embedded?: boolean }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -64,7 +64,7 @@ export function UsersScreen({ me }: { me: User }) {
 
   return (
     <>
-      <PageHeader title="Users and roles" description="Who can sign in, and what each person may do. Every change is in the audit trail." />
+      {!embedded && <PageHeader title="Users and roles" description="Who can sign in, and what each person may do. Every change is in the audit trail." />}
       <Message kind="error">{error}</Message>
       <Message kind="success">{notice}</Message>
 
@@ -98,17 +98,20 @@ export function UsersScreen({ me }: { me: User }) {
           <CardDescription>{rows.filter((r) => !r.removed).length} active, {rows.filter((r) => r.removed).length} removed.</CardDescription>
         </CardHeader>
         <CardContent>
-          <DataTable rows={rows} rowKey={(u) => u.id} label="All users" empty="No users yet."
+          <DataTable dense rows={rows} rowKey={(u) => u.id} label="All users" empty="No users yet."
             search={(u) => `${u.name} ${u.email} ${u.role}`} searchPlaceholder="Search name, email or role"
             rowClassName={(u) => (u.removed ? "text-muted-foreground" : undefined)}
             columns={[
-              { id: "name", header: "Name", sort: (u) => u.name, cell: (u) => (
-                <span className="flex items-center gap-3">
+              // Name with the email under it: one column, so the list fits beside the Settings menu.
+              { id: "name", header: "Name · email", sort: (u) => u.name, cell: (u) => (
+                <span className="flex items-center gap-2.5">
                   <Avatar name={u.name} />
-                  <span className="font-medium">{u.name}{String(me.id) === String(u.id) && <span className="ml-1 font-normal text-muted-foreground">(you)</span>}</span>
+                  <span className="min-w-0 leading-tight">
+                    <span className="block font-medium">{u.name}{String(me.id) === String(u.id) && <span className="ml-1 font-normal text-muted-foreground">(you)</span>}</span>
+                    <span className="block max-w-56 truncate text-xs text-muted-foreground" title={u.email}>{u.email}</span>
+                  </span>
                 </span>
               ) },
-              { id: "email", header: "Email", sort: (u) => u.email, cell: (u) => u.email },
               { id: "role", header: "Role", sort: (u) => u.role, cell: (u) => (
                 <RoleSelect value={u.role} disabled={u.removed} label={`Role of ${u.name}`}
                   onChange={(role) => void run(() => api("/api/users", { method: "PATCH", body: { id: Number(u.id), role } }), "Role changed.")} />

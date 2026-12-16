@@ -1,9 +1,12 @@
 // Master data (user request 15 Dec 2026): read-only lists of everything the uploads loaded, and one
 // profile page per supplier (#/master/suppliers/<id>). Codes come from SAP (CLAUDE.md section 6), so
-// nothing is edited here: changes come through Upload. Lists page on the server (PO lines and
+// nothing is edited here: changes come through Upload. Since 16 Dec 2026 the page also holds
+// "Upload and preview" (#/master/upload) and, for Admin, "API access" (#/master/api: API keys). Lists page on the server (PO lines and
 // receipts run to tens of thousands of rows).
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, Search, Upload } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, KeyRound, Search, Upload } from "lucide-react";
+import { UploadScreen } from "./UploadScreen";
+import { ApiKeysPanel } from "@/components/api-keys-panel";
 import { api } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
 import { canOpen } from "../screens";
@@ -15,7 +18,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { PillTab, PillTabsList } from "@/components/pill-tabs";
 import { Avatar, RunStatusPill, fmt, rp, supplierHref } from "./runs/shared";
 
 type Row = Record<string, unknown> & { id: number };
@@ -25,7 +29,9 @@ const mono = (v: unknown) => <span className="font-mono text-xs">{String(v ?? ""
 const n = (v: unknown, d = 2) => <span className="nums">{v === null || v === undefined ? "–" : fmt(Number(v), d)}</span>;
 const date = (v: unknown) => <span className="nums">{v ? String(v) : "–"}</span>;
 const supplierLink = (r: Row) => (
-  <a href={`#/master/suppliers/${r.supplierId}`} className="hover:underline">{mono(r.vendorCode)} <span className="text-muted-foreground">{String(r.name)}</span></a>
+  <a href={`#/master/suppliers/${r.supplierId}`} className="block max-w-44 leading-tight hover:underline" title={String(r.name)}>
+    <span className="block truncate">{String(r.name)}</span><span className="block font-mono text-xs text-muted-foreground">{String(r.vendorCode)}</span>
+  </a>
 );
 
 const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: boolean }> = {
@@ -55,7 +61,7 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
     ],
   },
   groups: {
-    label: "Vendor groups", help: "SAP vendor groups. Import or Local comes from the group name. Show and Score switches are set per period in Settings.",
+    label: "Vendor groups", help: "SAP vendor groups. Import or Local comes from the group name. Show and Score switches are under Settings, Vendor groups.",
     cols: [
       { header: "Code", cell: (r) => mono(r.code) },
       { header: "Name", cell: (r) => String(r.name) },
@@ -66,22 +72,21 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
   po: {
     label: "PO lines", group: true, help: "Purchase order lines, newest first. Received = all GRPO quantity on the line.",
     cols: [
-      { header: "PO / line", cell: (r) => mono(`${r.poNo}/${r.lineNo}`) },
-      { header: "PO date", cell: (r) => date(r.poDate) },
+      { header: "PO / line · date", cell: (r) => <span className="leading-tight"><span className="block">{mono(`${r.poNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.poDate)}</span></span> },
       { header: "Supplier", cell: supplierLink },
       { header: "Item", cell: (r) => mono(r.itemCode) },
-      { header: "Qty", align: "right", cell: (r) => <>{n(r.qty)} <span className="text-xs text-muted-foreground">{String(r.uom)}</span></> },
+      { header: "Qty · received", align: "right", cell: (r) => (
+        <span className="leading-tight"><span className="block">{n(r.qty)} <span className="text-xs text-muted-foreground">{String(r.uom)}</span></span><span className="block text-xs text-muted-foreground">received {n(r.received)}</span></span>
+      ) },
       { header: "Line total", align: "right", cell: (r) => <span className="nums">{fmt(Number(r.lineTotal))} <span className="text-xs text-muted-foreground">{String(r.currency)}</span></span> },
       { header: "Required", cell: (r) => date(r.requiredDate) },
-      { header: "Received", align: "right", cell: (r) => n(r.received) },
       { header: "Status", cell: (r) => <Pill tone={r.docStatus === "Closed" ? "good" : r.docStatus === "Cancelled" ? "neutral" : "info"}>{String(r.docStatus)}</Pill> },
     ],
   },
   grpo: {
     label: "Receipts (GRPO)", group: true, help: "Goods receipts, newest first, with quantities returned in SAP.",
     cols: [
-      { header: "GRPO / line", cell: (r) => mono(`${r.grpoNo}/${r.lineNo}`) },
-      { header: "Date", cell: (r) => date(r.grpoDate) },
+      { header: "GRPO / line · date", cell: (r) => <span className="leading-tight"><span className="block">{mono(`${r.grpoNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.grpoDate)}</span></span> },
       { header: "Supplier", cell: supplierLink },
       { header: "PO / line", cell: (r) => mono(`${r.poNo}/${r.poLineNo}`) },
       { header: "Item", cell: (r) => mono(r.itemCode) },
@@ -107,22 +112,34 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
   },
 };
 
+/** Tabs after the lists (user request 16 Dec 2026): loading data in, by file or by API key. */
+const DATA_IN: { id: string; label: string; show: (role: Role) => boolean }[] = [
+  { id: "upload", label: "Upload and preview", show: (r) => can(r, "data.upload") || can(r, "data.read") },
+  { id: "api", label: "API access", show: (r) => can(r, "keys.manage") },
+];
+
 export function MasterScreen({ role, tab, id }: { role: Role; tab: string; id: number | null }) {
-  const current = LISTS[tab] ? tab : "suppliers";
+  const dataIn = DATA_IN.filter((d) => d.show(role));
+  const current = LISTS[tab] || dataIn.some((d) => d.id === tab) ? tab : "suppliers";
   if (current === "suppliers" && id !== null) return <SupplierProfile role={role} id={id} />;
   return (
     <>
       <PageHeader title="Master data"
-        description="Everything loaded from SAP through Upload, read-only. Codes come from ITG master data; to change a record, upload the corrected file."
-        actions={can(role, "data.upload") && <Button variant="outline" className="bg-card" asChild><a href="#/upload"><Upload /> Upload data</a></Button>} />
+        description="Everything loaded from SAP, read-only. Codes come from ITG master data; to change a record, load the corrected file under Upload and preview. Systems send data in with an API key." />
       <Tabs value={current} onValueChange={(v) => { window.location.hash = `#/master/${v}`; }} className="gap-4">
-        <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
-          {Object.entries(LISTS).map(([k, l]) => (
-            <TabsTrigger key={k} value={k} className="h-8 flex-none rounded-full border bg-card px-3 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">{l.label}</TabsTrigger>
-          ))}
-        </TabsList>
+        <div className="flex flex-wrap items-center gap-2">
+          <PillTabsList className="w-auto">
+            {Object.entries(LISTS).map(([k, l]) => <PillTab key={k} value={k}>{l.label}</PillTab>)}
+          </PillTabsList>
+          {dataIn.length > 0 && <span className="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden />}
+          <PillTabsList className="w-auto">
+            {dataIn.map((d) => <PillTab key={d.id} value={d.id}>{d.id === "upload" ? <Upload /> : <KeyRound />}{d.label}</PillTab>)}
+          </PillTabsList>
+        </div>
         <TabsContent value={current}>
-          <ServerList key={current} type={current} />
+          {current === "upload" ? <div className="flex flex-col gap-6"><UploadScreen canUpload={can(role, "data.upload")} embedded /></div>
+            : current === "api" ? <ApiKeysPanel />
+              : <ServerList key={current} type={current} />}
         </TabsContent>
       </Tabs>
     </>
@@ -255,13 +272,11 @@ function SupplierProfile({ role, id }: { role: Role; id: number }) {
       </div>
 
       <Tabs defaultValue="scores" className="gap-4">
-        <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
+        <PillTabsList>
           {([["scores", `Scores by run`, p.runs.length], ["po", "PO lines", p.poLines.length], ["grpo", "Receipts", p.receipts.length], ["lt", "Lead times", p.leadTimes.length]] as const).map(([v, l, c]) => (
-            <TabsTrigger key={v} value={v} className="group h-8 flex-none rounded-full border bg-card px-3 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
-              {l}<span className="nums ml-1 rounded-full bg-muted px-1.5 text-xs text-muted-foreground group-data-[state=active]:bg-primary-foreground/20 group-data-[state=active]:text-primary-foreground">{c}</span>
-            </TabsTrigger>
+            <PillTab key={v} value={v} count={c}>{l}</PillTab>
           ))}
-        </TabsList>
+        </PillTabsList>
         <TabsContent value="scores">
           <Card><CardContent>
             <DataTable rows={p.runs} rowKey={(r) => r.runId} label="Scores by run" empty="Not in any run your role can see yet."

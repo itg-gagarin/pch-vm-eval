@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ROLES, can, canSeeRun } from "../api/_lib/permissions";
+import { APPROVAL_FLOW, PERMISSIONS, ROLES, can, canSeeRun } from "../api/_lib/permissions";
 
 // SPEC section 1 (FD 5.2), REQ-022.
 describe("role permissions (SPEC section 1)", () => {
@@ -13,24 +13,24 @@ describe("role permissions (SPEC section 1)", () => {
     expect(can("management", "data.upload")).toBe(false);
   });
 
-  it("only the evaluator uploads, runs drafts and edits the review", () => {
+  it("the evaluator and the Admin upload, run and edit the review", () => {
     for (const p of ["data.upload", "runs.create", "review.edit"] as const) {
-      expect(ROLES.filter((r) => can(r, p))).toEqual(["evaluator"]);
+      expect(ROLES.filter((r) => can(r, p))).toEqual(["evaluator", "admin"]);
     }
   });
 
-  it("only the Div. Head approves runs and settings", () => {
-    expect(ROLES.filter((r) => can(r, "runs.approve"))).toEqual(["div_head"]);
-    expect(ROLES.filter((r) => can(r, "settings.approve"))).toEqual(["div_head"]);
+  it("the Admin can do everything any role can (user request, 16 Dec 2026)", () => {
+    for (const p of PERMISSIONS) expect(can("admin", p), p).toBe(true);
   });
 
-  it("only the Admin manages users", () => {
+  it("only the Admin manages users and API keys", () => {
     expect(ROLES.filter((r) => can(r, "users.manage"))).toEqual(["admin"]);
+    expect(ROLES.filter((r) => can(r, "keys.manage"))).toEqual(["admin"]);
   });
 
   it("audit: Admin and Div. Head read all, evaluator own, buyers and management none", () => {
     expect(ROLES.filter((r) => can(r, "audit.read_all"))).toEqual(["div_head", "admin"]);
-    expect(ROLES.filter((r) => can(r, "audit.read_own"))).toEqual(["evaluator"]);
+    expect(ROLES.filter((r) => can(r, "audit.read_own"))).toEqual(["evaluator", "admin"]);
   });
 
   it("viewers and every role can read reports and settings", () => {
@@ -40,11 +40,12 @@ describe("role permissions (SPEC section 1)", () => {
     }
   });
 
-  // Slice 1 check: "A buyer or management viewer sees only locked runs."
-  it("a buyer or management viewer sees only locked runs", () => {
+  // Slice 1 check "A buyer or management viewer sees only locked runs" holds only with the approval
+  // flow on; it is off since 16 Dec 2026 (user request), so viewers see every run.
+  it("viewers see every run while the approval flow is off", () => {
+    expect(APPROVAL_FLOW).toBe(false);
     for (const r of ["buyer", "management"] as const) {
-      expect(canSeeRun(r, "draft")).toBe(false);
-      expect(canSeeRun(r, "submitted")).toBe(false);
+      expect(canSeeRun(r, "draft")).toBe(true);
       expect(canSeeRun(r, "locked")).toBe(true);
     }
     for (const r of ["evaluator", "div_head", "admin"] as const) {

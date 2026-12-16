@@ -2,16 +2,23 @@
 // who acts next, and why a button is greyed out. Shared by the Dashboard and the Runs screen.
 import type { ReactNode } from "react";
 import { Check, Info } from "lucide-react";
-import { ROLE_LABELS, type Role } from "../../api/_lib/permissions";
+import { APPROVAL_FLOW, ROLE_LABELS, type Role } from "../../api/_lib/permissions";
 import { cn } from "@/lib/utils";
 
 /** One line per role: what this role does in the app (SPEC section 1). */
-export const ROLE_JOB: Record<Role, string> = {
+export const ROLE_JOB: Record<Role, string> = APPROVAL_FLOW ? {
   evaluator: "Loads data, prepares settings, runs a period, reviews flags and exclusions, then submits.",
   div_head: "Approves settings; checks every exclusion of a submitted run, then approves and locks it or sends it back.",
   buyer: "Reads the results of approved and locked runs.",
   management: "Reads master data and the results of approved and locked runs.",
-  admin: "Manages users and roles; reads every run and the audit trail.",
+  admin: "Can do everything every role can, and manages users, roles and API keys.",
+} : {
+  // Approval flow off (user request 16 Dec 2026, docs/DECISIONS.md).
+  evaluator: "Loads data, keeps the settings up to date, runs a period and reviews flags and exclusions.",
+  div_head: "Reads every run, its review and the PCH report.",
+  buyer: "Reads the results and the PCH report.",
+  management: "Reads master data, the results and the PCH report.",
+  admin: "Can do everything every role can, and manages users, roles and API keys.",
 };
 
 export type RunStatus = "draft" | "submitted" | "locked";

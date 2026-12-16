@@ -27,7 +27,7 @@ const PAGE_SIZES = [10, 20, 50] as const;
 
 export function DataTable<T>({
   rows, columns, rowKey, empty = "Nothing to show.", search, searchPlaceholder = "Search", toolbar, pageSize: initialSize = 10,
-  maxHeight = "34rem", label, rowClassName, expand, onRowClick,
+  maxHeight = "34rem", label, rowClassName, expand, onRowClick, dense = false,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -44,6 +44,8 @@ export function DataTable<T>({
   /** Extra content shown under a row across the whole width (an opened row); null when closed. */
   expand?: (row: T) => ReactNode | null;
   onRowClick?: (row: T) => void;
+  /** Narrower cell padding, for wide tables that must fit the page without scrolling sideways. */
+  dense?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ id: string; dir: "asc" | "desc" } | null>(null);
@@ -97,7 +99,7 @@ export function DataTable<T>({
             <tr>
               {columns.map((c) => (
                 <th key={c.id} scope="col" aria-sort={sort?.id === c.id ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}
-                  className={cn("h-9 px-3 align-middle text-xs font-medium whitespace-nowrap text-muted-foreground", alignClass(c.align), c.className)}>
+                  className={cn("h-9 align-middle", dense ? "px-2" : "px-3", " text-xs font-medium whitespace-nowrap text-muted-foreground", alignClass(c.align), c.className)}>
                   {c.sort ? (
                     <button type="button" onClick={() => toggle(c.id)}
                       className={cn("inline-flex items-center gap-1 rounded hover:text-foreground", c.align === "right" && "flex-row-reverse")}>
@@ -119,7 +121,7 @@ export function DataTable<T>({
                   <tr onClick={onRowClick ? () => onRowClick(r) : undefined}
                     className={cn("border-b transition-colors last:border-0 hover:bg-row-hover", onRowClick && "cursor-pointer", extra && "bg-row-hover", rowClassName?.(r))}>
                     {columns.map((c) => (
-                      <td key={c.id} className={cn("px-3 py-2 align-middle", c.wrap ? "whitespace-normal" : "whitespace-nowrap", alignClass(c.align), c.className)}>
+                      <td key={c.id} className={cn("py-2 align-middle", dense ? "px-2" : "px-3", c.wrap ? "whitespace-normal" : "whitespace-nowrap", alignClass(c.align), c.className)}>
                         {c.cell(r)}
                       </td>
                     ))}

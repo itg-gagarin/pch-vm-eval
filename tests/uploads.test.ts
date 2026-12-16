@@ -71,8 +71,8 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
       expect((await GET(req("/api/uploads", { cookie: b }))).status).toBe(403);
     });
 
-    it("management, Div. Head and Admin can read the log but not upload", async () => {
-      for (const who of [AS.management, AS.divHead, AS.admin]) {
+    it("management and Div. Head can read the log but not upload (the Admin can, since 16 Dec 2026)", async () => {
+      for (const who of [AS.management, AS.divHead]) {
         const c = await signIn(who);
         expect((await GET(req("/api/uploads", { cookie: c }))).status).toBe(200);
         expect((await call({ action: "preview" }, c)).status).toBe(403);

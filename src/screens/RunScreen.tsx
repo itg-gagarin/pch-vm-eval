@@ -1,14 +1,19 @@
-// Runs and review (F-03 to F-08, F-11; REQ-008 to REQ-018). The evaluator starts a draft run for a
-// period with approved settings. The screen shows where the run stands (step bar: who acts next),
+// Runs and review (F-03 to F-08, F-11; REQ-008 to REQ-018). The evaluator (or Admin) starts a run
+// for a period; the run copies the general settings. Since 16 Dec 2026 (user request) there is a
+// New period button here, the PCH report is the first tab, and the submit / approve step bar is off
+// (APPROVAL_FLOW in api/_lib/permissions.ts). The screen shows
 // the AND / OR comparison side by side (SPEC 3.3), how the scores and grades spread over the
 // suppliers in scope, and lists: in scope, only OR adds, out of scope, Delivery lines not counted
 // yet, the non-standard price review list, the review (flags, exclusions, notes) and data issues.
 // Slice 8: the evaluator submits; the Div. Head approves and locks, or sends back with a note.
 // Each supplier opens its own page (#/runs/<run>/supplier/<supplier>).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Ban, Check, ChevronRight, Download, Flag, Loader2, Lock, MessageSquarePlus, Play, RotateCcw, Send, TriangleAlert, Undo2, UserRoundCog } from "lucide-react";
+import { Ban, Check, Download, Flag, Loader2, Lock, MessageSquarePlus, Play, Plus, RotateCcw, Send, TriangleAlert, Undo2, UserRoundCog } from "lucide-react";
 import { api } from "../api";
-import { can, type Role } from "../../api/_lib/permissions";
+import { APPROVAL_FLOW, can, type Role } from "../../api/_lib/permissions";
+import { PillTab, PillTabsList } from "@/components/pill-tabs";
+import { NewPeriodDialog, nextPeriodCode } from "@/components/new-period-dialog";
+import { PchReport } from "./ReportsScreen";
 import { Message, PageHeader, num, when } from "@/components/page";
 import { DataTable, type Column } from "@/components/data-table";
 import { GRADE_TONE, GradePill, Pill, ScorePill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
@@ -18,7 +23,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import {
   Avatar, DeliveryResult, METRICS, RunStatusPill, ScopePill, fmt, rp, supplierHref,
   type DeliveryLine, type FlagItem, type PriceLine, type ReviewLists, type Rule, type RunSettings, type RunStatus, type SupplierRow,
@@ -26,7 +31,7 @@ import {
 } from "./runs/shared";
 
 interface RunListItem { id: number; period: string; periodId: number; version: number; status: RunStatus; scopeRule: Rule; suppliers: number; createdAt: string; createdBy: string }
-interface PeriodItem { id: number; code: string; hasApprovedSettings: boolean }
+interface PeriodItem { id: number; code: string; trialRound: boolean }
 interface Side { suppliers: number; poValue: number; poValuePct: number | null }
 interface RunDetail {
   run: {
@@ -43,7 +48,7 @@ interface RunDetail {
 }
 
 // The tab chosen last, so coming back from a supplier page lands on the same list.
-let lastTab = "in";
+let lastTab = "report";
 
 export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; initialRunId?: number | null; actAs?: (role: Role) => void }) {
   const mayRun = can(role, "runs.create");
@@ -60,12 +65,16 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   const [tab, setTab] = useState(lastTab);
   const [waiting, setWaiting] = useState<DeliveryLine[] | null>(null);
   const [nonStandard, setNonStandard] = useState<PriceLine[] | null>(null);
+  const [newPeriod, setNewPeriod] = useState<string | null>(null);
+  const [periodError, setPeriodError] = useState("");
 
   async function loadList(select?: number) {
     const r = await api<{ runs: RunListItem[]; periods: PeriodItem[] }>("/api/runs");
     setRuns(r.runs);
     setPeriods(r.periods);
-    setPeriodId((p) => p || String(r.periods.find((x) => x.hasApprovedSettings)?.id ?? ""));
+    // The newest period without a run yet, else the newest period.
+    const newest = [...r.periods].sort((a, b) => b.code.localeCompare(a.code));
+    setPeriodId((p) => p || String((newest.find((x) => !r.runs.some((run) => run.periodId === x.id)) ?? newest[0])?.id ?? ""));
     setRunId((cur) => select ?? (cur !== null && r.runs.some((x) => x.id === cur) ? cur : r.runs[0]?.id ?? null));
   }
   useEffect(() => { loadList().catch((e) => setError(e.message)); }, []);
@@ -109,7 +118,9 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
     try {
       const r = await api<{ runId: number }>("/api/runs", { method: "POST", body: { action: "create", periodId: Number(periodId) } });
       await loadList(r.runId);
-      setNotice("Run finished: scope, the four scores, the total, the grade and the action are computed, and the flag rules are applied. Next: review, then submit.");
+      setNotice(APPROVAL_FLOW
+        ? "Run finished: scope, the four scores, the total, the grade and the action are computed, and the flag rules are applied. Next: review, then submit."
+        : "Run finished: scope, the four scores, the total, the grade and the action are computed, and the flag rules are applied. The PCH report is ready.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -151,7 +162,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   }, [detail]);
 
   const periodChoice = periods.find((p) => String(p.id) === periodId);
-  const ruleWhy = !detail ? "" : !mayRun ? "Only the evaluator can change the scope rule." : detail.run.status !== "draft" ? "The rule is fixed once the run is submitted." : "";
+  const ruleWhy = !detail ? "" : !mayRun ? "Only the evaluator and Admin can change the scope rule." : detail.run.status !== "draft" ? "The rule is fixed once the run is submitted." : "";
   const mayReview = !!detail && can(role, "review.edit") && detail.run.status === "draft";
   const go = (r: SupplierRow) => { if (detail) window.location.hash = supplierHref(detail.run.id, r.supplierId); };
 
@@ -159,23 +170,35 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
     <>
       <PageHeader
         title="Runs and review"
-        description="A run scores one period with its approved settings. The evaluator reviews it and submits it; the Div. Head approves and locks it. Scope decides which suppliers get a score: PO value and receipt lines, combined with AND or OR."
+        description="A run scores one period with the general settings (Settings), and keeps a copy of them. Scope decides which suppliers get a score: PO value and receipt lines, combined with AND or OR. Run again after loading new data: each run is a new version."
         actions={mayRun && (
           <>
+            <Button variant="outline" size="lg" className="bg-card px-4" onClick={() => { setPeriodError(""); setNewPeriod(nextPeriodCode(periods.map((p) => p.code))); }}><Plus /> New period</Button>
             <Select value={periodId} onValueChange={setPeriodId}>
               <SelectTrigger aria-label="Period to run" className="w-48 bg-card"><SelectValue placeholder="Choose a period" /></SelectTrigger>
               <SelectContent>
-                {periods.map((p) => (
-                  <SelectItem key={p.id} value={String(p.id)} disabled={!p.hasApprovedSettings}>
-                    {p.code}{p.hasApprovedSettings ? "" : " (settings not approved)"}
-                  </SelectItem>
+                {[...periods].sort((a, b) => b.code.localeCompare(a.code)).map((p) => (
+                  <SelectItem key={p.id} value={String(p.id)}>{p.code}{p.trialRound ? " (trial round)" : ""}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            <Button size="lg" className="px-4" disabled={busy || !periodChoice?.hasApprovedSettings} onClick={() => void startRun()}><Play /> {busy ? "Running…" : "Run"}</Button>
+            <Button size="lg" className="px-4" disabled={busy || !periodChoice} onClick={() => void startRun()}><Play /> {busy ? "Running…" : "Run"}</Button>
           </>
         )}
       />
+      {newPeriod !== null && (
+        <NewPeriodDialog initial={newPeriod} busy={busy} error={periodError} onClose={() => setNewPeriod(null)}
+          onCreate={async (code, trialRound) => {
+            setBusy(true); setPeriodError("");
+            try {
+              const r = await api<{ period: { id: number; code: string } }>("/api/settings", { method: "POST", body: { action: "createPeriod", code, trialRound } });
+              await loadList();
+              setPeriodId(String(r.period.id));
+              setNewPeriod(null);
+              setNotice(`Period ${r.period.code} created. Choose Run to score it with the general settings.`);
+            } catch (e) { setPeriodError((e as Error).message); } finally { setBusy(false); }
+          }} />
+      )}
       <Message kind="error">{error}</Message>
       <Message kind="success">{notice}</Message>
 
@@ -183,7 +206,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
         <Card>
           <CardHeader>
             <CardTitle>No runs yet</CardTitle>
-            <CardDescription>{mayRun ? "Choose a period with approved settings and press Run." : "The evaluator has not run a period yet."}</CardDescription>
+            <CardDescription>{mayRun ? (periods.length ? "Choose a period and press Run." : "Start with New period, then press Run.") : "The evaluator has not run a period yet."}</CardDescription>
           </CardHeader>
         </Card>
       ) : (
@@ -203,8 +226,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
                 <div className="text-sm leading-relaxed">
                   <div>Run by <span className="font-medium">{detail.run.createdBy}</span>, {when(detail.run.createdAt)}</div>
                   <div className="text-muted-foreground">
-                    Settings #{detail.run.settingSetId}, approved by {detail.run.settings.approvedBy ?? "?"}
-                    {detail.run.settings.approvedAt ? `, ${when(detail.run.settings.approvedAt)}` : ""}
+                    Settings copied when the run started (#{detail.run.settingSetId}){detail.run.trialRound ? " · trial round" : ""}
                   </div>
                 </div>
                 <div className="ml-auto flex flex-col items-end gap-1">
@@ -229,7 +251,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
 
       {detail && (
         <>
-          <Workflow detail={detail} role={role} onDone={reload} onError={setError} actAs={actAs} />
+          {APPROVAL_FLOW && <Workflow detail={detail} role={role} onDone={reload} onError={setError} actAs={actAs} />}
 
           <div className="grid gap-4 lg:grid-cols-2">
             {(["AND", "OR"] as const).map((r) => {
@@ -265,15 +287,20 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
           <ScoreSpread rows={lists.inScope} settings={detail.run.settings} rule={detail.run.scopeRule} />
 
           <Tabs value={tab} onValueChange={setTab} className="gap-4">
-            <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
+            <PillTabsList>
+              <PillTab value="report">PCH report</PillTab>
               <Chip value="in" label="In scope" count={lists.inScope.length} />
               <Chip value="onlyOr" label="Only OR adds" count={lists.onlyOr.length} />
               <Chip value="out" label="Out of scope" count={lists.out.length} />
               <Chip value="waiting" label="Not counted yet" count={lists.waitingCount} />
-              <Chip value="nonStandard" label="Non-standard prices" count={lists.nonStandardCount} tone={lists.nonStandardCount ? "warn" : undefined} />
-              <Chip value="review" label="Review" count={detail.review.openFlags + detail.review.exclusions + detail.review.realPriceChanges} tone={detail.review.openHolds ? "warn" : undefined} />
-              <Chip value="issues" label="Data issues" count={detail.issues.length} tone={detail.issues.length ? "warn" : undefined} />
-            </TabsList>
+              <Chip value="nonStandard" label="Non-standard prices" count={lists.nonStandardCount} warn={lists.nonStandardCount > 0} />
+              <Chip value="review" label="Review" count={detail.review.openFlags + detail.review.exclusions + detail.review.realPriceChanges} warn={detail.review.openHolds > 0} />
+              <Chip value="issues" label="Data issues" count={detail.issues.length} warn={detail.issues.length > 0} />
+            </PillTabsList>
+            <TabsContent value="report">
+              {/* key: the report reloads after a review change (scores, flags) or a new run */}
+              <PchReport key={`${detail.run.id}-${detail.run.scopeRule}-${detail.review.openFlags}-${detail.review.exclusions}-${detail.review.realPriceChanges}`} runId={detail.run.id} base="runs" />
+            </TabsContent>
             <TabsContent value="in">
               <SupplierTable rows={lists.inScope} detail={detail} onOpen={go} empty="No supplier is in scope under this rule."
                 caption={`Suppliers in scope under ${detail.run.scopeRule}. Click a supplier for its page. Colours: good at or above grade B, watch from grade D, poor below grade D.`} />
@@ -328,17 +355,9 @@ function Loading() {
   return <p className="py-6 text-center text-sm text-muted-foreground">Loading…</p>;
 }
 
-/** A filter chip with its count, as in the reference screen ("All 6", "Shortlist 0"). */
-function Chip({ value, label, count, tone }: { value: string; label: string; count: number; tone?: Tone }) {
-  return (
-    <TabsTrigger value={value}
-      className="h-8 flex-none rounded-full border bg-card px-3 text-sm data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground group">
-      {label}
-      <span className={`nums ml-1 rounded-full px-1.5 text-xs ${tone === "warn" ? "bg-tone-warn-bg text-tone-warn" : "bg-muted text-muted-foreground"} group-data-[state=active]:bg-primary-foreground/20 group-data-[state=active]:text-primary-foreground`}>
-        {count.toLocaleString("id-ID")}
-      </span>
-    </TabsTrigger>
-  );
+/** A list tab with its count (the app-wide pill style); amber count when something needs a look. */
+function Chip({ value, label, count, warn = false }: { value: string; label: string; count: number; warn?: boolean }) {
+  return <PillTab value={value} count={count.toLocaleString("id-ID")} warn={warn}>{label}</PillTab>;
 }
 
 function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
@@ -413,37 +432,43 @@ function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = fa
 }) {
   const bands = detail.run.settings.gradeBands;
   const scoreCols: Column<SupplierRow>[] = METRICS.map((m) => ({
-    id: m.id, header: m.id === "responsiveness" ? "Resp." : m.label, align: "center" as const, sort: (r: SupplierRow) => r[m.id],
+    id: m.id, header: m.id === "responsiveness" ? "Resp." : m.id === "delivery" ? "Deliv." : m.label, align: "center" as const, sort: (r: SupplierRow) => r[m.id],
     cell: (r: SupplierRow) => (r.inOr ? <ScorePill value={r[m.id]} bands={bands} reason={r.naReasons?.[m.id]} /> : null),
   }));
   const columns: Column<SupplierRow>[] = [
     {
       id: "supplier", header: "Supplier", sort: (r) => r.name,
       cell: (r) => (
-        <a href={supplierHref(detail.run.id, r.supplierId)} className="group flex items-center gap-3">
+        <a href={supplierHref(detail.run.id, r.supplierId)} className="group flex items-center gap-2.5" onClick={(e) => e.stopPropagation()}>
           <Avatar name={r.name} />
           <span className="min-w-0 leading-tight">
-            <span className="block truncate font-medium group-hover:underline">{r.name}</span>
-            <span className="block text-xs text-muted-foreground"><span className="font-mono">{r.vendorCode}</span> · {r.groupName}</span>
+            <span className="block max-w-40 truncate font-medium group-hover:underline" title={r.name}>{r.name}</span>
+            <span className="block max-w-40 truncate text-xs text-muted-foreground" title={r.groupName}><span className="font-mono">{r.vendorCode}</span> · {r.groupName.replace(/^V\. /, "")}</span>
           </span>
         </a>
       ),
     },
-    { id: "po", header: "PO value", align: "right", sort: (r) => r.poValue, cell: (r) => <span className="nums">{rp(r.poValue)}</span> },
-    { id: "grpo", header: "Receipt lines", align: "right", sort: (r) => r.grpoLines, cell: (r) => <span className="nums">{num(r.grpoLines)}</span> },
+    // PO value with the receipt lines under it: one column instead of two, so the table fits the page.
+    { id: "po", header: "PO value · receipts", align: "right", sort: (r) => r.poValue, cell: (r) => (
+      <span className="leading-tight">
+        <span className="nums block">{rp(r.poValue)}</span>
+        <span className="nums block text-xs text-muted-foreground">{num(r.grpoLines)} receipt lines</span>
+      </span>
+    ) },
     { id: "scope", header: "Scope", cell: (r) => <ScopePill row={r} rule={detail.run.scopeRule} /> },
     ...(out
       ? [{ id: "reason", header: "Reason", wrap: true, cell: (r: SupplierRow) => <span className="text-muted-foreground">{r.reason ?? ""}</span> }]
       : [...scoreCols, {
-        id: "total", header: "Total", align: "center" as const, sort: (r: SupplierRow) => r.total,
-        cell: (r: SupplierRow) => (r.inOr ? <ScorePill value={r.total} bands={bands} reason={r.naReasons?.total} /> : null),
-      }, {
-        id: "grade", header: "Grade", align: "center" as const, sort: (r: SupplierRow) => r.grade ?? "Z",
-        cell: (r: SupplierRow) => (r.inOr ? <GradePill grade={r.grade} title={r.action ?? r.naReasons?.total} /> : null),
+        id: "total", header: "Total · grade", align: "right" as const, sort: (r: SupplierRow) => r.total,
+        cell: (r: SupplierRow) => (r.inOr ? (
+          <span className="inline-flex items-center justify-end gap-1.5">
+            <ScorePill value={r.total} bands={bands} reason={r.naReasons?.total} />
+            <GradePill grade={r.grade} title={r.action ?? r.naReasons?.total} />
+          </span>) : null),
       }, {
         id: "flags", header: "Review", sort: (r: SupplierRow) => r.openFlags * 1000 + r.priceNonStandard + r.exclusions,
         cell: (r: SupplierRow) => (
-          <div className="flex gap-1">
+          <div className="flex max-w-36 flex-wrap gap-1">
             {r.openHolds > 0 && <Pill tone="bad" icon={<Ban />} title={`${r.openHolds} "hold from scoring" flag(s) open: no total until cleared`} className="nums">{r.openHolds} hold</Pill>}
             {r.openFlags - r.openHolds > 0 && <Pill tone="info" icon={<Flag />} title={`${r.openFlags - r.openHolds} open flag(s) to check`} className="nums">{r.openFlags - r.openHolds}</Pill>}
             {r.exclusions > 0 && <Pill tone="neutral" title={`${r.exclusions} line(s) excluded with a reason`} className="nums">{r.exclusions} excl.</Pill>}
@@ -452,15 +477,12 @@ function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = fa
           </div>
         ),
       }]),
-    { id: "open", header: <span className="sr-only">Open</span>, cell: (r) => (
-      <Button variant="ghost" size="icon-sm" aria-label={`Open ${r.name}`} onClick={() => onOpen(r)}><ChevronRight /></Button>
-    ) },
   ];
   return (
     <Card>
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground">{caption}</p>
-        <DataTable rows={rows} columns={columns} rowKey={(r) => r.supplierId} empty={empty} label={caption} toolbar={toolbar}
+        <DataTable dense rows={rows} columns={columns} rowKey={(r) => r.supplierId} empty={empty} label={caption} toolbar={toolbar} onRowClick={onOpen}
           search={(r) => `${r.name} ${r.vendorCode} ${r.groupName}`} searchPlaceholder="Search supplier, code or group" />
       </CardContent>
     </Card>

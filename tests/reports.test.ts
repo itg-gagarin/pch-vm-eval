@@ -32,19 +32,18 @@ describe.skipIf(!TEST_DATABASE_URL)("Reports: PCH report and scorecard (/api/run
     }
   }
 
-  /** Creates the period, approves its settings (scope: any PO value) and runs it. */
+  /** Creates the period and runs it with the general settings (scope: any PO value). */
   async function periodRun(code: string) {
-    const s = (await (await set(evaluator, { action: "createPeriod", code })).json()).set;
+    const created = await set(evaluator, { action: "createPeriod", code });
+    expect(created.status).toBe(201);
     const p = JSON.parse(JSON.stringify(DEFAULT_PARAMETERS));
     p.gradeBands = { A: 90, B: 80, C: 70, D: 60 };
     p.calendar.workingWeek = "mon-fri";
     p.scope = { poValue: { on: true, minIdr: 1 }, grpoLines: { on: false, min: 10 } };
-    expect((await set(evaluator, { action: "saveParameters", setId: s.id, parameters: p })).status).toBe(200);
+    expect((await set(evaluator, { action: "saveParameters", parameters: p })).status).toBe(200);
     const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
-    await set(evaluator, { action: "chooseVariant", setId: s.id, metric: "price", variantId: Number(price) });
-    const ok = await set(divHead, { action: "approve", setId: s.id });
-    expect(ok.status, await ok.clone().text()).toBe(200);
-    const r = await post(evaluator, { action: "create", periodId: s.period.id });
+    await set(evaluator, { action: "chooseVariant", metric: "price", variantId: Number(price) });
+    const r = await post(evaluator, { action: "create", periodId: (await created.json()).period.id });
     expect(r.status, await r.clone().text()).toBe(201);
     return (await r.json()).runId as number;
   }
@@ -60,7 +59,7 @@ describe.skipIf(!TEST_DATABASE_URL)("Reports: PCH report and scorecard (/api/run
                  from (values ('VA', 'G10'), ('VB', 'G10'), ('VC', 'G20')) x(v, g)`);
     await sql(`insert into item (item_code, description, created_by, updated_by) values ('RESIN', 'Resin', 't', 't'), ('GLUE', 'Glue', 't', 't')`);
 
-    // 2027-H1: VA on time. Run, submit, approve: locked.
+    // 2027-H1: VA on time. Run, submit, approve: locked (the API keeps the flow, switched off on screen).
     await poLine("VA", "RESIN", "2027-02-01", 1000, { required: "2027-02-20", receivedOn: "2027-02-10" });
     h1Run = await periodRun("2027-H1");
     expect((await post(evaluator, { action: "submit", runId: h1Run })).status).toBe(200);
@@ -112,8 +111,8 @@ describe.skipIf(!TEST_DATABASE_URL)("Reports: PCH report and scorecard (/api/run
     expect(late.receipts).toEqual([{ grpoNo: expect.stringMatching(/^GR-P\d+\/0$/), date: "2027-09-10", qty: 10, returnedQty: 0, goodQty: 10 }]);
   });
 
-  it("viewers (buyers) get reports of locked runs only", async () => {
-    expect((await get(`/api/runs?run=${h2Run}&report=pch`, buyer)).status).toBe(404);
+  it("viewers (buyers) read reports and scorecards; with the approval flow off, of draft runs too", async () => {
+    expect((await get(`/api/runs?run=${h2Run}&report=pch`, buyer)).status).toBe(200);
     const locked = await get(`/api/runs?run=${h1Run}&report=pch`, buyer);
     expect(locked.status).toBe(200);
     const va = (await locked.json()).rows[0];

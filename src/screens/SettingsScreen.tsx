@@ -1,8 +1,10 @@
 // Settings (F-02, F-03 switches, F-11; REQ-007, REQ-009, REQ-023).
-// Every role reads. The evaluator and Admin edit a draft; the Div. Head approves it. Approved
-// settings never change: "New draft from this" starts a copy (SPEC Q-16 interim flow).
+// Since 16 Dec 2026 (user request): one general set of settings, edited in place by the evaluator
+// and Admin, with no approval step. A run copies them when it starts (freezeForRun), so a run keeps
+// the values it was scored with. The page has a menu on the left: the scoring sections, then
+// Users and roles and Audit trail, which App passes in as `admin`. API keys live in Master data.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CircleCheck, Copy, Eye, Pencil, Plus, Save, ShieldCheck, Trash2, TriangleAlert, X } from "lucide-react";
+import { Eye, Pencil, Plus, Save, Trash2, TriangleAlert, X } from "lucide-react";
 import { api, ApiError } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
 import {
@@ -23,18 +25,18 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
+import { SCORING_SECTIONS, settingsSectionsFor } from "../screens";
 import { Textarea } from "@/components/ui/textarea";
 
 // ---- what the API sends ----
-interface SetSummary { id: number; status: "draft" | "approved"; copiedFromId: number | null; approvedAt: string | null; approvedBy: string | null; updatedAt: string; updatedBy: string }
-interface Period { id: number; code: string; startDate: string; endDate: string; trialRound: boolean; sets: SetSummary[] }
 interface Variant { id: number; code: string; metric: FormulaMetric; name: string; description: string | null }
 interface VendorGroup { vendorGroupId: number; code: string; name: string; countryType: string; suppliers: number; show: boolean; score: boolean }
 interface FlagRule { id: number; name: string; target: string; condition: Condition; action: FlagAction; active: boolean; updatedAt: string; updatedBy: string }
 interface SetDetail {
   id: number; status: "draft" | "approved";
-  period: { id: number; code: string; startDate: string; endDate: string; trialRound: boolean };
+  period: { id: number; code: string; startDate: string; endDate: string; trialRound: boolean } | null;
   parameters: Parameters;
   variants: Partial<Record<FormulaMetric, { id: number; code: string; name: string }>>;
   vendorGroups: VendorGroup[]; flagRules: FlagRule[];
@@ -59,19 +61,46 @@ function setPath(obj: Parameters, path: string, value: unknown): Parameters {
 /** "" stays empty (null) so the check can say what is missing; anything else becomes a number. */
 const toNumber = (s: string): number | null => (s.trim() === "" ? null : Number(s.replace(",", ".")));
 
-function StatusBadge({ status }: { status: "draft" | "approved" }) {
-  return status === "approved"
-    ? <Badge variant="outline" className="border-tone-good-border bg-tone-good-bg text-tone-good"><ShieldCheck /> Approved</Badge>
-    : <Badge variant="outline" className="border-tone-warn-border bg-tone-warn-bg text-tone-warn"><Pencil /> Draft</Badge>;
+export function SettingsScreen({ role, section, admin }: { role: Role; section: string; admin?: Record<string, ReactNode> }) {
+  const groups = settingsSectionsFor(role);
+  const all = groups.flatMap((g) => g.items);
+  const current = all.find((i) => i.id === section) ?? all[0]!;
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Settings"
+        description="General settings: one set for every period. Each new run copies them, so a finished run keeps the values it was scored with." />
+      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+        <nav aria-label="Settings menu" className="flex shrink-0 flex-col gap-5 lg:sticky lg:top-6 lg:w-56">
+          {groups.map((g) => (
+            <div key={g.group} className="flex flex-col gap-0.5">
+              <div className="px-3 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{g.group}</div>
+              {g.items.map((i) => (
+                <a key={i.id} href={`#/settings/${i.id}`} aria-current={i.id === current.id ? "page" : undefined}
+                  className={cn("rounded-md px-3 py-1.5 text-sm text-foreground/75 transition-colors hover:bg-muted hover:text-foreground",
+                    i.id === current.id && "bg-card font-medium text-foreground shadow-xs ring-1 ring-border")}>
+                  {i.label}
+                </a>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <div className="min-w-0 flex-1 space-y-4">
+          <div className="space-y-1 border-b pb-4">
+            <h2 className="text-lg font-semibold tracking-tight">{current.label}</h2>
+            <p className="text-sm text-muted-foreground">{current.help}</p>
+          </div>
+          {SCORING_SECTIONS.includes(current.id) ? <ScoringSettings role={role} section={current.id} /> : admin?.[current.id] ?? null}
+        </div>
+      </div>
+    </div>
+  );
 }
 
-export function SettingsScreen({ role }: { role: Role }) {
+/** The general scoring settings: one set, edited in place (no approval since 16 Dec 2026). */
+function ScoringSettings({ role, section }: { role: Role; section: string }) {
   const mayEdit = can(role, "settings.edit");
-  const mayApprove = can(role, "settings.approve");
 
-  const [periods, setPeriods] = useState<Period[]>([]);
   const [variants, setVariants] = useState<Variant[]>([]);
-  const [setId, setSetId] = useState<number | null>(null);
   const [detail, setDetail] = useState<SetDetail | null>(null);
   const [form, setForm] = useState<Parameters | null>(null);
   const [bucketsText, setBucketsText] = useState("");
@@ -79,7 +108,6 @@ export function SettingsScreen({ role }: { role: Role }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [newPeriod, setNewPeriod] = useState<string | null>(null);
   const [ruleEdit, setRuleEdit] = useState<FlagRule | "new" | null>(null);
 
   const editable = mayEdit && detail?.status === "draft";
@@ -87,15 +115,6 @@ export function SettingsScreen({ role }: { role: Role }) {
     if (!detail || !form) return false;
     return JSON.stringify(withBuckets(form, bucketsText)) !== JSON.stringify(detail.parameters);
   }, [detail, form, bucketsText]);
-
-  /** Reloads the period list. selectId: the set to show; "first": the newest period's draft, else its newest set. */
-  async function loadList(selectId?: number | "first") {
-    const r = await api<{ periods: Period[]; variants: Variant[] }>("/api/settings");
-    setPeriods(r.periods);
-    setVariants(r.variants);
-    const first = r.periods[0]?.sets.find((s) => s.status === "draft")?.id ?? r.periods[0]?.sets[0]?.id ?? null;
-    setSetId(selectId === "first" ? first : selectId ?? setId ?? first);
-  }
 
   function show(d: SetDetail) {
     setDetail(d);
@@ -105,20 +124,19 @@ export function SettingsScreen({ role }: { role: Role }) {
   }
 
   useEffect(() => {
-    loadList().catch((e) => setError(e.message));
+    api<{ general: SetDetail; variants: Variant[] }>("/api/settings")
+      .then((r) => { setVariants(r.variants); show(r.general); })
+      .catch((e) => setError(e.message));
   }, []);
-  useEffect(() => {
-    if (setId === null) { setDetail(null); return; }
-    api<{ set: SetDetail }>(`/api/settings?set=${setId}`).then((r) => show(r.set)).catch((e) => setError(e.message));
-  }, [setId]);
+  // A new section starts without the last section's messages.
+  useEffect(() => { setNotice(""); setError(""); }, [section]);
 
   /** Runs one change; shows the result or the error. Returns false when it failed. */
-  async function act(body: Record<string, unknown>, done: string, after?: (r: { set?: SetDetail }) => Promise<void> | void): Promise<boolean> {
+  async function act(body: Record<string, unknown>, done: string): Promise<boolean> {
     setBusy(true); setError(""); setNotice("");
     try {
       const r = await api<{ set?: SetDetail }>("/api/settings", { method: "POST", body });
       if (r.set) show(r.set);
-      await after?.(r);
       setNotice(done);
       return true;
     } catch (e) {
@@ -132,137 +150,29 @@ export function SettingsScreen({ role }: { role: Role }) {
     }
   }
 
-  const currentPeriod = periods.find((p) => p.sets.some((s) => s.id === setId));
-  const periodHasDraft = currentPeriod?.sets.some((s) => s.status === "draft") ?? false;
   const problemFor = (prefix: string) => problems.filter((p) => p.field === prefix || p.field.startsWith(prefix + ".")).map((p) => p.message);
   const field = (path: string) => ({ problems: problems.filter((p) => p.field === path).map((p) => p.message) });
   const change = (path: string, value: unknown) => form && setForm(setPath(form, path, value));
 
+  if (!detail || !form) return error ? <Message kind="error">{error}</Message> : <p className="py-6 text-sm text-muted-foreground">Loading…</p>;
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Settings"
-        description="Weights, grades, scoring tables, formulas, vendor groups and flag rules for each period. Runs copy approved settings."
-        actions={mayEdit && (
-          <Button variant="outline" onClick={() => setNewPeriod(nextPeriodCode(periods))}><Plus /> New period</Button>
-        )}
-      />
+    <div className="space-y-4">
+      <p className="text-xs text-muted-foreground">
+        Last change by {detail.updatedBy}, {when(detail.updatedAt)}.{!mayEdit && " Your role can read these settings, not change them."}
+      </p>
       <Message kind="error">{error}</Message>
       <Message kind="success">{notice}</Message>
-
-      {periods.length === 0 ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>No periods yet</CardTitle>
-            <CardDescription>
-              {mayEdit ? "Start with New period. It begins as a draft with the default values." : "The evaluator has not set up a period yet."}
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      ) : (
-        <Card>
-          <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="set-select">Period and version</Label>
-              <Select value={setId === null ? "" : String(setId)} onValueChange={(v) => setSetId(Number(v))}>
-                <SelectTrigger id="set-select" aria-label="Period and version" className="w-72"><SelectValue placeholder="Choose" /></SelectTrigger>
-                <SelectContent>
-                  {periods.flatMap((p) => p.sets.map((s) => (
-                    <SelectItem key={s.id} value={String(s.id)}>
-                      {p.code} · {s.status === "draft" ? "Draft" : `Approved ${s.approvedAt ? when(s.approvedAt) : ""}`} (#{s.id})
-                    </SelectItem>
-                  )))}
-                </SelectContent>
-              </Select>
-            </div>
-            {detail && (
-              <>
-                <div className="space-y-1.5">
-                  <div className="text-sm font-medium">Status</div>
-                  <StatusBadge status={detail.status} />
-                </div>
-                <div className="space-y-1.5 text-sm">
-                  <div className="font-medium">{detail.period.startDate} to {detail.period.endDate}</div>
-                  <div className="text-muted-foreground">
-                    {detail.status === "approved"
-                      ? `Approved by ${detail.approvedBy ?? "?"}, ${detail.approvedAt ? when(detail.approvedAt) : ""}`
-                      : `Last change by ${detail.updatedBy}, ${when(detail.updatedAt)}`}
-                    {detail.copiedFromId !== null && ` · copied from #${detail.copiedFromId}`}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Switch
-                    id="trial-round"
-                    checked={detail.period.trialRound}
-                    disabled={!mayEdit || busy}
-                    onCheckedChange={(v) => void act({ action: "updatePeriod", periodId: detail.period.id, trialRound: v },
-                      `Trial round switched ${v ? "on" : "off"} for ${detail.period.code}.`,
-                      async () => { await loadList(detail.id); setDetail({ ...detail, period: { ...detail.period, trialRound: v } }); })}
-                  />
-                  <Label htmlFor="trial-round" title="In the trial round grade E gets an improvement letter only (SPEC 3.9).">Trial round</Label>
-                </div>
-                <div className="ml-auto flex flex-wrap gap-2">
-                  {mayEdit && detail.status === "approved" && !periodHasDraft && (
-                    <Button variant="outline" disabled={busy} onClick={() => void act({ action: "newDraft", fromSetId: detail.id }, "New draft made from the approved settings.", (r) => loadList(r.set?.id))}>
-                      <Copy /> New draft from this
-                    </Button>
-                  )}
-                  {mayEdit && detail.status === "draft" && (
-                    <Button variant="outline" disabled={busy} onClick={() => {
-                      if (confirm(`Discard this draft of ${detail.period.code}? Approved settings are not affected.`)) {
-                        void act({ action: "discardDraft", setId: detail.id }, "Draft discarded.", () => loadList("first"));
-                      }
-                    }}>
-                      <Trash2 /> Discard draft
-                    </Button>
-                  )}
-                  {mayApprove && detail.status === "draft" && (
-                    <Button disabled={busy || detail.missing.length > 0 || detail.problems.length > 0} onClick={() => {
-                      if (confirm(`Approve the settings for ${detail.period.code}? After approval they can no longer change.`)) {
-                        void act({ action: "approve", setId: detail.id }, `Settings for ${detail.period.code} approved.`, () => loadList(detail.id));
-                      }
-                    }}>
-                      <ShieldCheck /> Approve
-                    </Button>
-                  )}
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {detail && detail.status === "draft" && (detail.missing.length > 0 ? (
+      {detail.missing.length > 0 && (
         <Alert className="border-tone-warn-border bg-tone-warn-bg text-tone-warn">
           <TriangleAlert className="text-tone-warn" />
-          <AlertTitle>Not ready for approval</AlertTitle>
+          <AlertTitle>A run needs these filled in first</AlertTitle>
           <AlertDescription className="text-tone-warn">
-            <p>These are still open decisions for the owner. Fill them in before the Div. Head can approve:</p>
             <ul className="list-disc pl-5">{detail.missing.map((m) => <li key={m}>{m}</li>)}</ul>
           </AlertDescription>
         </Alert>
-      ) : (
-        <Alert className="border-tone-good-border bg-tone-good-bg text-tone-good">
-          <CircleCheck className="text-tone-good" />
-          <AlertTitle>Ready for approval</AlertTitle>
-          <AlertDescription className="text-tone-good">Everything is filled in. The Purchasing Div. Head can approve these settings.</AlertDescription>
-        </Alert>
-      ))}
-      {detail && detail.status === "approved" && (
-        <p className="text-sm text-muted-foreground">Approved settings are read-only. {mayEdit && (periodHasDraft ? "This period already has a draft; choose it above to edit." : "Use New draft from this to change them.")}</p>
       )}
 
-      {detail && form && (
-        <Tabs defaultValue="weights">
-          <TabsList className="flex h-auto flex-wrap">
-            <TabsTrigger value="weights">Weights and grades</TabsTrigger>
-            <TabsTrigger value="tables">Scoring tables</TabsTrigger>
-            <TabsTrigger value="scope">Scope, price, calendar</TabsTrigger>
-            <TabsTrigger value="formulas">Formulas</TabsTrigger>
-            <TabsTrigger value="groups">Vendor groups</TabsTrigger>
-            <TabsTrigger value="flags">Flag rules ({detail.flagRules.length})</TabsTrigger>
-          </TabsList>
-
+        <Tabs value={section}>
           {/* ---------- Weights and grades ---------- */}
           <TabsContent value="weights" className="space-y-4">
             <Card>
@@ -287,7 +197,7 @@ export function SettingsScreen({ role }: { role: Role }) {
               <CardHeader>
                 <CardTitle>Grade bands</CardTitle>
                 <CardDescription>
-                  The lowest total for each grade. A total below D's minimum is grade E. The cut-offs are not decided yet (SPEC Q-01); they must be filled in before approval.
+                  The lowest total for each grade. A total below D's minimum is grade E. The cut-offs still need the owner's confirmation (SPEC Q-01); a run needs all four.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -456,11 +366,11 @@ export function SettingsScreen({ role }: { role: Role }) {
                       <Label htmlFor={`v-${m}`} className="pt-2">{METRIC_LABELS[m]}</Label>
                       <div className="space-y-1.5">
                         <Select value={chosen ? String(chosen.id) : ""} disabled={!editable || busy}
-                          onValueChange={(v) => void act({ action: "chooseVariant", setId: detail.id, metric: m, variantId: Number(v) }, `${METRIC_LABELS[m]} formula saved.`)}>
+                          onValueChange={(v) => void act({ action: "chooseVariant", metric: m, variantId: Number(v) }, `${METRIC_LABELS[m]} formula saved.`)}>
                           <SelectTrigger id={`v-${m}`} aria-label={`${METRIC_LABELS[m]} formula`} className="w-full max-w-md"><SelectValue placeholder="Not chosen" /></SelectTrigger>
                           <SelectContent>{options.map((v) => <SelectItem key={v.id} value={String(v.id)}>{v.name}</SelectItem>)}</SelectContent>
                         </Select>
-                        <p className="text-sm text-muted-foreground">{desc ?? (m === "price" ? "Not decided yet (OPEN-1). Must be chosen before approval." : "")}</p>
+                        <p className="text-sm text-muted-foreground">{desc ?? (m === "price" ? "Not decided yet (OPEN-1). Must be chosen before a run." : "")}</p>
                       </div>
                     </div>
                   );
@@ -496,7 +406,7 @@ export function SettingsScreen({ role }: { role: Role }) {
                           {(["show", "score"] as const).map((k) => (
                             <TableCell key={k}>
                               <Switch aria-label={`${k === "show" ? "Show" : "Score"} ${g.name}`} checked={g[k]} disabled={!editable || busy}
-                                onCheckedChange={(v) => void act({ action: "setVendorGroup", setId: detail.id, vendorGroupId: g.vendorGroupId, show: k === "show" ? v : g.show, score: k === "score" ? v : g.score },
+                                onCheckedChange={(v) => void act({ action: "setVendorGroup", vendorGroupId: g.vendorGroupId, show: k === "show" ? v : g.show, score: k === "score" ? v : g.score },
                                   `${g.name}: ${k === "show" ? "Show" : "Score"} ${v ? "on" : "off"}.`)} />
                             </TableCell>
                           ))}
@@ -536,7 +446,7 @@ export function SettingsScreen({ role }: { role: Role }) {
                           <TableCell className="text-right whitespace-nowrap">
                             <Button variant="ghost" size="icon-sm" aria-label={`Edit ${r.name}`} onClick={() => setRuleEdit(r)}><Pencil /></Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`Remove ${r.name}`} disabled={busy} onClick={() => {
-                              if (confirm(`Remove the rule "${r.name}"?`)) void act({ action: "removeFlagRule", setId: detail.id, id: r.id }, `Rule "${r.name}" removed.`);
+                              if (confirm(`Remove the rule "${r.name}"?`)) void act({ action: "removeFlagRule", id: r.id }, `Rule "${r.name}" removed.`);
                             }}><Trash2 /></Button>
                           </TableCell>
                         )}
@@ -555,33 +465,20 @@ export function SettingsScreen({ role }: { role: Role }) {
             <div className="sticky bottom-0 z-10 -mx-1 flex items-center justify-end gap-3 border-t bg-background/95 px-1 py-3 backdrop-blur">
               {dirty ? <span className="text-sm text-tone-warn">Unsaved changes in the values</span> : <span className="text-sm text-muted-foreground">Values saved</span>}
               <Button variant="outline" disabled={!dirty || busy} onClick={() => show(detail)}><X /> Undo changes</Button>
-              <Button disabled={!dirty || busy} onClick={() => void act({ action: "saveParameters", setId: detail.id, parameters: withBuckets(form, bucketsText) }, "Values saved.")}>
+              <Button disabled={!dirty || busy} onClick={() => void act({ action: "saveParameters", parameters: withBuckets(form, bucketsText) }, "Values saved.")}>
                 <Save /> Save values
               </Button>
             </div>
           )}
         </Tabs>
-      )}
 
-      {newPeriod !== null && (
-        <NewPeriodDialog
-          initial={newPeriod}
-          busy={busy}
-          onClose={() => setNewPeriod(null)}
-          onCreate={async (code, trialRound) => {
-            const ok = await act({ action: "createPeriod", code, trialRound }, `Period ${code.toUpperCase()} created as a draft.`, (r) => loadList(r.set?.id));
-            if (ok) setNewPeriod(null);
-          }}
-        />
-      )}
       {ruleEdit !== null && detail && (
         <FlagRuleDialog
           rule={ruleEdit === "new" ? null : ruleEdit}
-          setId={detail.id}
           busy={busy}
           onClose={() => setRuleEdit(null)}
           onSave={async (body, name) => {
-            const ok = await act({ action: "saveFlagRule", setId: detail.id, ...body }, `Rule "${name}" saved.`);
+            const ok = await act({ action: "saveFlagRule", ...body }, `Rule "${name}" saved.`);
             if (ok) setRuleEdit(null);
           }}
         />
@@ -596,16 +493,6 @@ export function SettingsScreen({ role }: { role: Role }) {
 function withBuckets(p: Parameters, text: string): Parameters {
   const list = text.split(/[\s,;]+/).filter(Boolean).map((s) => Number(s));
   return { ...p, delivery: { ...p.delivery, leadTimeBucketsDays: list } };
-}
-
-function nextPeriodCode(periods: Period[]): string {
-  const latest = periods.map((p) => p.code).sort().at(-1);
-  if (!latest) {
-    const now = new Date();
-    return `${now.getFullYear()}-H${now.getMonth() < 6 ? 1 : 2}`;
-  }
-  const [y, h] = [Number(latest.slice(0, 4)), latest.slice(-1)];
-  return h === "1" ? `${y}-H2` : `${y + 1}-H1`;
 }
 
 function FieldProblems({ messages }: { messages: string[] }) {
@@ -685,37 +572,8 @@ function RowsTable(props: {
   );
 }
 
-function NewPeriodDialog({ initial, busy, onClose, onCreate }: { initial: string; busy: boolean; onClose: () => void; onCreate: (code: string, trial: boolean) => void }) {
-  const [code, setCode] = useState(initial);
-  const [trial, setTrial] = useState(false);
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>New period</DialogTitle>
-          <DialogDescription>
-            Starts as a draft. It copies the latest approved settings, or the default values when nothing is approved yet. Every new period gets the rule "SAP return with no NCF".
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label htmlFor="np-code">Period</Label>
-            <Input id="np-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="2027-H1" />
-            <p className="text-xs text-muted-foreground">Year, then H1 (Jan-Jun) or H2 (Jul-Dec).</p>
-          </div>
-          <SwitchRow id="np-trial" label="Trial round (grade E gets an improvement letter only)" checked={trial} onChange={setTrial} />
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || !code.trim()} onClick={() => onCreate(code.trim(), trial)}><Plus /> Create</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function FlagRuleDialog({ rule, setId, busy, onClose, onSave }: {
-  rule: FlagRule | null; setId: number; busy: boolean; onClose: () => void;
+function FlagRuleDialog({ rule, busy, onClose, onSave }: {
+  rule: FlagRule | null; busy: boolean; onClose: () => void;
   onSave: (body: Record<string, unknown>, name: string) => void;
 }) {
   const c = rule?.condition;
@@ -740,7 +598,7 @@ function FlagRuleDialog({ rule, setId, busy, onClose, onSave }: {
   async function runPreview() {
     setPreview(null); setPreviewError("");
     try {
-      const r = await api<{ preview: Preview }>("/api/settings", { method: "POST", body: { action: "previewFlagRule", setId, condition: condition() } });
+      const r = await api<{ preview: Preview }>("/api/settings", { method: "POST", body: { action: "previewFlagRule", condition: condition() } });
       setPreview(r.preview);
     } catch (e) {
       setPreviewError((e as Error).message);

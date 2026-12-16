@@ -1,4 +1,6 @@
 // Reading and copying setting sets (F-02, F-03, F-11). Server only.
+// Since 16 Dec 2026 (user request, migration 0011) settings are general: one set with no period,
+// edited directly, no approval. A run freezes a copy of it into its period (freezeForRun).
 import type pg from "pg";
 import { HttpError } from "../http.js";
 import { DEFAULT_FLAG_RULE, type Condition } from "./flags.js";
@@ -30,7 +32,8 @@ export interface FlagRuleRow {
 export interface SetDetail {
   id: number;
   status: "draft" | "approved";
-  period: { id: number; code: string; startDate: string; endDate: string; trialRound: boolean };
+  /** null for the general settings; a frozen copy made for a run belongs to that run's period. */
+  period: { id: number; code: string; startDate: string; endDate: string; trialRound: boolean } | null;
   parameters: Parameters;
   variants: Partial<Record<FormulaMetric, { id: number; code: string; name: string }>>;
   vendorGroups: VendorGroupSwitch[];
@@ -54,7 +57,7 @@ export async function loadSet(db: Db, setId: number): Promise<SetDetail> {
             p.id as period_id, p.code, to_char(p.start_date, 'YYYY-MM-DD') as start_date,
             to_char(p.end_date, 'YYYY-MM-DD') as end_date, p.trial_round
        from setting_set s
-       join period p on p.id = s.period_id
+       left join period p on p.id = s.period_id
        left join app_user u on u.id = s.approved_by
       where s.id = $1 and s.deleted_at is null`,
     [setId],
@@ -88,7 +91,7 @@ export async function loadSet(db: Db, setId: number): Promise<SetDetail> {
   return {
     id: Number(s.id),
     status: s.status,
-    period: { id: Number(s.period_id), code: s.code, startDate: s.start_date, endDate: s.end_date, trialRound: s.trial_round },
+    period: s.period_id === null ? null : { id: Number(s.period_id), code: s.code, startDate: s.start_date, endDate: s.end_date, trialRound: s.trial_round },
     parameters,
     variants: chosen,
     vendorGroups: vendorGroups.map((g) => ({
@@ -115,7 +118,7 @@ export async function loadSet(db: Db, setId: number): Promise<SetDetail> {
  */
 export async function buildSnapshot(db: Db, setId: number) {
   const d = await loadSet(db, setId);
-  if (d.status !== "approved") throw new HttpError(409, "Only approved settings can be used for a run.");
+  if (d.status !== "approved" || !d.period) throw new HttpError(409, "Only settings frozen for a run can be copied into it.");
   return {
     settingSetId: d.id,
     period: d.period,
@@ -138,7 +141,7 @@ async function onlyChoiceVariants(db: Db): Promise<{ id: number; metric: string 
 }
 
 /** A new draft with the default values (SPEC 3.2 to 3.10) and the default flag rule. */
-export async function createDefaultDraft(client: pg.PoolClient, periodId: number, by: string): Promise<number> {
+export async function createDefaultDraft(client: pg.PoolClient, periodId: number | null, by: string): Promise<number> {
   const id = Number((await client.query(
     `insert into setting_set (period_id, status, parameters, created_by, updated_by) values ($1, 'draft', $2, $3, $3) returning id`,
     [periodId, JSON.stringify(DEFAULT_PARAMETERS), by],
@@ -158,7 +161,7 @@ export async function createDefaultDraft(client: pg.PoolClient, periodId: number
 }
 
 /** A new draft in `periodId` holding a copy of set `fromId`: parameters, formulas, switches and flag rules. */
-export async function copyToDraft(client: pg.PoolClient, fromId: number, periodId: number, by: string): Promise<number> {
+export async function copyToDraft(client: pg.PoolClient, fromId: number, periodId: number | null, by: string): Promise<number> {
   const id = Number((await client.query(
     `insert into setting_set (period_id, status, parameters, copied_from_id, created_by, updated_by)
      select $2, 'draft', parameters, id, $3, $3 from setting_set where id = $1 and deleted_at is null
@@ -180,6 +183,34 @@ export async function copyToDraft(client: pg.PoolClient, fromId: number, periodI
     `insert into flag_rule (setting_set_id, name, target, condition, action, active, created_by, updated_by)
      select $2, name, target, condition, action, active, $3, $3 from flag_rule where setting_set_id = $1 and deleted_at is null order by id`,
     [fromId, id, by],
+  );
+  return id;
+}
+
+/** The general settings' id; made from the defaults the first time (a new database). */
+export async function generalSetId(client: pg.PoolClient, by: string): Promise<number> {
+  const found = (await client.query("select id from setting_set where period_id is null and deleted_at is null")).rows[0];
+  if (found) return Number(found.id);
+  // Two first requests at once: the unique index lets only one through; the other reads it.
+  await client.query("lock table setting_set in share row exclusive mode");
+  const again = (await client.query("select id from setting_set where period_id is null and deleted_at is null")).rows[0];
+  return again ? Number(again.id) : createDefaultDraft(client, null, by);
+}
+
+/**
+ * Freezes the general settings for a run of `periodId`: a copy in that period, marked approved by
+ * the person running it, which nothing can change any more (migration 0006). Refuses settings
+ * with values missing or wrong, naming them, so a run never uses half-filled settings.
+ */
+export async function freezeForRun(client: pg.PoolClient, periodId: number, user: { id: number; email: string }): Promise<number> {
+  const general = await generalSetId(client, user.email);
+  const d = await loadSet(client, general);
+  if (d.problems.length) throw new HttpError(409, `Settings have values to fix first: ${d.problems.map((p) => p.message).join(" ")}`);
+  if (d.missing.length) throw new HttpError(409, `Fill these in under Settings before running: ${d.missing.join("; ")}.`);
+  const id = await copyToDraft(client, general, periodId, user.email);
+  await client.query(
+    "update setting_set set status = 'approved', approved_by = $2, approved_at = now(), updated_by = $3 where id = $1",
+    [id, user.id, user.email],
   );
   return id;
 }

@@ -87,7 +87,6 @@ describe.skipIf(!TEST_DATABASE_URL)("Quality and Responsiveness in a run (/api/r
   beforeAll(async () => {
     await freshDatabase();
     evaluator = await signIn(AS.evaluator);
-    const divHead = await signIn(AS.divHead);
     await sql(`insert into vendor_group (code, name, created_by, updated_by) values ('G10', 'V. Local Material', 't', 't')`);
     await sql(`insert into supplier (vendor_code, name, vendor_group_id, created_by, updated_by)
                select v, 'PT ' || v, (select id from vendor_group), 't', 't' from unnest(array['VASIA', 'VKOH', 'VNOGR', 'VRESP']) v`);
@@ -103,16 +102,15 @@ describe.skipIf(!TEST_DATABASE_URL)("Quality and Responsiveness in a run (/api/r
                select o.id, 0, i.id, 10, 'PCS', 90000000, 't', 't' from purchase_order o, item i where o.po_no = 'PO-N1' and i.item_code = 'BOX'`);
     await receipt("VRESP", "PO-R1", "BOX", 100);
 
-    const set = (await (await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H1" } }))).json()).set;
+    const set = (await (await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H1" } }))).json());
     periodId = set.period.id;
     const p = JSON.parse(JSON.stringify(DEFAULT_PARAMETERS));
     p.gradeBands = { A: 90, B: 80, C: 70, D: 60 };
     p.calendar.workingWeek = "mon-fri";
     p.scope = { poValue: { on: true, minIdr: 1 }, grpoLines: { on: false, min: 10 } }; // every supplier with a PO
-    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", setId: set.id, parameters: p } }));
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", parameters: p } }));
     const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
-    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", setId: set.id, metric: "price", variantId: Number(price) } }));
-    expect((await settings(req("/api/settings", { method: "POST", cookie: divHead, body: { action: "approve", setId: set.id } }))).status).toBe(200);
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", metric: "price", variantId: Number(price) } }));
   });
 
   it("while no NCF has been loaded, Quality and Responsiveness are n/a with the reason, not 100", async () => {

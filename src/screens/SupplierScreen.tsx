@@ -20,7 +20,8 @@ import { GradePill, Pill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/co
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { PillTab, PillTabsList } from "@/components/pill-tabs";
 import {
   Avatar, DeliveryResult, PriceResult, ReplyResult, RunStatusPill, SOURCE_LABELS, ScopePill, fmt, pct, rejectTone, rp,
   type AnyLine, type DeliveryLine, type Estimate, type FlagItem, type MetricId, type NoteItem, type PriceLine, type QualityLine, type ReplyLine,
@@ -268,14 +269,11 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
       {/* Every line behind the scores */}
       <p className="hidden text-xs text-muted-foreground print:block">The line-by-line detail behind each score is in the app (this scorecard's Delivery, Quality, Responsiveness and Price tabs).</p>
       <Tabs defaultValue="delivery" className="gap-4 print:hidden">
-        <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
+        <PillTabsList>
           {([["delivery", "Delivery", parts.delivery.length], ["quality", "Quality", parts.quality.length], ["responsiveness", "Responsiveness", parts.replies.length], ["price", "Price", parts.prices.length]] as const).map(([v, label, n]) => (
-            <TabsTrigger key={v} value={v} className="group h-8 flex-none rounded-full border bg-card px-3 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
-              {label}
-              <span className="nums ml-1 rounded-full bg-muted px-1.5 text-xs text-muted-foreground group-data-[state=active]:bg-primary-foreground/20 group-data-[state=active]:text-primary-foreground">{n}</span>
-            </TabsTrigger>
+            <PillTab key={v} value={v} count={n}>{label}</PillTab>
           ))}
-        </TabsList>
+        </PillTabsList>
         <TabsContent value="delivery">
           <Card>
             <CardContent className="space-y-4">
@@ -368,7 +366,7 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
       </Tabs>
 
       <ReasonDialog open={excluding !== null} onOpenChange={(v) => { if (!v) setExcluding(null); }} title="Exclude the line" confirm="Exclude"
-        description={excluding && `${lineName(excluding)} (${excluding.itemCode}) leaves the ${excluding.metric === "delivery" ? "Delivery" : "Price"} score. The Div. Head sees every exclusion and its reason before approving.`}
+        description={excluding && `${lineName(excluding)} (${excluding.itemCode}) leaves the ${excluding.metric === "delivery" ? "Delivery" : "Price"} score. The exclusion and its reason are kept with the run and in the audit trail.`}
         label="Reason (kept with the run and in the audit trail)"
         onConfirm={(reason) => act({ action: "exclude", lineId: excluding!.id, reason }, `${lineName(excluding!)} excluded; the scores are recomputed.`)} />
       <ReasonDialog open={marking !== null} onOpenChange={(v) => { if (!v) setMarking(null); }} title="Mark as a real price change" confirm="Mark and score"

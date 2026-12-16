@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, ArrowDownRight, ArrowUpRight, Flag, Gauge, ListChecks, Scale, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { api } from "../api";
-import { ROLE_LABELS, can } from "../../api/_lib/permissions";
+import { APPROVAL_FLOW, ROLE_LABELS, can } from "../../api/_lib/permissions";
 import type { User } from "../App";
 import { canOpen } from "../screens";
 import { Message, PageHeader, num, when } from "@/components/page";
@@ -53,10 +53,10 @@ export function DashboardScreen({ user }: { user: User }) {
           <CardHeader>
             <CardTitle>No results yet</CardTitle>
             <CardDescription>
-              {can(user.role, "runs.read_all") ? "No run has been made yet. The evaluator loads data, prepares the settings, and runs a period." : "No run has been approved and locked yet. Results appear here once the Div. Head approves one."}
+              {can(user.role, "runs.read_all") || !APPROVAL_FLOW ? "No run has been made yet. The evaluator loads data (Master data), checks the settings, and runs a period (Runs and review)." : "No run has been approved and locked yet. Results appear here once the Div. Head approves one."}
             </CardDescription>
           </CardHeader>
-          {openRuns && <CardContent><StepBar status={null} review={null} role={user.role} /></CardContent>}
+          {openRuns && APPROVAL_FLOW && <CardContent><StepBar status={null} review={null} role={user.role} /></CardContent>}
         </Card>
       </>
     );
@@ -76,7 +76,7 @@ export function DashboardScreen({ user }: { user: User }) {
           {openRuns && <Button asChild><a href={`#/runs/${run.id}`}>Open the run <ArrowRight /></a></Button>}
         </>} />
 
-      {openRuns && (
+      {openRuns && APPROVAL_FLOW && (
         <Card><CardContent><StepBar status={run.status} review={review} role={user.role} /></CardContent></Card>
       )}
 
@@ -159,7 +159,7 @@ export function DashboardScreen({ user }: { user: User }) {
             ]} />
         </CardContent>
       </Card>
-      {!openRuns && <p className="flex items-center gap-2 text-sm text-muted-foreground"><ListChecks className="size-4" /> Your role reads approved results only; the review itself happens in Runs and review.</p>}
+      {!openRuns && APPROVAL_FLOW && <p className="flex items-center gap-2 text-sm text-muted-foreground"><ListChecks className="size-4" /> Your role reads approved results only; the review itself happens in Runs and review.</p>}
     </>
   );
 }

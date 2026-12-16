@@ -18,6 +18,12 @@ Write each entry in plain words, describing what users will notice.
 - Each supplier's scorecard shows the period before next to each score, and "Download PDF" (choose "Save as PDF" in the print window).
 - On the scorecard, open a Delivery line to see the receipts (GRPO lines) behind it. Runs made before 16 Dec need a re-run to show them.
 - Buyers and management now see the reports of approved runs.
+- No approval step for now (16 Dec): no step bar or Submit / Approve buttons; everyone who reads results sees every run.
+- Settings are now general (16 Dec): one set for every period, with a menu on the left. Each run keeps a copy of the values it used. Users and roles and the Audit trail are now under Settings.
+- New period button on Runs and review. The PCH report is the first tab there.
+- Master data now has "Upload and preview" and, for Admin, "API access": make a key for the NCF platform or another system, copy it once, revoke it any time.
+- Admin can do everything any role can.
+- All tabs use the same rounded style; wide tables fit the screen without scrolling sideways.
 - Data shown is a masked copy of the H1 2026 Excel data: supplier names and codes are not real.
 
 ## [version], [date]

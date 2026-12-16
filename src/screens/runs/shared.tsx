@@ -129,7 +129,7 @@ export function RunStatusPill({ status }: { status: RunStatus }) {
 
 /** Scope as pills: AND, OR only, or out of scope. */
 export function ScopePill({ row, rule }: { row: SupplierRow; rule: Rule }) {
-  if (row.inAnd) return <Pill tone="good" icon={<CircleCheck />}>AND and OR</Pill>;
+  if (row.inAnd) return <Pill tone="good" icon={<CircleCheck />} title="In scope under AND and under OR">AND + OR</Pill>;
   if (row.inOr) return <Pill tone={rule === "OR" ? "good" : "warn"} icon={rule === "OR" ? <CircleCheck /> : <CircleDashed />}>OR only</Pill>;
   return <Pill tone="neutral" icon={<CircleX />} title={row.reason ?? undefined}>Out of scope</Pill>;
 }

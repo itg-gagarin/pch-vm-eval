@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
 import { GET, POST } from "../api/settings";
-import { buildSnapshot } from "../api/_lib/settings/store";
+import { buildSnapshot, freezeForRun } from "../api/_lib/settings/store";
 import { DEFAULT_PARAMETERS, checkParameters, missingForApproval, type Parameters } from "../api/_lib/settings/parameters";
 import { checkFlagRule } from "../api/_lib/settings/flags";
 import { AS, freshDatabase, req, signIn, sql } from "./helpers";
@@ -105,15 +105,14 @@ describe.skipIf(!TEST_DATABASE_URL)("settings (/api/settings)", () => {
                  select o.id, n, i.id, 10, 'PCS', 1000, 't', 't' from purchase_order o, item i, generate_series(0, 2) n`);
   });
 
-  it("every role can read settings; only the evaluator and Admin edit; only the Div. Head approves", async () => {
+  it("every role can read settings; the evaluator and Admin edit; there is no approval step (16 Dec 2026)", async () => {
     for (const who of [AS.buyer, AS.management, AS.divHead]) {
       const cookie = await signIn(who);
       expect((await GET(req("/api/settings", { cookie }))).status).toBe(200);
       expect((await post({ action: "createPeriod", code: "2027-H1" }, cookie)).status).toBe(403);
     }
     expect((await GET(req("/api/settings"))).status).toBe(401);
-    expect((await post({ action: "approve", setId: 1 }, evaluator)).status).toBe(403);
-    expect((await post({ action: "approve", setId: 1 }, admin)).status).toBe(403);
+    expect((await post({ action: "approve", setId: 1 }, divHead)).status).toBe(400); // no such action any more
   });
 
   it("the built-in formula variants are listed (OPEN-9: chosen from a list, no free text)", async () => {
@@ -122,21 +121,23 @@ describe.skipIf(!TEST_DATABASE_URL)("settings (/api/settings)", () => {
     expect(codes).toEqual(expect.arrayContaining(["DELIVERY_ON_TIME_COMPLETE", "PRICE_POINTS_DIV_2", "PRICE_WITHIN_ALLOWANCE_100", "TOTAL_WEIGHTED_NA_SHARED"]));
   });
 
-  it("a new period starts as a draft with the defaults, the only-choice formulas and the default flag rule", async () => {
-    const bad = await post({ action: "createPeriod", code: "2027-H3" });
-    expect(bad.status).toBe(400);
+  it("the general settings start from the defaults, the only-choice formulas and the default flag rule; a period is just a code", async () => {
+    const general = (await (await GET(req("/api/settings", { cookie: evaluator }))).json()).general;
+    setId = general.id;
+    expect(general).toMatchObject({ status: "draft", period: null });
+    expect(general.parameters).toEqual(DEFAULT_PARAMETERS);
+    expect(Object.keys(general.variants).sort()).toEqual(["delivery", "quality", "responsiveness", "total"]); // price: OPEN-1
+    expect(general.flagRules).toHaveLength(1);
+    expect(general.flagRules[0]).toMatchObject({ name: "SAP return with no NCF", target: "po_line", action: "mark", active: true });
+    // All vendor groups default to Show and Score on (SPEC 3.3).
+    expect(general.vendorGroups.map((g: { code: string; show: boolean; score: boolean }) => [g.code, g.show, g.score])).toEqual([["G10", true, true], ["G20", true, true]]);
+    // Asking again gives the same set (one general set).
+    expect((await (await GET(req("/api/settings", { cookie: admin }))).json()).general.id).toBe(setId);
+
+    expect((await post({ action: "createPeriod", code: "2027-H3" })).status).toBe(400);
     const r = await post({ action: "createPeriod", code: "2027-h1", trialRound: true });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
-    const set = r.body.set;
-    setId = set.id;
-    expect(set.status).toBe("draft");
-    expect(set.period).toEqual({ id: expect.any(Number), code: "2027-H1", startDate: "2027-01-01", endDate: "2027-06-30", trialRound: true });
-    expect(set.parameters).toEqual(DEFAULT_PARAMETERS);
-    expect(Object.keys(set.variants).sort()).toEqual(["delivery", "quality", "responsiveness", "total"]); // price: OPEN-1
-    expect(set.flagRules).toHaveLength(1);
-    expect(set.flagRules[0]).toMatchObject({ name: "SAP return with no NCF", target: "po_line", action: "mark", active: true });
-    // All vendor groups default to Show and Score on (SPEC 3.3).
-    expect(set.vendorGroups.map((g: { code: string; show: boolean; score: boolean }) => [g.code, g.show, g.score])).toEqual([["G10", true, true], ["G20", true, true]]);
+    expect(r.body.period).toEqual({ id: expect.any(Number), code: "2027-H1", startDate: "2027-01-01", endDate: "2027-06-30", trialRound: true });
     expect((await post({ action: "createPeriod", code: "2027-H1" })).status).toBe(409);
   });
 
@@ -149,13 +150,11 @@ describe.skipIf(!TEST_DATABASE_URL)("settings (/api/settings)", () => {
     expect((await detail(setId)).parameters.weights.delivery).toBe(35);
   });
 
-  it("cannot approve while owner decisions are open, and says what is missing", async () => {
-    const r = await post({ action: "approve", setId }, divHead);
-    expect(r.status).toBe(409);
-    expect(r.body.error).toMatch(/Grade bands.*Working week.*Price formula/);
+  it("lists the owner decisions still open, which block runs (not saving)", async () => {
+    expect((await detail(setId)).missing).toEqual(["Grade bands A to D (SPEC Q-01)", "Working week, Mon-Fri or Mon-Sat (OPEN-2)", "Price formula (OPEN-1)"]);
   });
 
-  it("the evaluator edits the draft: values, formulas, vendor groups and flag rules; each change is audited", async () => {
+  it("the evaluator edits the general settings: values, formulas, vendor groups and flag rules; each change is audited", async () => {
     expect((await post({ action: "saveParameters", setId, parameters: complete() })).status).toBe(200);
     // A variant for another metric is refused.
     expect((await post({ action: "chooseVariant", setId, metric: "price", variantId: await variantId("DELIVERY_ON_TIME_COMPLETE") })).status).toBe(400);
@@ -191,7 +190,7 @@ describe.skipIf(!TEST_DATABASE_URL)("settings (/api/settings)", () => {
     expect((await post({ action: "previewFlagRule", setId, condition: { type: "listed_suppliers", codes: ["VT001"] } }, await signIn(AS.buyer))).status).toBe(403);
   });
 
-  it("a flag rule can be removed from a draft (kept in the database, audited)", async () => {
+  it("a flag rule can be removed (kept in the database, audited)", async () => {
     const r = await post({ action: "saveFlagRule", setId, rule: { name: "Temp", action: "mark", condition: { type: "price_change_over", pct: 30 } } });
     const id = r.body.set.flagRules.find((x: { name: string }) => x.name === "Temp").id;
     const removed = await post({ action: "removeFlagRule", setId, id });
@@ -201,73 +200,48 @@ describe.skipIf(!TEST_DATABASE_URL)("settings (/api/settings)", () => {
     expect((await post({ action: "removeFlagRule", setId, id })).status).toBe(404);
   });
 
-  it("the Div. Head approves; then nothing in the set can change, through the app or the database", async () => {
-    const r = await post({ action: "approve", setId }, divHead);
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body.set).toMatchObject({ status: "approved", approvedBy: expect.any(String) });
-
-    expect((await post({ action: "saveParameters", setId, parameters: complete() })).status).toBe(409);
-    expect((await post({ action: "discardDraft", setId })).status).toBe(409);
-    expect((await post({ action: "approve", setId }, divHead)).status).toBe(409);
-
-    await expect(sql("update setting_set set parameters = '{}' where id = $1", [setId])).rejects.toThrow(/approved/);
-    await expect(sql("update setting_set set status = 'draft' where id = $1", [setId])).rejects.toThrow(/approved/);
-    await expect(sql("update flag_rule set active = true where setting_set_id = $1", [setId])).rejects.toThrow(/approved/);
-    await expect(sql("delete from setting_variant where setting_set_id = $1", [setId])).rejects.toThrow(/approved/);
-    await expect(sql(`insert into vendor_group_setting (setting_set_id, vendor_group_id, created_by, updated_by)
-                      select $1, id, 't', 't' from vendor_group where code = 'G10'`, [setId])).rejects.toThrow(/approved/);
-    const audit = (await sql("select user_email, after from audit_log where action = 'settings.approve'")).rows;
-    expect(audit).toHaveLength(1);
-    expect(audit[0].user_email).toBe(AS.divHead);
-  });
-
-  it("the run snapshot is a plain copy of the approved settings, and only approved settings can be used", async () => {
+  it("a run freezes a copy of the general settings that nothing can change; later edits do not reach it", async () => {
     const db = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+    const client = await db.connect();
     try {
-      const snap = await buildSnapshot(db, setId);
+      const periodId = Number((await sql("select id from period where code = '2027-H1'")).rows[0].id);
+      const who = (await sql("select id, email from app_user where email = $1", [AS.evaluator])).rows[0];
+      await client.query("begin");
+      const frozen = await freezeForRun(client, periodId, { id: Number(who.id), email: who.email });
+      await client.query("commit");
+
+      const snap = await buildSnapshot(db, frozen);
       expect(snap.period.code).toBe("2027-H1");
       expect(snap.period.trialRound).toBe(true);
+      expect(snap.approvedBy).toBe("Dummy Evaluator");
       expect(snap.variants.price).toBe("PRICE_POINTS_DIV_2");
       expect(snap.vendorGroups.find((g) => g.code === "G20")).toEqual({ code: "G20", name: "V. Import Timber", show: true, score: false });
-      // Inactive rules are not copied into a run.
-      expect(snap.flagRules.map((r) => r.name)).toEqual(["SAP return with no NCF"]);
+      expect(snap.flagRules.map((r) => r.name)).toEqual(["SAP return with no NCF"]); // inactive rules are not copied
 
-      // A new draft from it, edited, leaves the snapshot and the approved set as they were.
-      const draft = await post({ action: "newDraft", fromSetId: setId });
-      expect(draft.status).toBe(201);
-      expect(draft.body.set).toMatchObject({ status: "draft", copiedFromId: setId });
-      expect(draft.body.set.flagRules).toHaveLength(2);
+      // The frozen copy refuses changes, through the app and the database.
+      expect((await post({ action: "saveParameters", setId: frozen, parameters: complete() })).status).toBe(409);
+      await expect(sql("update setting_set set parameters = '{}' where id = $1", [frozen])).rejects.toThrow(/approved/);
+      await expect(sql("update flag_rule set active = true where setting_set_id = $1", [frozen])).rejects.toThrow(/approved/);
+      await expect(sql("delete from setting_variant where setting_set_id = $1", [frozen])).rejects.toThrow(/approved/);
+
+      // Editing the general settings leaves the frozen copy as it was.
       const p = complete();
       p.weights = { delivery: 40, quality: 30, price: 20, responsiveness: 10 };
-      expect((await post({ action: "saveParameters", setId: draft.body.set.id, parameters: p })).status).toBe(200);
-      expect((await buildSnapshot(db, setId)).parameters.weights.delivery).toBe(35);
-      expect(snap.parameters.weights.delivery).toBe(35);
-
-      // Only one draft per period.
-      expect((await post({ action: "newDraft", fromSetId: setId })).status).toBe(409);
-      await expect(buildSnapshot(db, draft.body.set.id)).rejects.toThrow(/Only approved/);
-
-      // Discard the draft; a new one can then be made.
-      expect((await post({ action: "discardDraft", setId: draft.body.set.id })).status).toBe(200);
-      expect((await post({ action: "newDraft", fromSetId: setId })).status).toBe(201);
+      expect((await post({ action: "saveParameters", parameters: p })).status).toBe(200);
+      expect((await buildSnapshot(db, frozen)).parameters.weights.delivery).toBe(35);
+      await expect(buildSnapshot(db, setId)).rejects.toThrow(/frozen for a run/);
+      // Only one general set can exist.
+      await expect(sql("insert into setting_set (period_id, created_by, updated_by) values (null, 't', 't')")).rejects.toThrow(/setting_set_one_general/);
     } finally {
+      client.release();
       await db.end();
     }
-  });
-
-  it("a new period copies the latest approved settings", async () => {
-    const r = await post({ action: "createPeriod", code: "2027-H2" }, admin);
-    expect(r.status).toBe(201);
-    expect(r.body.set.copiedFromId).toBe(setId);
-    expect(r.body.set.parameters.gradeBands).toEqual({ A: 90, B: 80, C: 70, D: 60 });
-    expect(r.body.set.period.trialRound).toBe(false);
   });
 
   it("the trial-round switch is changed and audited", async () => {
     const list = await (await GET(req("/api/settings", { cookie: evaluator }))).json();
     const h1 = list.periods.find((p: { code: string }) => p.code === "2027-H1");
-    expect(h1.sets.map((s: { status: string }) => s.status).sort()).toEqual(["approved", "draft"]);
-    expect((await post({ action: "updatePeriod", periodId: h1.id, trialRound: false })).status).toBe(200);
+    expect((await post({ action: "updatePeriod", periodId: h1.id, trialRound: false }, admin)).status).toBe(200);
     const a = (await sql("select before, after from audit_log where action = 'settings.period.update'")).rows[0];
     expect([a.before.trial_round, a.after.trial_round]).toEqual([true, false]);
   });
