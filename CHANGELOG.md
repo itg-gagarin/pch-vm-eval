@@ -2,6 +2,7 @@
 Write each entry in plain words, describing what users will notice.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)
+- Admin can delete a period, with its runs, from Runs and review (the bin next to the period picker; type the period code to confirm). A period with a locked run cannot be deleted.
 - Every list has filters (16 Dec): click the funnel next to a column title. Tick several values, or "Only" for one; numbers and dates take a from / to range. Filters show above the list with "Clear filters". Master data lists have filter buttons above them (vendor group, status, dates…).
 - No list scrolls sideways any more: long text wraps in its cell, and on smaller laptop screens a few secondary columns are hidden.
 - Item names now show next to item codes on Delivery, Quality and Price lines and on the non-standard price list; Price lines also show the item's median price.

@@ -4,7 +4,7 @@
 // GET ?set=ID         one setting set in full (the general one, or a copy frozen for a run)
 // POST { action, ... } changes, each in one transaction with its audit entry (SPEC 3.2: "Setting
 //                     changes are in the audit trail"):
-//   createPeriod, updatePeriod, saveParameters, chooseVariant,
+//   createPeriod, updatePeriod, deletePeriod (Admin), saveParameters, chooseVariant,
 //   setVendorGroup, saveFlagRule, removeFlagRule, previewFlagRule   -> settings.edit (evaluator, Admin)
 //
 // Since 16 Dec 2026 (user request, migration 0011): settings are general, not per period, and
@@ -15,6 +15,7 @@ import { requirePermission, type CurrentUser } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
 import { getPool } from "./_lib/db.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
+import { can } from "./_lib/permissions.js";
 import { CONDITION_TARGET, checkFlagRule, isListed, type Condition } from "./_lib/settings/flags.js";
 import { FORMULA_METRICS, checkParameters, type FormulaMetric } from "./_lib/settings/parameters.js";
 import { generalSetId, loadSet } from "./_lib/settings/store.js";
@@ -99,6 +100,35 @@ const ACTIONS: Record<string, Action> = {
       await writeAudit(client, user, { action: "settings.period.update", entity: "period", entityId: periodId, before, after });
     });
     return json({ ok: true });
+  },
+
+  /**
+   * Delete a period (user request 16 Dec 2026: "where can I delete it"). Admin only, signed in.
+   * Soft delete (CLAUDE.md section 6): the period and its runs get deleted_at and leave every list;
+   * nothing is erased, and the audit trail keeps what was removed. A locked run never changes, so
+   * a period with one is refused. The person types the period code to confirm.
+   */
+  async deletePeriod(user, body) {
+    if (!can(user.role, "users.manage") || user.apiKeyId !== undefined) throw new HttpError(403, "Only the Admin, signed in, can delete a period.");
+    const periodId = toId(body.periodId, "periodId");
+    const removed = await inTransaction(async (client) => {
+      const p = (await client.query("select id, code, trial_round from period where id = $1 and deleted_at is null for update", [periodId])).rows[0];
+      if (!p) throw new HttpError(404, "This period does not exist.");
+      if (String(body.confirm ?? "").trim().toUpperCase() !== p.code) throw new HttpError(400, `Type ${p.code} to confirm.`);
+      const runs = (await client.query(
+        "select id, version, status from score_run where period_id = $1 and deleted_at is null order by version", [periodId],
+      )).rows;
+      const locked = runs.filter((r) => r.status === "locked");
+      if (locked.length) {
+        throw new HttpError(409, `${p.code} has ${locked.length === 1 ? "an approved and locked run" : `${locked.length} approved and locked runs`} (version ${locked.map((r) => r.version).join(", ")}). A locked run never changes, so the period stays.`);
+      }
+      await client.query("update score_run set deleted_at = now(), updated_by = $2 where period_id = $1 and deleted_at is null", [periodId, user.email]);
+      await client.query("update period set deleted_at = now(), updated_by = $2 where id = $1", [periodId, user.email]);
+      const after = { runsDeleted: runs.map((r) => ({ id: Number(r.id), version: r.version, status: r.status })) };
+      await writeAudit(client, user, { action: "settings.period.delete", entity: "period", entityId: periodId, before: p, after });
+      return { code: p.code as string, runs: runs.length };
+    });
+    return json({ ok: true, ...removed });
   },
 
   async saveParameters(user, body) {

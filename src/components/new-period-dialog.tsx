@@ -1,7 +1,7 @@
 // New period (user request 16 Dec 2026: "where can we do new period"): lives on Runs and review.
 // A period only holds runs; the settings are general, so nothing else has to be set up.
 import { useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -48,6 +48,40 @@ export function NewPeriodDialog({ initial, busy, error, onClose, onCreate }: {
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button disabled={busy || !code.trim()} onClick={() => onCreate(code.trim(), trial)}><Plus /> Create</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Delete a period (user request 16 Dec 2026), Admin only. Says what goes with it, and asks for the
+ * period code to be typed, so a period is never deleted by a slip of the mouse.
+ */
+export function DeletePeriodDialog({ code, runs, busy, error, onClose, onDelete }: {
+  code: string; runs: number; busy: boolean; error?: string; onClose: () => void; onDelete: (confirm: string) => void;
+}) {
+  const [typed, setTyped] = useState("");
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Delete period {code}</DialogTitle>
+          <DialogDescription>
+            {runs === 0
+              ? "The period has no run. It leaves the period list."
+              : `The period and its ${runs === 1 ? "run" : `${runs} runs`} leave every list, report and the Dashboard. Nothing is erased: the audit trail records what was removed.`}
+            {" "}A period with an approved and locked run cannot be deleted.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-1.5">
+          <Label htmlFor="dp-code">Type {code} to confirm</Label>
+          <Input id="dp-code" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={code} autoComplete="off" />
+          {error && <p className="text-sm text-destructive">{error}</p>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" disabled={busy || typed.trim().toUpperCase() !== code} onClick={() => onDelete(typed.trim())}><Trash2 /> Delete period</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -8,11 +8,11 @@
 // Slice 8: the evaluator submits; the Div. Head approves and locks, or sends back with a note.
 // Each supplier opens its own page (#/runs/<run>/supplier/<supplier>).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Ban, Check, Download, Flag, Loader2, Lock, MessageSquarePlus, Play, Plus, RotateCcw, Send, TriangleAlert, Undo2, UserRoundCog } from "lucide-react";
+import { Ban, Check, Download, Flag, Loader2, Lock, MessageSquarePlus, Play, Plus, RotateCcw, Send, Trash2, TriangleAlert, Undo2, UserRoundCog } from "lucide-react";
 import { api } from "../api";
 import { APPROVAL_FLOW, can, type Role } from "../../api/_lib/permissions";
 import { PillTab, PillTabsList } from "@/components/pill-tabs";
-import { NewPeriodDialog, nextPeriodCode } from "@/components/new-period-dialog";
+import { DeletePeriodDialog, NewPeriodDialog, nextPeriodCode } from "@/components/new-period-dialog";
 import { PchReport } from "./ReportsScreen";
 import { Message, PageHeader, num, when } from "@/components/page";
 import { Legend } from "@/components/legend";
@@ -68,6 +68,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   const [nonStandard, setNonStandard] = useState<PriceLine[] | null>(null);
   const [newPeriod, setNewPeriod] = useState<string | null>(null);
   const [periodError, setPeriodError] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   async function loadList(select?: number) {
     const r = await api<{ runs: RunListItem[]; periods: PeriodItem[] }>("/api/runs");
@@ -183,10 +184,31 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
                 ))}
               </SelectContent>
             </Select>
+            {/* Admin only: delete the chosen period (and its runs), after typing its code. */}
+            {can(role, "users.manage") && (
+              <Button variant="outline" size="icon-lg" className="bg-card text-destructive hover:text-destructive" disabled={busy || !periodChoice}
+                aria-label={`Delete period ${periodChoice?.code ?? ""}`} title={periodChoice ? `Delete period ${periodChoice.code}` : "Choose a period"}
+                onClick={() => { setPeriodError(""); setDeleting(true); }}><Trash2 /></Button>
+            )}
             <Button size="lg" className="px-4" disabled={busy || !periodChoice} onClick={() => void startRun()}><Play /> {busy ? "Running…" : "Run"}</Button>
           </>
         )}
       />
+      {deleting && periodChoice && (
+        <DeletePeriodDialog code={periodChoice.code} runs={runs.filter((r) => r.periodId === periodChoice.id).length} busy={busy} error={periodError}
+          onClose={() => setDeleting(false)}
+          onDelete={async (confirm) => {
+            setBusy(true); setPeriodError("");
+            try {
+              const r = await api<{ code: string; runs: number }>("/api/settings", { method: "POST", body: { action: "deletePeriod", periodId: periodChoice.id, confirm } });
+              setDeleting(false);
+              setPeriodId("");
+              if (detail && runs.some((x) => x.id === detail.run.id && x.periodId === periodChoice.id)) setRunId(null);
+              await loadList();
+              setNotice(`Period ${r.code} deleted${r.runs ? `, with its ${r.runs === 1 ? "run" : `${r.runs} runs`}` : ""}.`);
+            } catch (e) { setPeriodError((e as Error).message); } finally { setBusy(false); }
+          }} />
+      )}
       {newPeriod !== null && (
         <NewPeriodDialog initial={newPeriod} busy={busy} error={periodError} onClose={() => setNewPeriod(null)}
           onCreate={async (code, trialRound) => {
