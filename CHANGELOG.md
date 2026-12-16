@@ -2,6 +2,7 @@
 Write each entry in plain words, describing what users will notice.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)
+- Runs and review is simpler: the run sits on one slim row with an AND / OR switch that shows what each gives; details, the score chart and Void are under "⋯". The results table now starts near the top.
 - **New period now asks for the first and last day** (half-years and the full year are one click). The period picker shows each period's dates.
 - Runs and review now says what data is loaded for the chosen period, and warns when no PO dated in it is loaded yet (that is why 2026-H2 came out empty: the POs loaded end on 30 June 2026).
 - The Admin can **void** a run (with a reason) that should not count; it disappears from lists and reports but stays in the audit trail. A period can be deleted once its final runs are voided.

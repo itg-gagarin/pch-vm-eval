@@ -8,7 +8,7 @@
 // Slice 8: the evaluator submits; the Div. Head approves and locks, or sends back with a note.
 // Each supplier opens its own page (#/runs/<run>/supplier/<supplier>).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Ban, Check, Download, Flag, Loader2, Lock, MessageSquarePlus, Play, Plus, RotateCcw, Send, Trash2, TriangleAlert, Undo2, UserRoundCog } from "lucide-react";
+import { Ban, ChartColumn, Check, Download, Ellipsis, Flag, Loader2, Lock, MessageSquarePlus, Play, Plus, RotateCcw, Send, Trash2, TriangleAlert, Undo2, UserRoundCog } from "lucide-react";
 import { api } from "../api";
 import { APPROVAL_FLOW, can, type Role } from "../../api/_lib/permissions";
 import { PillTab, PillTabsList } from "@/components/pill-tabs";
@@ -20,6 +20,7 @@ import { DataTable, type Column } from "@/components/data-table";
 import { GRADE_TONE, GradePill, Pill, ScorePill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
 import { ReasonDialog } from "@/components/reason-dialog";
 import { StepBar, Why, type ReviewCounts } from "@/components/workflow";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -72,6 +73,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   const [deleting, setDeleting] = useState(false);
   const [finalising, setFinalising] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [showSpread, setShowSpread] = useState(false);
   const [coverage, setCoverage] = useState<Coverage | null>(null);
 
   async function loadList(select?: number) {
@@ -84,6 +86,12 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
     setRunId((cur) => select ?? (cur !== null && r.runs.some((x) => x.id === cur) ? cur : r.runs[0]?.id ?? null));
   }
   useEffect(() => { loadList().catch((e) => setError(e.message)); }, []);
+  // A success message goes away by itself, so it does not push the table down for long.
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(""), 6000);
+    return () => clearTimeout(t);
+  }, [notice]);
   // What data is loaded for the chosen period's dates (user request 16 Dec 2026: "why is it not showing anything").
   useEffect(() => {
     setCoverage(null);
@@ -182,7 +190,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
     <>
       <PageHeader
         title="Runs and review"
-        description="A run scores one period with the general settings (Settings), and keeps a copy of them. Scope decides which suppliers get a score: PO value and receipt lines, combined with AND or OR. Run again after loading new data: each run is a new version."
+        description="Choose a period and press Run. Each run is a new version; finalise the one that counts."
         actions={mayRun && (
           <>
             <Button variant="outline" size="lg" className="bg-card px-4" onClick={() => { setPeriodError(""); setNewPeriod(nextPeriodCode(periods.map((p) => p.code))); }}><Plus /> New period</Button>
@@ -265,7 +273,8 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
       )}
       <Message kind="error">{error}</Message>
       <Message kind="success">{notice}</Message>
-      {mayRun && periodChoice && coverage && <CoverageLine period={periodChoice} c={coverage} />}
+      {/* Only when something is wrong: no PO loaded for the chosen period (else the screen stays quiet). */}
+      {mayRun && periodChoice && coverage && coverage.pos === 0 && <CoverageLine period={periodChoice} c={coverage} />}
       {voiding && detail && (
         <ReasonDialog open onOpenChange={(v) => { if (!v) setVoiding(false); }}
           title={`Void ${detail.run.period} · version ${detail.run.version}`} confirm="Void the run" label="Why is this run voided?"
@@ -287,89 +296,57 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
           </CardHeader>
         </Card>
       ) : (
-        <Card>
-          <CardContent className="flex flex-wrap items-center gap-x-8 gap-y-4">
-            <Select value={runId === null ? "" : String(runId)} onValueChange={(v) => setRunId(Number(v))}>
-              <SelectTrigger aria-label="Run" className="w-64"><SelectValue placeholder="Choose a run" /></SelectTrigger>
-              <SelectContent>
-                {runs.map((r) => (
-                  <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "draft" ? "Draft" : r.status === "locked" ? (APPROVAL_FLOW ? "Locked" : "Final") : "Submitted"}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {detail && (
-              <>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border bg-card px-3 py-2">
+          <Select value={runId === null ? "" : String(runId)} onValueChange={(v) => setRunId(Number(v))}>
+            <SelectTrigger aria-label="Run" className="w-60 border-0 bg-transparent px-1 font-medium shadow-none"><SelectValue placeholder="Choose a run" /></SelectTrigger>
+            <SelectContent>
+              {runs.map((r) => (
+                <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "draft" ? "Draft" : r.status === "locked" ? (APPROVAL_FLOW ? "Locked" : "Final") : "Submitted"}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {detail && (
+            <>
+              <span title={`Run by ${detail.run.createdBy}, ${when(detail.run.createdAt)}. Settings copied when the run started (#${detail.run.settingSetId})${detail.run.trialRound ? "; trial round" : ""}.`}>
                 <RunStatusPill status={detail.run.status} />
+              </span>
+              <ScopeToggle detail={detail} why={ruleWhy} busy={ruleBusy} onPick={(r) => void setRule(r)} />
+              <div className="ml-auto flex items-center gap-1">
                 {/* Approval off (Q-41): the Div. Head or Admin finalise a draft run in one step. */}
                 {!APPROVAL_FLOW && detail.run.status === "draft" && can(role, "runs.approve") && (
                   <Button size="sm" onClick={() => setFinalising(true)}><Lock /> Finalise</Button>
                 )}
-                {/* Admin: void a run that should not count (16 Dec 2026), e.g. finalised before its data was loaded. */}
-                {can(role, "users.manage") && (
-                  <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setVoiding(true)}><Ban /> Void</Button>
-                )}
-                <div className="text-sm leading-relaxed">
-                  <div>Run by <span className="font-medium">{detail.run.createdBy}</span>, {when(detail.run.createdAt)}</div>
-                  <div className="text-muted-foreground">
-                    Settings copied when the run started (#{detail.run.settingSetId}){detail.run.trialRound ? " · trial round" : ""}
-                  </div>
-                </div>
-                <div className="ml-auto flex flex-col items-end gap-1">
-                  <div className="flex items-center gap-3">
-                    <span className="text-sm text-muted-foreground" id="rule-label">Scope rule</span>
-                    <div className="inline-flex rounded-lg border bg-muted p-0.5" role="group" aria-labelledby="rule-label" title={ruleWhy || undefined}>
-                      {(["AND", "OR"] as const).map((r) => (
-                        <Button key={r} size="sm" variant={detail.run.scopeRule === r ? "default" : "ghost"} aria-pressed={detail.run.scopeRule === r}
-                          disabled={!!ruleWhy || ruleBusy !== null} onClick={() => void setRule(r)} className="w-16">
-                          {ruleBusy === r ? <Loader2 className="animate-spin" /> : r}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                  <Why>{ruleWhy}</Why>
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="icon-sm" variant="ghost" aria-label="More about this run"><Ellipsis /></Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-72">
+                    <DropdownMenuLabel className="font-normal">
+                      <span className="block text-xs text-muted-foreground">Run by</span>
+                      <span className="block">{detail.run.createdBy}, {when(detail.run.createdAt)}</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">Settings copied when the run started (#{detail.run.settingSetId}){detail.run.trialRound ? " · trial round" : ""}</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">PO value covered is measured against {rp(detail.comparison.totalPoValue)}: IDR POs dated in {detail.run.period}, of suppliers in vendor groups with Score on.
+                        {detail.hiddenSuppliers > 0 && ` ${detail.hiddenSuppliers} suppliers of groups with Show off are counted but not listed.`}</span>
+                    </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => setShowSpread((v) => !v)}><ChartColumn /> {showSpread ? "Hide" : "Show"} the score chart</DropdownMenuItem>
+                    {/* Admin: void a run that should not count (16 Dec 2026), e.g. finalised before its data was loaded. */}
+                    {can(role, "users.manage") && (
+                      <DropdownMenuItem variant="destructive" onSelect={() => setVoiding(true)}><Ban /> Void this run…</DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       {detail && (
         <>
           {APPROVAL_FLOW && <Workflow detail={detail} role={role} onDone={reload} onError={setError} actAs={actAs} />}
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            {(["AND", "OR"] as const).map((r) => {
-              const side = r === "AND" ? detail.comparison.and : detail.comparison.or;
-              const chosen = detail.run.scopeRule === r;
-              const s = detail.run.settings.scope;
-              const tests = [s.poValue.on && `PO value ≥ ${rp(s.poValue.minIdr)}`, s.grpoLines.on && `receipt lines ≥ ${s.grpoLines.min}`].filter(Boolean);
-              return (
-                <Card key={r} className={chosen ? "ring-2 ring-primary" : ""} data-rule={r}>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      {r === "AND" ? "AND: both tests" : "OR: either test"}
-                      {chosen && <Pill tone="good">Used for this run</Pill>}
-                    </CardTitle>
-                    <CardDescription>{tests.join(r === "AND" ? " and " : " or ")}</CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="grid grid-cols-2 gap-4">
-                      <Stat label="Suppliers in scope" value={num(side.suppliers)} />
-                      <Stat label="PO value covered" value={side.poValuePct === null ? "–" : `${side.poValuePct.toLocaleString("id-ID")}%`} sub={rp(side.poValue)} />
-                    </div>
-                    <GradeCounts rows={detail.suppliers.filter((x) => (r === "AND" ? x.inAnd : x.inOr))} />
-                  </CardContent>
-                </Card>
-              );
-            })}
-          </div>
-          <p className="-mt-2 text-sm text-muted-foreground">
-            PO value covered is measured against {rp(detail.comparison.totalPoValue)}: IDR POs dated in {detail.run.period}, of suppliers in vendor groups with Score on.
-            {detail.hiddenSuppliers > 0 && ` ${detail.hiddenSuppliers} suppliers of groups with Show off are counted but not listed.`}
-          </p>
-
-          <ScoreSpread rows={lists.inScope} settings={detail.run.settings} rule={detail.run.scopeRule} />
+          {showSpread && <ScoreSpread rows={lists.inScope} settings={detail.run.settings} rule={detail.run.scopeRule} />}
 
           <Tabs value={tab} onValueChange={setTab} className="gap-4">
             <PillTabsList>
@@ -384,7 +361,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
             </PillTabsList>
             <TabsContent value="report">
               {/* key: the report reloads after a review change (scores, flags) or a new run */}
-              <PchReport key={`${detail.run.id}-${detail.run.scopeRule}-${detail.review.openFlags}-${detail.review.exclusions}-${detail.review.realPriceChanges}`} runId={detail.run.id} base="runs" />
+              <PchReport embedded key={`${detail.run.id}-${detail.run.scopeRule}-${detail.review.openFlags}-${detail.review.exclusions}-${detail.review.realPriceChanges}`} runId={detail.run.id} base="runs" />
             </TabsContent>
             <TabsContent value="in">
               <SupplierTable rows={lists.inScope} detail={detail} onOpen={go} empty="No supplier is in scope under this rule."
@@ -457,15 +434,6 @@ function Section({ title, description, children }: { title: string; description:
   );
 }
 
-function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <div className="space-y-1">
-      <div className="text-sm text-muted-foreground">{label}</div>
-      <div className="nums text-2xl font-semibold tracking-tight">{value}</div>
-      {sub && <div className="nums text-xs text-muted-foreground">{sub}</div>}
-    </div>
-  );
-}
 
 /** How each score spreads over the suppliers in scope: good / watch / poor / n/a, as one stacked bar per score. */
 function ScoreSpread({ rows, settings, rule }: { rows: SupplierRow[]; settings: RunSettings; rule: Rule }) {
@@ -916,23 +884,39 @@ function dateRange(start: string, end: string): string {
 }
 const day = (d: string | null) => (d ? dateRange(d, d).split(" – ")[1] : "none");
 
-/** What is loaded for the chosen period's dates, so an empty run is explained before it is made. */
+/** Shown only when no PO dated in the chosen period is loaded: a run now would put nobody in scope under AND. */
 function CoverageLine({ period, c }: { period: PeriodItem; c: Coverage }) {
-  const noPo = c.pos === 0;
   return (
-    <div className={`flex items-start gap-2 rounded-lg border px-4 py-3 text-sm ${noPo ? "border-tone-warn-border bg-tone-warn-bg text-tone-warn" : "bg-card"}`}>
-      {noPo ? <TriangleAlert className="mt-0.5 size-4 shrink-0" /> : <Check className="mt-0.5 size-4 shrink-0 text-tone-good" />}
-      <div className="space-y-0.5">
-        <div>
-          Period to run: <span className="font-medium">{period.code}</span> counts data dated <span className="font-medium">{dateRange(period.startDate, period.endDate)}</span>.
-          {" "}Loaded for these dates: <span className="font-medium">{num(c.pos)}</span> PO{c.pos === 1 ? "" : "s"}, <span className="font-medium">{num(c.receipts)}</span> receipt{c.receipts === 1 ? "" : "s"}, <span className="font-medium">{num(c.ncfs)}</span> NCF{c.ncfs === 1 ? "" : "s"}.
-        </div>
-        <div className={noPo ? "" : "text-muted-foreground"}>
-          {noPo
-            ? <>No PO dated in this period is loaded yet (newest PO loaded: {day(c.latestPo)}), so PO value is Rp 0 and the AND rule puts no supplier in scope. Load the period's PO lines first (Master data → Upload and preview or Data sources), then run.</>
-            : <>Newest loaded: PO {day(c.latestPo)}, receipt {day(c.latestReceipt)}. Data loaded after a run does not change it: run again for a new version, and finalise once the period's data is complete.</>}
-        </div>
-      </div>
+    <div className="flex items-center gap-2 rounded-lg border border-tone-warn-border bg-tone-warn-bg px-3 py-2 text-sm text-tone-warn"
+      title={`Loaded for ${dateRange(period.startDate, period.endDate)}: ${num(c.pos)} POs, ${num(c.receipts)} receipts, ${num(c.ncfs)} NCFs. Newest PO loaded: ${day(c.latestPo)}. Load the period's PO lines first (Master data), then run.`}>
+      <TriangleAlert className="size-4 shrink-0" />
+      <span><span className="font-medium">{period.code}</span> ({dateRange(period.startDate, period.endDate)}): no PO dated in it is loaded yet (newest PO: {day(c.latestPo)}), so a run would put no supplier in scope under AND.</span>
+    </div>
+  );
+}
+
+/**
+ * AND / OR as one switch that also shows what each gives (user request 16 Dec 2026: "more simple,
+ * I want to see the table"). Replaces the two large cards; the tests are in the hover text.
+ */
+function ScopeToggle({ detail, why, busy, onPick }: { detail: RunDetail; why: string; busy: Rule | null; onPick: (r: Rule) => void }) {
+  const s = detail.run.settings.scope;
+  const tests = [s.poValue.on && `PO value ≥ ${rp(s.poValue.minIdr)}`, s.grpoLines.on && `receipt lines ≥ ${s.grpoLines.min}`].filter(Boolean);
+  return (
+    <div className="inline-flex rounded-lg border bg-muted p-0.5" role="group" aria-label="Scope rule">
+      {(["AND", "OR"] as const).map((r) => {
+        const side = r === "AND" ? detail.comparison.and : detail.comparison.or;
+        const chosen = detail.run.scopeRule === r;
+        const pct = side.poValuePct === null ? "–" : `${side.poValuePct.toLocaleString("id-ID")}%`;
+        return (
+          <Button key={r} size="sm" variant={chosen ? "default" : "ghost"} aria-pressed={chosen} disabled={!!why || busy !== null} onClick={() => onPick(r)}
+            className="h-auto gap-1.5 px-2.5 py-1 disabled:opacity-100"
+            title={`${r === "AND" ? "Both tests" : "Either test"}: ${tests.join(r === "AND" ? " and " : " or ")}. ${num(side.suppliers)} suppliers in scope, ${pct} of the PO value (${rp(side.poValue)}).${why ? ` ${why}` : ""}`}>
+            {busy === r ? <Loader2 className="animate-spin" /> : <span className="font-semibold">{r}</span>}
+            <span className={`text-xs font-normal ${chosen ? "opacity-90" : "text-muted-foreground"}`}>{num(side.suppliers)} suppliers · {pct}</span>
+          </Button>
+        );
+      })}
     </div>
   );
 }

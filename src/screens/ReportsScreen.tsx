@@ -78,7 +78,8 @@ export function ReportsScreen({ initialRunId }: { initialRunId: number | null })
  * The table is sized to fit the page width without scrolling sideways: total and grade share one
  * column, and long names are cut with the full text on hover.
  */
-export function PchReport({ runId, base }: { runId: number; base: "runs" | "reports" }) {
+/** embedded: inside Runs and review, which already names the run, so no title line. */
+export function PchReport({ runId, base, embedded = false }: { runId: number; base: "runs" | "reports"; embedded?: boolean }) {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [group, setGroup] = useState(ALL);
@@ -113,7 +114,7 @@ export function PchReport({ runId, base }: { runId: number; base: "runs" | "repo
   const open = (r: ReportRow) => supplierHref(report.run.id, r.supplierId, base);
   return (
         <Card>
-          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
+          {!embedded && <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5">
               <CardTitle className="flex flex-wrap items-center gap-2">{report.run.period} · version {report.run.version} <RunStatusPill status={report.run.status} /></CardTitle>
               <CardDescription>
@@ -123,7 +124,7 @@ export function PchReport({ runId, base }: { runId: number; base: "runs" | "repo
               </CardDescription>
             </div>
             <Button variant="outline" className="bg-card" onClick={download} disabled={rows.length === 0}><Download /> Download for Excel</Button>
-          </CardHeader>
+          </CardHeader>}
           <CardContent>
             <DataTable dense rows={rows} shownRows={shown} rowKey={(r) => r.supplierId} label="PCH report" pageSize={20} maxHeight="44rem"
               search={(r) => `${r.vendorCode} ${r.name} ${r.topItem?.itemCode ?? ""} ${r.topItem?.description ?? ""}`} searchPlaceholder="Search supplier or item"
@@ -133,6 +134,7 @@ export function PchReport({ runId, base }: { runId: number; base: "runs" | "repo
                 <Filter label="Vendor group" value={group} onChange={setGroup} options={groups.map(([code, name]) => [code, name])} width="w-56" />
                 <Filter label="Local / Import" value={country} onChange={setCountry} options={[["Local", "Local"], ["Import", "Import"]]} width="w-44" />
                 <Filter label="Grade" value={grade} onChange={setGrade} options={GRADES.map((g) => [g, g === "none" ? "No grade" : `Grade ${g}`])} width="w-32" />
+                {embedded && <Button variant="outline" className="bg-card" onClick={download} disabled={rows.length === 0} title="Download for Excel"><Download /> Excel</Button>}
               </>}
               columns={[
                 { id: "rank", header: "#", align: "right", sort: (r) => r.rank, cell: (r) => <span className="nums font-medium">{r.rank ?? "–"}</span> },
