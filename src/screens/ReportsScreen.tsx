@@ -4,13 +4,16 @@
 //   * #/reports          the latest run this role may see (the locked one first)
 //   * #/reports/<run>    that run's report
 // The table: suppliers in scope ranked by total, with the largest-value item, the four scores,
-// grade, action and flags. Filters by vendor group, Local / Import and grade; "Download for Excel"
-// saves the filtered rows as a CSV file. A row opens the supplier's scorecard.
+// grade, action and flags. Filters by vendor group, Local / Import and grade, each one or several
+// values (17 Dec 2026); saved views keep them with the table's own search, sort and filters.
+// "Download for Excel" saves the filtered rows as a CSV file. A row opens the supplier's scorecard.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, FileSpreadsheet, Flag } from "lucide-react";
+import { ChevronDown, Download, FileSpreadsheet, Flag } from "lucide-react";
 import { api } from "../api";
 import { Message, PageHeader, when } from "@/components/page";
-import { DataTable } from "@/components/data-table";
+import { DataTable, ValuesPanel } from "@/components/data-table";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { Legend } from "@/components/legend";
 import { GradePill, Pill, ScorePill, type GradeBands } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -32,8 +35,10 @@ interface Report {
   rows: ReportRow[];
 }
 
-const ALL = "all";
-const GRADES = ["A", "B", "C", "D", "E", "none"] as const;
+const NO_GRADE = "No grade";
+const GRADES = ["A", "B", "C", "D", "E", NO_GRADE];
+const COUNTRIES = ["Local", "Import"];
+const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 export function ReportsScreen({ initialRunId }: { initialRunId: number | null }) {
   const [runs, setRuns] = useState<RunListItem[] | null>(null);
@@ -82,17 +87,27 @@ export function ReportsScreen({ initialRunId }: { initialRunId: number | null })
 export function PchReport({ runId, base, embedded = false }: { runId: number; base: "runs" | "reports"; embedded?: boolean }) {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
-  const [group, setGroup] = useState(ALL);
-  const [country, setCountry] = useState(ALL);
-  const [grade, setGrade] = useState(ALL);
+  // Toolbar filters: several values each ("any of these"); none picked = all. Vendor groups go by
+  // name, so a saved view still works once the SAP group codes replace the interim ones.
+  const [groups, setGroups] = useState<string[]>([]);
+  const [countries, setCountries] = useState<string[]>([]);
+  const [grades, setGrades] = useState<string[]>([]);
   useEffect(() => {
     api<Report>(`/api/runs?run=${runId}&report=pch`).then(setReport).catch((e) => setError(e.message));
   }, [runId]);
-  const rows = useMemo(() => (report?.rows ?? []).filter((r) =>
-    (group === ALL || r.groupCode === group) &&
-    (country === ALL || r.countryType === country) &&
-    (grade === ALL || (grade === "none" ? r.grade === null : r.grade === grade))), [report, group, country, grade]);
-  const groups = useMemo(() => [...new Map((report?.rows ?? []).map((r) => [r.groupCode, r.groupName])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [report]);
+  const pass = (r: ReportRow, skip?: "group" | "country" | "grade") =>
+    (skip === "group" || groups.length === 0 || groups.includes(r.groupName)) &&
+    (skip === "country" || countries.length === 0 || countries.includes(r.countryType ?? "")) &&
+    (skip === "grade" || grades.length === 0 || grades.includes(r.grade ?? NO_GRADE));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const rows = useMemo(() => (report?.rows ?? []).filter((r) => pass(r)), [report, groups, countries, grades]);
+  /** Each value with how many rows carry it, given the other two toolbar filters. */
+  const options = (skip: "group" | "country" | "grade", key: (r: ReportRow) => string, fixed: string[] = []): [string, number][] => {
+    const count = new Map<string, number>(fixed.map((v) => [v, 0]));
+    for (const r of report?.rows ?? []) if (pass(r, skip)) count.set(key(r), (count.get(key(r)) ?? 0) + 1);
+    const out = [...count.entries()];
+    return fixed.length ? out : out.sort((a, b) => a[0].localeCompare(b[0]));
+  };
 
   // The download takes the rows the table shows: the filters above plus any column filter or search.
   const shown = useRef<ReportRow[] | null>(null);
@@ -127,13 +142,18 @@ export function PchReport({ runId, base, embedded = false }: { runId: number; ba
           </CardHeader>}
           <CardContent>
             <DataTable dense rows={rows} shownRows={shown} rowKey={(r) => r.supplierId} label="PCH report" pageSize={20} maxHeight="44rem"
+              views={{
+                screen: "pch-report",
+                extra: { groups, countries, grades },
+                onExtra: (x) => { setGroups(list(x.groups)); setCountries(list(x.countries)); setGrades(list(x.grades)); },
+              }}
               search={(r) => `${r.vendorCode} ${r.name} ${r.topItem?.itemCode ?? ""} ${r.topItem?.description ?? ""}`} searchPlaceholder="Search supplier or item"
               empty="No supplier matches these filters."
               onRowClick={(r) => { window.location.hash = open(r); }}
               toolbar={<>
-                <Filter label="Vendor group" value={group} onChange={setGroup} options={groups.map(([code, name]) => [code, name])} width="w-56" />
-                <Filter label="Local / Import" value={country} onChange={setCountry} options={[["Local", "Local"], ["Import", "Import"]]} width="w-44" />
-                <Filter label="Grade" value={grade} onChange={setGrade} options={GRADES.map((g) => [g, g === "none" ? "No grade" : `Grade ${g}`])} width="w-32" />
+                <MultiFilter label="Vendor group" picked={groups} onChange={setGroups} options={options("group", (r) => r.groupName)} />
+                <MultiFilter label="Local / Import" picked={countries} onChange={setCountries} options={options("country", (r) => r.countryType ?? "", COUNTRIES)} />
+                <MultiFilter label="Grade" picked={grades} onChange={setGrades} options={options("grade", (r) => r.grade ?? NO_GRADE, GRADES)} />
                 {embedded && <Button variant="outline" className="bg-card" onClick={download} disabled={rows.length === 0} title="Download for Excel"><Download /> Excel</Button>}
               </>}
               columns={[
@@ -175,14 +195,27 @@ export function PchReport({ runId, base, embedded = false }: { runId: number; ba
   );
 }
 
-function Filter({ label, value, onChange, options, width }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][]; width: string }) {
+/**
+ * A toolbar filter that takes one value or several (17 Dec 2026): the button names what is picked,
+ * the panel lists every value with how many suppliers carry it ("Only" picks just one).
+ */
+function MultiFilter({ label, picked, onChange, options }: {
+  label: string; picked: string[]; onChange: (v: string[]) => void; options: [string, number][];
+}) {
+  const text = picked.length === 0 ? "all" : picked.length === 1 ? picked[0].replace(/^V\. /, "") : `${picked.length} picked`;
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger size="sm" className={`h-8 bg-card ${width}`} aria-label={label}><SelectValue /></SelectTrigger>
-      <SelectContent>
-        <SelectItem value={ALL}>{label}: all</SelectItem>
-        {options.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
-      </SelectContent>
-    </Select>
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm" aria-label={`${label}: ${picked.length === 0 ? "all" : picked.join(", ")}`}
+          className={cn("h-8 max-w-60 justify-between gap-1.5 bg-card font-normal", picked.length > 0 && "border-primary text-primary")}>
+          <span className="truncate"><span className={picked.length > 0 ? "" : "text-muted-foreground"}>{label}:</span> {text}</span>
+          <ChevronDown className="opacity-50" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-64 p-0" align="end">
+        <div className="border-b px-3 py-2 text-xs font-medium">{label}: tick one or several</div>
+        <ValuesPanel options={options} picked={picked} onChange={onChange} />
+      </PopoverContent>
+    </Popover>
   );
 }

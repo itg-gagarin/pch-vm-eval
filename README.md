@@ -43,6 +43,10 @@ Open http://localhost:5173 and sign in with a dummy user (one per role). The men
 
 **Periods** have any first and last day (New period on Runs and review); the dates decide which POs, receipts and NCFs a run counts. The Runs screen shows what is loaded for the chosen period. The Admin can void a run (with a reason); a period with final runs can be deleted once they are voided.
 
+**Saved views** (17 Dec 2026): a table gets a "Views" chip row with `views={{ screen: "<name>" }}` on `DataTable` (`src/components/saved-views.tsx`); a table with its own toolbar filters passes them as `extra` / `onExtra` so a view keeps them too (see the PCH report). Views are stored per person in `saved_view` through `api/views.ts`. The app now has 10 API functions; Vercel's Hobby plan allows 12.
+
+**MRReg** (17 Dec 2026): upload template "MRReg lines" (`mrreg`), Master data → MRReg. Kept and shown only; not used in scores (SPEC Q-43).
+
 **Receiving data with an API key** (the app receives data from the NCF platform, n8n, an SAP export job): Admin makes a key under Master data → Data sources → "Other way round". While production is behind Vercel Authentication, outside systems cannot reach it. It is shown once; store it in the sending system's secret settings, never in code or chat. The system sends `POST /api/uploads` with the header `Authorization: Bearer <key>` and a JSON body: `{ "action": "ncfSync", "records": [...] }` for NCF records, or `{ "action": "preview", "dataType": "po", "fileName": "po.csv", "content": "<CSV text>" }` then `{ "action": "save", "batchId": <id> }` for SAP CSV data. A key can only send data; revoke it in the same tab.
 
 Checks, the same ones the CI runs on every pull request:

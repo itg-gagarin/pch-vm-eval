@@ -62,7 +62,7 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
     ],
   },
   groups: {
-    label: "Vendor groups", help: "SAP vendor groups. Import or Local comes from the group name. Show and Score switches are under Settings, Vendor groups.",
+    label: "Vendor groups", help: "SAP vendor groups. Import or Local comes from the group name. Show and Score switches are under Settings, Vendor groups. Until the SAP group codes are loaded, a group's code is its SAP name (the prototype had names only; 17 Dec 2026).",
     cols: [
       { header: "Code", cell: (r) => mono(r.code) },
       { header: "Name", cell: (r) => String(r.name) },
@@ -84,6 +84,23 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
       { header: "Status", value: (r) => String(r.docStatus), cell: (r) => <Pill tone={r.docStatus === "Closed" ? "good" : r.docStatus === "Cancelled" ? "neutral" : "info"}>{String(r.docStatus)}</Pill> },
     ],
   },
+  mrreg: {
+    label: "MRReg", group: true, help: "Material receipt registrations (goods registered on arrival, before the GRPO), newest first. Open = registered quantity not yet received by a GRPO. Not used in the scores yet (SPEC Q-43).",
+    cols: [
+      { header: "MRReg / line · date", value: (r) => String(r.mrregDate ?? ""), cell: (r) => <span className="leading-tight"><span className="block">{mono(`${r.mrregNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.mrregDate)}</span></span> },
+      { header: "Supplier", cell: supplierLink },
+      { header: "PO / line", value: (r) => String(r.poNo ?? ""), cell: (r) => r.poNo
+        ? <span title={r.poLoaded ? "This PO line is loaded" : "This PO line is not loaded"}>{mono(r.poLineNo === null ? r.poNo : `${r.poNo}/${r.poLineNo}`)}</span>
+        : <span className="text-muted-foreground">–</span> },
+      { header: "Item", value: (r) => String(r.itemCode), cell: (r) => (
+        <span className="block max-w-56 leading-tight" title={String(r.itemName)}><span className="block font-mono text-xs">{String(r.itemCode)}</span><span className="block truncate text-xs text-muted-foreground">{String(r.itemName)}</span></span>
+      ) },
+      { header: "Qty reg · open", align: "right", value: (r) => Number(r.qtyReg), cell: (r) => (
+        <span className="leading-tight"><span className="block">{n(r.qtyReg)} <span className="text-xs text-muted-foreground">{String(r.uom ?? "")}</span></span>
+          <span className="block text-xs text-muted-foreground">{r.openQtyReg === null ? "open not given" : Number(r.openQtyReg) > 0 ? <>open {n(r.openQtyReg)}</> : "fully received"}</span></span>
+      ) },
+    ],
+  },
   grpo: {
     label: "Receipts (GRPO)", group: true, help: "Goods receipts, newest first, with quantities returned in SAP.",
     cols: [
@@ -96,7 +113,7 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
     ],
   },
   lead_times: {
-    label: "Lead times", group: true, help: "Agreed lead times. No item = the lead time covers all the supplier's items.",
+    label: "Lead times", group: true, help: "Lead time per supplier (and item), in days. No item = it covers all the supplier's items. The ones loaded so far are the Excel prototype's estimates (\"Lead time estimate (days)\" on Data_PO_Lines), not agreed lead times: the agreed ones are to come from the Delivery spreadsheet (SPEC 3.4, OPEN-7).",
     cols: [
       { header: "Supplier", cell: supplierLink },
       { header: "Item", value: (r) => (r.itemCode ? String(r.itemCode) : "All items"), cell: (r) => (r.itemCode ? mono(r.itemCode) : <span className="text-muted-foreground">All items</span>) },

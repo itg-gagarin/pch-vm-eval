@@ -11,6 +11,8 @@
 //     Filters on different columns all apply together; ticks inside one column mean "any of these".
 //   * the table always fits the page width: text wraps inside its cell instead of making the
 //     table scroll sideways (16 Dec 2026). Numbers and short badges stay on one line.
+//   * views (17 Dec 2026): with the views prop, a row of saved views sits above the table; a view
+//     keeps the search, sort, column filters, rows per page and the table's own toolbar filters.
 import { Fragment, useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Filter, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -18,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SavedViews, type ViewState } from "./saved-views";
 import { EMPTY, ISO_DATE, chipText, headerText, isActive, kindOf, matches, valuesOf, type ColFilter, type FilterColumn, type Kind } from "./table-filter";
 
 /** One column. The filter fields (filter, filterKind, filterLabel) are explained in table-filter.ts. */
@@ -35,9 +38,28 @@ export interface Column<T> extends FilterColumn<T> {
 
 const PAGE_SIZES = [10, 20, 50] as const;
 
+/** Saved views of this table. extra/onExtra: the table's own toolbar filters, kept in the view too. */
+export interface TableViews {
+  screen: string;
+  extra?: Record<string, unknown>;
+  onExtra?: (extra: Record<string, unknown>) => void;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+/** A saved column filter, checked before use: a view saved before a column changed must not break the table. */
+function readFilter(v: unknown): ColFilter | null {
+  if (!isObject(v)) return null;
+  if (v.kind === "values" && strings(v.picked)) return { kind: "values", picked: v.picked };
+  if (v.kind === "range" && typeof v.min === "string" && typeof v.max === "string") return { kind: "range", min: v.min, max: v.max };
+  if (v.kind === "text" && typeof v.q === "string") return { kind: "text", q: v.q };
+  return null;
+}
+
 export function DataTable<T>({
   rows, columns, rowKey, empty = "Nothing to show.", search, searchPlaceholder = "Search", toolbar, pageSize: initialSize = 10,
-  maxHeight = "34rem", label, rowClassName, expand, onRowClick, dense = false, shownRows,
+  maxHeight = "34rem", label, rowClassName, expand, onRowClick, dense = false, shownRows, views,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -58,6 +80,8 @@ export function DataTable<T>({
   dense?: boolean;
   /** Filled with the rows left after search and filters, in their order (for a download). */
   shownRows?: RefObject<T[] | null>;
+  /** Show the saved views row (see TableViews). */
+  views?: TableViews;
 }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ id: string; dir: "asc" | "desc" } | null>(null);
@@ -125,8 +149,28 @@ export function DataTable<T>({
     });
   const anyFilter = active.length > 0;
 
+  // What a saved view keeps, and how a view is put back.
+  const viewState: ViewState = { q: query, sort, filters, size, extra: views?.extra ?? {} };
+  const initialView: ViewState = { size: initialSize };
+  const applyView = (v: ViewState) => {
+    setQuery(typeof v.q === "string" ? v.q : "");
+    const s = v.sort;
+    setSort(isObject(s) && columns.some((c) => c.id === s.id && c.sort) && (s.dir === "asc" || s.dir === "desc") ? { id: String(s.id), dir: s.dir } : null);
+    const next: Record<string, ColFilter> = {};
+    if (isObject(v.filters)) {
+      for (const c of columns) {
+        const f = readFilter(v.filters[c.id]);
+        if (f && isActive(f)) next[c.id] = f;
+      }
+    }
+    setFilters(next);
+    setSize((PAGE_SIZES as readonly number[]).includes(Number(v.size)) ? Number(v.size) : initialSize);
+    views?.onExtra?.(isObject(v.extra) ? v.extra : {});
+  };
+
   return (
     <div className="flex min-w-0 flex-col gap-3">
+      {views && <SavedViews screen={views.screen} current={viewState} initial={initialView} onApply={applyView} />}
       {(search || toolbar) && (
         <div className="flex flex-wrap items-center gap-3">
           {search && (

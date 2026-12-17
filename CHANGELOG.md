@@ -2,6 +2,12 @@
 Write each entry in plain words, describing what users will notice.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)
+- **Saved views** (17 Dec): above the PCH report and the run's supplier lists, "Save view" keeps your filters, sort, search and rows per page under a name you choose. Click its chip to get that table back; "Default" clears everything. The "⋯" on a chip saves changes, renames or deletes it. Only you see your views.
+- The PCH report's **Vendor group, Local / Import and Grade filters now take several values**: tick as many as you like, or "Only" for one.
+- New **MRReg** list in Master data (left of Receipts), with its own upload template and the n8n feed's field names. Shown only; not used in scores yet.
+- **Holidays now have their official names** (SKB 3 Menteri 2026 and 2027), "Cuti bersama …" for collective leave.
+- **Vendor groups no longer have made-up codes** (SHOW-G01…): until SAP's group codes arrive, the code is the group's SAP name.
+- Lead times: Master data now says that the lead times loaded so far are the prototype's estimates, not agreed lead times.
 - Runs and review is simpler: the run sits on one slim row with an AND / OR switch that shows what each gives; details, the score chart and Void are under "⋯". The results table now starts near the top.
 - **New period now asks for the first and last day** (half-years and the full year are one click). The period picker shows each period's dates.
 - Runs and review now says what data is loaded for the chosen period, and warns when no PO dated in it is loaded yet (that is why 2026-H2 came out empty: the POs loaded end on 30 June 2026).

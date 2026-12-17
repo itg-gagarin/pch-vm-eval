@@ -1,6 +1,6 @@
 // /api/master (F-01 follow-up; user request 15 Dec 2026): read-only master data screens.
 //
-// GET ?type=suppliers|items|groups|po|grpo|lead_times|holidays&q=&group=&filters=&offset=&limit=
+// GET ?type=suppliers|items|groups|po|mrreg|grpo|lead_times|holidays&q=&group=&filters=&offset=&limit=
 //      one page of a list, newest or by code, with a search over codes and names.
 //      filters (16 Dec 2026): JSON {"<name>": {"in": ["a","b"]} | {"min": "...", "max": "..."}}, names
 //      from the list's own filter set below (any other name is refused, so nothing reaches the SQL
@@ -83,6 +83,23 @@ const LISTS: Record<string, ListDef> = {
       currency: { label: "Currency", expr: "o.currency", kind: "values" },
       poDate: { label: "PO date", expr: "o.po_date", kind: "range", type: "date" },
       required: { label: "Required", expr: "l.required_date", kind: "range", type: "date" },
+    },
+  },
+  // MRReg lines (17 Dec 2026, SPEC Q-43): kept and shown; the scoring does not use them yet.
+  mrreg: {
+    select: `m.id, m.mrreg_no, m.line_no, to_char(m.mrreg_date, 'YYYY-MM-DD') as mrreg_date, x.id as supplier_id, x.vendor_code, x.name,
+             i.item_code, i.description as item_name, m.po_no, m.po_line_no, (m.po_line_id is not null) as po_loaded,
+             m.qty_reg::float8 as qty_reg, m.open_qty_reg::float8 as open_qty_reg, m.uom`,
+    from: `mrreg_line m join supplier x on x.id = m.supplier_id join vendor_group g on g.id = x.vendor_group_id
+           join item i on i.id = m.item_id where m.deleted_at is null`,
+    search: "(m.mrreg_no ilike $1 or m.po_no ilike $1 or x.vendor_code ilike $1 or x.name ilike $1 or i.item_code ilike $1 or i.description ilike $1)",
+    group: "g.code = $2",
+    order: "m.mrreg_date desc nulls last, m.mrreg_no desc, m.line_no",
+    filters: {
+      group: GROUP,
+      mrregDate: { label: "MRReg date", expr: "m.mrreg_date", kind: "range", type: "date" },
+      open: { label: "Open", expr: "case when m.open_qty_reg is null then 'Not given' when m.open_qty_reg > 0 then 'Still open' else 'Fully received' end", kind: "values" },
+      itemGroup: { label: "Item group", expr: "i.item_group", kind: "values" },
     },
   },
   grpo: {

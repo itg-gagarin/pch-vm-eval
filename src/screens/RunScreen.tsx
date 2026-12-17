@@ -546,7 +546,9 @@ function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = fa
     <Card>
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground">{caption}</p>
+        {/* Saved views (17 Dec 2026): the in-scope lists share one set of views, the out-of-scope list has its own. */}
         <DataTable dense rows={rows} columns={columns} rowKey={(r) => r.supplierId} empty={empty} label={caption} toolbar={toolbar} onRowClick={onOpen}
+          views={{ screen: out ? "run-suppliers-out" : "run-suppliers" }}
           search={(r) => `${r.name} ${r.vendorCode} ${r.groupName}`} searchPlaceholder="Search supplier, code or group" />
         {!out && <Legend title="What do the Review badges mean?" items={supplierReviewLegend()} />}
       </CardContent>

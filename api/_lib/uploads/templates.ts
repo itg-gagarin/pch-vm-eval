@@ -5,7 +5,7 @@
 // They still need confirming with the key user against real SAP B1 exports (docs/SPEC.md Q-20).
 // Change them here only: the checks, the screen and the template download all read this file.
 
-export const DATA_TYPES = ["supplier", "item", "po", "grpo", "lead_time", "holiday"] as const;
+export const DATA_TYPES = ["supplier", "item", "po", "mrreg", "grpo", "lead_time", "holiday"] as const;
 export type DataType = (typeof DATA_TYPES)[number];
 
 export function isDataType(v: unknown): v is DataType {
@@ -74,6 +74,23 @@ export const TEMPLATES: Record<DataType, Template> = {
       col("sap_doc_entry", false, "int", "SAP DocEntry of the PO, if the export has it", "10234"),
     ],
   },
+  mrreg: {
+    label: "MRReg lines",
+    help: "Material receipt registration (goods registered on arrival, before the GRPO). Load after suppliers and items. One row per MRReg line; the MRReg's own fields repeat on each of its lines and must agree. What the scoring does with MRReg is still open (SPEC Q-43): for now it is kept and shown only.",
+    columns: [
+      col("mrreg_no", true, "text", "MRReg number (No. MRReg)", "MR-2026-00123"),
+      col("line_no", true, "int", "Line number in the MRReg (MRReg Line)", "0"),
+      col("vendor_code", true, "text", "Supplier's SAP vendor code; must already be loaded", "V00123"),
+      col("item_code", true, "text", "SAP item code (Item No.); must already be loaded", "RM-0001"),
+      col("qty_reg", true, "number", "Registered quantity (Qty Reg)", "400"),
+      col("open_qty_reg", false, "number", "Registered quantity not yet received by a GRPO (Open Qty Reg)", "0"),
+      col("mrreg_date", false, "date", "Registration date", "17/01/2026"),
+      col("po_no", false, "text", "PO number on the MRReg (PO No.); the PO need not be loaded", "4500012345"),
+      col("po_line_no", false, "int", "PO line number, if the export has it", "0"),
+      col("uom", false, "text", "Unit of measure", "KG"),
+      col("sap_doc_entry", false, "int", "SAP DocEntry of the MRReg (MRReg Entry)", "30567"),
+    ],
+  },
   grpo: {
     label: "GRPO receipts",
     help: "Load after the PO lines they receive. One row per receipt line.",
@@ -110,7 +127,7 @@ export const TEMPLATES: Record<DataType, Template> = {
 };
 
 /** The order the screen suggests, because later files look up codes from earlier ones. */
-export const LOAD_ORDER: DataType[] = ["supplier", "item", "po", "grpo", "lead_time", "holiday"];
+export const LOAD_ORDER: DataType[] = ["supplier", "item", "po", "mrreg", "grpo", "lead_time", "holiday"];
 
 /** Biggest file accepted, in characters. Vercel refuses request bodies above about 4.5 MB. */
 export const MAX_FILE_CHARS = 4_000_000;

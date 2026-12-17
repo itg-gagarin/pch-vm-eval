@@ -33,6 +33,7 @@ export async function saveRows(db: pg.ClientBase, check: CheckResult, batchId: n
     supplier: () => saveSuppliers(ctx, rows),
     item: () => saveItems(ctx, rows),
     po: () => savePurchaseOrders(ctx, rows),
+    mrreg: () => saveMrreg(ctx, rows, check.presentColumns),
     grpo: () => saveReceipts(ctx, rows, check.presentColumns.includes("returned_qty")),
     lead_time: () => saveLeadTimes(ctx, rows),
     holiday: () => saveHolidays(ctx, rows),
@@ -201,6 +202,53 @@ async function saveReceipts(ctx: Ctx, rows: Row[], hasReturnedQty: boolean): Pro
       col(rows, "returned_qty"), hasReturnedQty, ctx.batchId, ctx.user],
     rows.length);
   return { grpo, grpo_line };
+}
+
+/**
+ * MRReg lines. The PO is kept as written (po_no, po_line_no); po_line_id links it when that PO
+ * line is loaded. Optional columns the file lacks keep the saved value (see the top of this file).
+ */
+async function saveMrreg(ctx: Ctx, rows: Row[], present: string[]): Promise<TableCounts> {
+  // $12: the optional columns the file has. An optional column it lacks keeps the saved value.
+  const mrreg_line = await upsert(ctx, `
+    insert into mrreg_line (mrreg_no, line_no, sap_doc_entry, mrreg_date, supplier_id, item_id, po_no, po_line_no, po_line_id,
+                            qty_reg, open_qty_reg, uom, import_batch_id, created_by, updated_by)
+    select t.mrreg_no, t.line_no, t.doc_entry, t.mrreg_date, s.id, i.id, t.po_no, t.po_line_no, pl.id,
+           t.qty_reg, t.open_qty_reg, t.uom, $13, $14, $14
+      from unnest($1::text[], $2::int[], $3::int[], $4::date[], $5::text[], $6::text[], $7::text[], $8::int[],
+                  $9::numeric[], $10::numeric[], $11::text[])
+           as t(mrreg_no, line_no, doc_entry, mrreg_date, vendor_code, item_code, po_no, po_line_no, qty_reg, open_qty_reg, uom)
+      join supplier s on s.vendor_code = t.vendor_code and s.deleted_at is null
+      join item i on i.item_code = t.item_code and i.deleted_at is null
+      left join purchase_order po on po.po_no = t.po_no and po.deleted_at is null
+      left join po_line pl on pl.purchase_order_id = po.id and pl.line_no = t.po_line_no and pl.deleted_at is null
+    on conflict (mrreg_no, line_no) where deleted_at is null do update
+      set sap_doc_entry = coalesce(excluded.sap_doc_entry, mrreg_line.sap_doc_entry),
+          mrreg_date = coalesce(excluded.mrreg_date, mrreg_line.mrreg_date),
+          supplier_id = excluded.supplier_id, item_id = excluded.item_id,
+          po_no = case when 'po_no' = any($12::text[]) then excluded.po_no else mrreg_line.po_no end,
+          po_line_no = case when 'po_line_no' = any($12::text[]) then excluded.po_line_no else mrreg_line.po_line_no end,
+          po_line_id = coalesce(excluded.po_line_id, mrreg_line.po_line_id),
+          qty_reg = excluded.qty_reg,
+          open_qty_reg = case when 'open_qty_reg' = any($12::text[]) then excluded.open_qty_reg else mrreg_line.open_qty_reg end,
+          uom = coalesce(excluded.uom, mrreg_line.uom),
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where (mrreg_line.sap_doc_entry, mrreg_line.mrreg_date, mrreg_line.supplier_id, mrreg_line.item_id, mrreg_line.po_no,
+             mrreg_line.po_line_no, mrreg_line.po_line_id, mrreg_line.qty_reg, mrreg_line.open_qty_reg, mrreg_line.uom)
+            is distinct from
+            (coalesce(excluded.sap_doc_entry, mrreg_line.sap_doc_entry), coalesce(excluded.mrreg_date, mrreg_line.mrreg_date),
+             excluded.supplier_id, excluded.item_id,
+             case when 'po_no' = any($12::text[]) then excluded.po_no else mrreg_line.po_no end,
+             case when 'po_line_no' = any($12::text[]) then excluded.po_line_no else mrreg_line.po_line_no end,
+             coalesce(excluded.po_line_id, mrreg_line.po_line_id), excluded.qty_reg,
+             case when 'open_qty_reg' = any($12::text[]) then excluded.open_qty_reg else mrreg_line.open_qty_reg end,
+             coalesce(excluded.uom, mrreg_line.uom))
+    returning (xmax = 0) as inserted`,
+    [col(rows, "mrreg_no"), col(rows, "line_no"), col(rows, "sap_doc_entry"), col(rows, "mrreg_date"), col(rows, "vendor_code"),
+      col(rows, "item_code"), col(rows, "po_no"), col(rows, "po_line_no"), col(rows, "qty_reg"), col(rows, "open_qty_reg"),
+      col(rows, "uom"), present, ctx.batchId, ctx.user],
+    rows.length);
+  return { mrreg_line };
 }
 
 async function saveLeadTimes(ctx: Ctx, rows: Row[]): Promise<TableCounts> {

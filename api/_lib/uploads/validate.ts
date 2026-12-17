@@ -168,7 +168,13 @@ function checkRowRules(type: DataType, row: Row, errors: RowError[]): void {
     if (q !== null && r !== null && r > q) err("returned_qty", "The returned quantity is more than the received quantity.");
     if (row.returned_qty === null) row.returned_qty = "0";
   }
-  if (type === "po" || type === "grpo") {
+  if (type === "mrreg") {
+    if ((num("qty_reg") ?? 0) < 0) err("qty_reg", "The registered quantity cannot be below 0.");
+    if ((num("open_qty_reg") ?? 0) < 0) err("open_qty_reg", "The open quantity cannot be below 0.");
+    const q = num("qty_reg"), o = num("open_qty_reg");
+    if (q !== null && o !== null && o > q) err("open_qty_reg", "The open quantity is more than the registered quantity.");
+  }
+  if (type === "po" || type === "grpo" || type === "mrreg") {
     for (const k of ["line_no", "po_line_no", "sap_doc_entry"]) {
       if (k in row && typeof row[k] === "number" && (row[k] as number) < 0) err(k, `"${k}" cannot be below 0.`);
     }
@@ -183,6 +189,7 @@ const KEYS: Record<DataType, string[]> = {
   supplier: ["vendor_code"],
   item: ["item_code"],
   po: ["po_no", "line_no"],
+  mrreg: ["mrreg_no", "line_no"],
   grpo: ["grpo_no", "line_no"],
   lead_time: ["vendor_code", "item_code", "valid_from"],
   holiday: ["date"],
@@ -211,6 +218,7 @@ function checkDuplicates(type: DataType, rows: Row[], errors: RowError[]): void 
 const SHARED: Partial<Record<DataType, { by: string; label: string; fields: string[] }>> = {
   po: { by: "po_no", label: "PO", fields: ["po_date", "vendor_code", "currency", "doc_status", "sap_doc_entry"] },
   grpo: { by: "grpo_no", label: "GRPO", fields: ["grpo_date", "vendor_code", "sap_doc_entry"] },
+  mrreg: { by: "mrreg_no", label: "MRReg", fields: ["mrreg_date", "vendor_code", "sap_doc_entry"] },
   supplier: { by: "vendor_group_code", label: "Vendor group", fields: ["vendor_group_name"] },
 };
 
@@ -233,7 +241,7 @@ function checkHeaders(type: DataType, rows: Row[], errors: RowError[]): void {
     }
   }
   // The same SAP DocEntry on two different documents.
-  if (type === "po" || type === "grpo") {
+  if (type === "po" || type === "grpo" || type === "mrreg") {
     const owner = new Map<number, Set<Value>>();
     for (const r of rows) {
       if (typeof r.sap_doc_entry !== "number") continue;
@@ -268,13 +276,14 @@ async function checkAgainstDatabase(db: pg.ClientBase, type: DataType, rows: Row
     }
   };
 
-  if (type === "po" || type === "grpo" || type === "lead_time") await unknown("supplier", "vendor_code", "vendor code", "Suppliers");
-  if (type === "po" || type === "lead_time") await unknown("item", "item_code", "item code", "Items");
+  if (type === "po" || type === "grpo" || type === "lead_time" || type === "mrreg") await unknown("supplier", "vendor_code", "vendor code", "Suppliers");
+  if (type === "po" || type === "lead_time" || type === "mrreg") await unknown("item", "item_code", "item code", "Items");
 
-  if (type === "po" || type === "grpo") {
-    // A DocEntry already saved on another document.
-    const table = type === "po" ? "purchase_order" : "grpo";
-    const no = type === "po" ? "po_no" : "grpo_no";
+  if (type === "po" || type === "grpo" || type === "mrreg") {
+    // A DocEntry already saved on another document. An MRReg keeps its DocEntry on each line.
+    const table = type === "po" ? "purchase_order" : type === "grpo" ? "grpo" : "mrreg_line";
+    const no = type === "po" ? "po_no" : type === "grpo" ? "grpo_no" : "mrreg_no";
+    const what = type === "po" ? "PO" : type === "grpo" ? "GRPO" : "MRReg";
     const entries = [...new Set(rows.map((r) => r.sap_doc_entry).filter((v): v is number => typeof v === "number"))];
     if (entries.length > 0) {
       const r = await db.query(`select sap_doc_entry, ${no} as doc from ${table} where deleted_at is null and sap_doc_entry = any($1::int[])`, [entries]);
@@ -282,7 +291,7 @@ async function checkAgainstDatabase(db: pg.ClientBase, type: DataType, rows: Row
       for (const row of rows) {
         const doc = typeof row.sap_doc_entry === "number" ? savedOn.get(row.sap_doc_entry) : undefined;
         if (doc !== undefined && doc !== row[no]) {
-          errors.push({ rowNo: row.rowNo, column: "sap_doc_entry", message: `SAP DocEntry ${row.sap_doc_entry} is already saved for ${type === "po" ? "PO" : "GRPO"} ${doc}.` });
+          errors.push({ rowNo: row.rowNo, column: "sap_doc_entry", message: `SAP DocEntry ${row.sap_doc_entry} is already saved for ${what} ${doc}.` });
         }
       }
     }

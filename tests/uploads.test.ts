@@ -246,6 +246,33 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
       const r = await load("holiday", "date;name\n01/01/2026;Tahun Baru\n2026-03-20;Hari Raya");
       expect(r.tables.holiday).toEqual({ new: 2, changed: 0, unchanged: 0 });
     });
+
+    it("MRReg lines (17 Dec 2026): codes must be loaded, the PO need not be, a loaded PO line is linked, open qty kept when the file lacks it", async () => {
+      const file = [
+        "mrreg_no;line_no;vendor_code;item_code;qty_reg;open_qty_reg;po_no;po_line_no;sap_doc_entry;mrreg_date",
+        "MR-01;0;VT001;IT-01;400;100;PT-9001;0;9001;17/01/2026",
+        "MR-01;1;VT001;IT-02;50;0;PT-NOT-LOADED;0;9001;17/01/2026",
+        "MR-02;0;NOPE-1;IT-01;10;0;;;;18/01/2026",
+        "MR-03;0;VT002;IT-01;10;20;;;;18/01/2026",
+      ].join("\n");
+      const p = await preview("mrreg", file);
+      expect(p.status).toBe(200);
+      expect(p.body.rowsOk).toBe(2);
+      expect(p.body.errors.map((e) => [e.rowNo, e.column])).toEqual([[4, "vendor_code"], [5, "open_qty_reg"]]);
+      const s = await saveFile(p.body.batchId, "mrreg", file);
+      expect(s.body.tables.mrreg_line).toEqual({ new: 2, changed: 0, unchanged: 0 });
+      const rows = await sql(`select mrreg_no, line_no, po_no, po_line_id is not null as linked, open_qty_reg::text, sap_doc_entry
+                                from mrreg_line order by mrreg_no, line_no`);
+      expect(rows.rows).toEqual([
+        { mrreg_no: "MR-01", line_no: 0, po_no: "PT-9001", linked: true, open_qty_reg: "100.0000", sap_doc_entry: 9001 },
+        { mrreg_no: "MR-01", line_no: 1, po_no: "PT-NOT-LOADED", linked: false, open_qty_reg: "0.0000", sap_doc_entry: 9001 },
+      ]);
+      // A later file without the open quantity changes the registered qty and keeps the open one.
+      const r = await load("mrreg", "mrreg_no;line_no;vendor_code;item_code;qty_reg\nMR-01;0;VT001;IT-01;450");
+      expect(r.tables.mrreg_line).toEqual({ new: 0, changed: 1, unchanged: 0 });
+      expect((await sql("select qty_reg::text, open_qty_reg::text, po_no from mrreg_line where mrreg_no = 'MR-01' and line_no = 0")).rows[0])
+        .toEqual({ qty_reg: "450.0000", open_qty_reg: "100.0000", po_no: "PT-9001" });
+    });
   });
 
   it("done when: every upload appears in the upload log, saved or not, with its errors", async () => {

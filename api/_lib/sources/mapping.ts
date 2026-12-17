@@ -113,4 +113,12 @@ const SYNONYMS: Record<string, string[]> = {
   grpo_no: ["GRPO No.", "GRPO No", "GRPO Number"],
   grpo_date: ["GRPO Date"],
   po_line_no: ["PO Line", "PO Line No.", "BaseLine"],
+  // The MRReg feed (SPEC Q-43). Its DocNum is the MRReg number, so the PO number is only "PO No.".
+  "mrreg.mrreg_no": ["No. MRReg", "MRReg No.", "MRReg No", "MRReg Number"],
+  "mrreg.line_no": ["MRReg Line", "MRReg Line No."],
+  "mrreg.sap_doc_entry": ["MRReg Entry"],
+  "mrreg.mrreg_date": ["MRReg Date", "Reg Date", "Registration Date"],
+  "mrreg.po_no": ["PO No.", "PO No", "PO Number"],
+  qty_reg: ["Qty Reg", "Registered Qty"],
+  open_qty_reg: ["Open Qty Reg", "Open Qty"],
 };

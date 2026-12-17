@@ -6,7 +6,7 @@ import { GET as uploadsGet } from "../api/uploads";
 import { POST as uploads } from "../api/uploads";
 import { decryptSecret, encryptSecret } from "../api/_lib/sources/crypto";
 import { checkUrl, toRows } from "../api/_lib/sources/fetch";
-import { toCsv } from "../api/_lib/sources/mapping";
+import { guessMapping, toCsv } from "../api/_lib/sources/mapping";
 import { AS, freshDatabase, req, signIn, sql } from "./helpers";
 import { TEST_DATABASE_URL } from "./setup-db";
 
@@ -92,6 +92,15 @@ describe.skipIf(!TEST_DATABASE_URL)("Data sources (fetch from another system wit
     expect(m).toMatchObject({ recordsIn: 4, repeatsMerged: 1, emptySkipped: 1, missingFields: [] });
     const reversed = toCsv("holiday", ["v", "d"], [...rows].reverse(), { name: { field: "v" }, date: { field: "d" } }, "en");
     expect(reversed.sha256).toBe(m.sha256);
+  });
+
+  it("the MRReg feed's own field names map onto the MRReg template; its PO number is not taken for the MRReg number", () => {
+    const fields = ["MRReg Entry", "No. MRReg", "MRReg Line", "Vendor Name", "Vendor Code", "PO No.", "Item No.", "Item Group", "Item Description", "Qty Reg", "Open Qty Reg"];
+    expect(guessMapping("mrreg", fields)).toEqual({
+      mrreg_no: { field: "No. MRReg" }, line_no: { field: "MRReg Line" }, vendor_code: { field: "Vendor Code" },
+      item_code: { field: "Item No." }, qty_reg: { field: "Qty Reg" }, open_qty_reg: { field: "Open Qty Reg" },
+      po_no: { field: "PO No." }, sap_doc_entry: { field: "MRReg Entry" },
+    });
   });
 
   it("only the Admin saves sources; the key is never sent back, stored in clear or audited", async () => {

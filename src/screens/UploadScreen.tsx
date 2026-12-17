@@ -51,7 +51,7 @@ type NumberFormat = "auto" | "id" | "en";
 
 const TABLE_LABELS: Record<string, string> = {
   vendor_group: "Vendor groups", supplier: "Suppliers", item: "Items", purchase_order: "POs", po_line: "PO lines",
-  grpo: "GRPOs", grpo_line: "GRPO lines", lead_time: "Lead times", holiday: "Holidays",
+  mrreg_line: "MRReg lines", grpo: "GRPOs", grpo_line: "GRPO lines", lead_time: "Lead times", holiday: "Holidays",
 };
 
 function StatusBadge({ status }: { status: string }) {
