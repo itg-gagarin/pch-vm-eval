@@ -68,7 +68,7 @@ export async function loadActivity(db: pg.ClientBase, start: string, end: string
        select g.supplier_id, count(*)::int as lines
          from grpo g
          join grpo_line gl on gl.grpo_id = g.id and gl.deleted_at is null
-        where g.deleted_at is null and g.grpo_date between $1 and $2
+        where g.deleted_at is null and not is_cancelled(g.status) and g.grpo_date between $1 and $2
         group by g.supplier_id
      )
      select s.id, s.vendor_code, s.name, vg.code as group_code, vg.name as group_name,

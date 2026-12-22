@@ -222,7 +222,11 @@ function checkRowRules(type: DataType, row: Row, errors: RowError[]): void {
     const q = num("qty_reg"), o = num("open_qty_reg");
     if (q !== null && o !== null && o > q) err("open_qty_reg", "The open quantity is more than the registered quantity.");
   }
-  if (type === "po" || type === "grpo" || type === "mrreg") {
+  if (type === "p1") {
+    if ((num("qty") ?? 0) < 0) err("qty", "The quantity cannot be below 0.");
+    if (row.reference === null) row.reference = "";
+  }
+  if (type === "po" || type === "grpo" || type === "mrreg" || type === "p1") {
     for (const k of ["line_no", "po_line_no", "sap_doc_entry"]) {
       if (k in row && typeof row[k] === "number" && (row[k] as number) < 0) err(k, `"${k}" cannot be below 0.`);
     }
@@ -239,6 +243,7 @@ const KEYS: Record<DataType, string[]> = {
   po: ["po_no", "line_no"],
   mrreg: ["mrreg_no", "line_no"],
   grpo: ["grpo_no", "line_no"],
+  p1: ["po_no", "po_line_no", "reference"],
   lead_time: ["vendor_code", "item_code", "valid_from"],
   holiday: ["date"],
 };

@@ -28,8 +28,8 @@ import { MAX_NCF_RECORDS, checkNcfRecords, saveNcfRecords } from "./_lib/ncf/syn
 import { endShowcase } from "./_lib/uploads/end-showcase.js";
 import { can } from "./_lib/permissions.js";
 import { fetchSource } from "./_lib/sources/fetch.js";
-import { checkMapping, guessMapping, toCsv, type MappedFile } from "./_lib/sources/mapping.js";
-import { recordFetch, saveMapping, sourceForFetch } from "./_lib/sources/store.js";
+import { checkMapping, guessMapping, toCsv, type MappedFile, type Mapping } from "./_lib/sources/mapping.js";
+import { recordFetch, saveMapping, sourceForFetch, type SourceView } from "./_lib/sources/store.js";
 import { timingSafeEqual } from "node:crypto";
 import { LOAD_ORDER } from "./_lib/uploads/templates.js";
 
@@ -82,7 +82,9 @@ export const POST = handle(async (request) => {
     case "sourcePreview": return sourcePreview(adminOnly(user), body);
     case "sourceLoad": return sourceLoad(adminOnly(user), body);
     // The nightly load, started by hand: every mapped kind of data at once, in the Admin's name.
-    case "sourceLoadAll": return json(await autoLoad(Number(body.sourceId), adminOnly(user)));
+    case "sourceLoadAll": return json(await loadSourcesInOrder([Number(body.sourceId)], adminOnly(user)));
+    case "sourcePreviewAll": return sourcePreviewAll(adminOnly(user), body);
+    case "sourceSaveAll": return sourceSaveAll(adminOnly(user), body);
     default: throw new HttpError(400, 'Say what to do: action "preview", "save", "discard" or "ncfSync".');
   }
 });
@@ -385,88 +387,223 @@ async function sourceLoad(user: CurrentUser, body: Record<string, unknown>) {
   return json({ ...out, mapping: mappingReport(mapped) }, res.status);
 }
 
+// ---------- Load everything from one fetch (Release 1.1 slice 14; improvement list A5, D5) ----------
+
+type Fetched = Awaited<ReturnType<typeof fetchSource>>;
+
+/** The kinds of data a source loads, in load order: those whose mapping passed a preview. */
+const mappedKinds = (source: { mapping: Partial<Record<DataType, Mapping>> }) =>
+  LOAD_ORDER.filter((t) => source.mapping[t] && Object.keys(source.mapping[t]!).length > 0);
+
+const sourceFileName = (sourceName: string, t: DataType, suffix = "") => `${sourceName} · ${TEMPLATES[t].label}${suffix}`.slice(0, 200);
+
+/** Fetches a source once, recording the outcome on it. */
+async function fetchOnce(source: { id: number; url: string; headerName: string | null }, key: string | null, label: string): Promise<Fetched> {
+  try {
+    const got = await fetchSource(source.url, source.headerName, key);
+    await recordFetch(source.id, `${got.httpStatus} OK, ${got.rows.length.toLocaleString("en")} records`);
+    return got;
+  } catch (err) {
+    await recordFetch(source.id, `${label}: fetch failed: ${(err as Error).message}`);
+    throw err;
+  }
+}
+
+/** One kind of data from a fetched feed, checked as a file would be (inside the caller's transaction). */
+async function checkKind(db: pg.ClientBase, source: { mapping: Partial<Record<DataType, Mapping>>; numberFormat: "en" | "id" }, got: Fetched, t: DataType) {
+  const mapped = toCsv(t, got.fields, got.rows, source.mapping[t]!, source.numberFormat);
+  const tooBig = mapped.content.length > MAX_FILE_CHARS;
+  const check = await checkFile(db, t, tooBig ? "" : mapped.content, source.numberFormat, mapped.sourceRows);
+  if (tooBig) check.errors.unshift({ rowNo: 1, column: null, message: "The mapped data is larger than 4 MB; ask for a smaller feed (for example one month at a time)." });
+  const failed = check.missingColumns.length > 0 || check.rows.length === 0;
+  return { mapped, check, failed };
+}
+
+/**
+ * Preview all (D5): fetch once and preview every mapped kind together, in load order, as if each were
+ * saved in turn, so PO lines of a supplier that is new in the same feed pass. Everything is undone at
+ * the end; the previews are then kept as batches (status preview) to be saved together.
+ */
+async function sourcePreviewAll(user: CurrentUser, body: Record<string, unknown>) {
+  const { source, key } = await sourceForFetch(body.sourceId);
+  const kinds = mappedKinds(source);
+  if (kinds.length === 0) throw new HttpError(400, "No mapping has passed a preview yet: preview at least one kind of data first.");
+  const got = await fetchOnce(source, key, "Preview all");
+  type Result = { t: DataType; sha: string; check: CheckResult; tables: TableCounts; failed: boolean; mapping: ReturnType<typeof mappingReport> };
+  const results: Result[] = [];
+  // Pass 1, all undone: check and save each kind in order on one connection, then roll back.
+  const client = await getPool().connect();
+  try {
+    await client.query("begin");
+    for (const t of kinds) {
+      const { mapped, check, failed } = await checkKind(client, source, got, t);
+      let tables: TableCounts = {};
+      if (!failed) {
+        // A batch row is needed for the foreign keys while saving; it is rolled back with the rest.
+        const b = await client.query(
+          `insert into import_batch (channel, data_type, file_name, status, created_by, updated_by, data_source_id)
+           values ('data_source', $1, 'preview all', 'preview', $2, $2, $3) returning id`, [t, user.email, source.id]);
+        tables = await saveRows(client, check, Number(b.rows[0].id), user.email, source.id);
+      }
+      results.push({ t, sha: mapped.sha256, check, tables, failed, mapping: mappingReport(mapped) });
+    }
+  } finally {
+    await client.query("rollback").catch(() => undefined);
+    client.release();
+  }
+  // Pass 2: keep one preview batch per kind, with its errors and warnings, in the upload log.
+  const reports = await inTransaction(async (db) => {
+    const out = [];
+    for (const r of results) {
+      const file: FileInput = { dataType: r.t, fileName: sourceFileName(source.name, r.t), content: "", numberFormat: source.numberFormat, sha256: r.sha, sourceId: source.id };
+      const b = await db.query(
+        `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by, data_source_id, summary)
+         values ('data_source', $1, $2, $3, $4, $5, $6, $7, case when $3 = 'failed' then now() end, $8, $8, $9, $10) returning id`,
+        [r.t, file.fileName, r.failed ? "failed" : "preview", r.check.rowsTotal, r.check.rows.length, r.check.rowsError, r.sha, user.email, source.id,
+          JSON.stringify(summary(r.check, r.tables))]);
+      const batchId = Number(b.rows[0].id);
+      await saveProblems(db, batchId, r.check, user.email);
+      out.push({ ...report(batchId, r.failed ? "failed" : "preview", file, r.check, r.tables), mapping: r.mapping });
+    }
+    return out;
+  });
+  return json({ sourceId: source.id, recordsTotal: got.rows.length, kinds: reports });
+}
+
+/**
+ * Save all (D5): fetch again, make sure every kind is what was previewed, then save them all in one
+ * transaction, in load order. Either everything is saved or nothing.
+ */
+async function sourceSaveAll(user: CurrentUser, body: Record<string, unknown>) {
+  const { source, key } = await sourceForFetch(body.sourceId);
+  const ids = Array.isArray(body.batchIds) ? body.batchIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+  if (ids.length === 0) throw new HttpError(400, "Preview all first, then save.");
+  const batches = (await getPool().query(
+    `select id, data_type, status, file_sha256, rows_ok, rows_error, created_by, data_source_id from import_batch where id = any($1) and deleted_at is null`, [ids],
+  )).rows;
+  if (batches.length !== ids.length) throw new HttpError(404, "One of these previews does not exist. Preview all again.");
+  for (const b of batches) {
+    if (b.status !== "preview") throw new HttpError(409, `The ${TEMPLATES[b.data_type as DataType].label} preview is already ${b.status}. Preview all again.`);
+    if (b.created_by !== user.email) throw new HttpError(403, "Only the person who previewed can save.");
+    if (Number(b.data_source_id) !== source.id) throw new HttpError(409, "These previews came from another data source.");
+  }
+  batches.sort((a, z) => LOAD_ORDER.indexOf(a.data_type) - LOAD_ORDER.indexOf(z.data_type));
+  const got = await fetchOnce(source, key, "Save all");
+  const out = await inTransaction(async (db) => {
+    const reports = [];
+    for (const b of batches) {
+      const t = b.data_type as DataType;
+      if (!source.mapping[t]) throw new HttpError(409, `The mapping for ${TEMPLATES[t].label} was removed since the preview. Preview all again.`);
+      const { mapped, check } = await checkKind(db, source, got, t);
+      if (mapped.sha256 !== b.file_sha256) throw new HttpError(409, `The data source sent different ${TEMPLATES[t].label} than at the preview (or the mapping changed). Preview all again; nothing was saved.`);
+      if (check.rows.length !== b.rows_ok || check.rowsError !== b.rows_error) throw new HttpError(409, `The data in the app changed since the preview (${TEMPLATES[t].label}). Preview all again; nothing was saved.`);
+      const tables = await saveRows(db, check, Number(b.id), user.email, source.id);
+      await db.query("update import_batch set status = 'saved', finished_at = now(), summary = $2, updated_by = $3 where id = $1",
+        [b.id, JSON.stringify(summary(check, tables)), user.email]);
+      await writeAudit(db, user, {
+        action: "upload.save", entity: "import_batch", entityId: Number(b.id), before: { status: "preview" },
+        after: { status: "saved", source: source.name, dataType: t, saveAll: true, rowsOk: check.rows.length, rowsError: check.rowsError, tables },
+      });
+      const file: FileInput = { dataType: t, fileName: sourceFileName(source.name, t), content: "", numberFormat: source.numberFormat, sha256: mapped.sha256, sourceId: source.id };
+      reports.push({ ...report(Number(b.id), "saved", file, check, tables), mapping: mappingReport(mapped) });
+    }
+    return reports;
+  });
+  await recordFetch(source.id, `Saved all: ${out.map((r) => `${TEMPLATES[r.dataType].label} ${r.rowsOk.toLocaleString("en")}`).join(", ")}`);
+  return json({ sourceId: source.id, kinds: out });
+}
+
 // ---------- Nightly fetch (user request 16 Dec 2026: "the data will flow in non stop") ----------
 
-/** Seconds after which no further source is started in one nightly call; the rest go first next night. */
-const NIGHTLY_BUDGET_MS = 15_000;
+/**
+ * Time after which no further step is started in one nightly call; what is left goes first next night.
+ * The function may run 60 s (vercel.json); a step (one kind from one source) takes a few seconds.
+ */
+const NIGHTLY_BUDGET_MS = 40_000;
 
+/**
+ * One nightly job in a fixed order (A5): every source switched on is fetched once (in parallel),
+ * then the kinds are loaded in load order ACROSS sources: all suppliers first, then items, PO lines,
+ * MRReg, GRPO, P1, so a PO line never waits a night for a supplier that another source brings.
+ */
 async function nightlySources(request: Request) {
   const secret = process.env.CRON_SECRET;
   const given = request.headers.get("authorization") ?? "";
   const expected = `Bearer ${secret}`;
   if (!secret || secret.length < 16) throw new HttpError(503, "The nightly fetch is not set up: CRON_SECRET is missing in Vercel.");
   if (given.length !== expected.length || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) throw new HttpError(401, "Not the scheduler.");
-  const started = Date.now();
-  // Oldest first, so when the time runs out the ones skipped tonight go first tomorrow.
   const ids = (await getPool().query(
     "select id from data_source where auto_fetch and deleted_at is null order by last_auto_at nulls first, id",
   )).rows.map((r) => Number(r.id));
-  const done = [];
-  for (const id of ids) {
-    if (Date.now() - started > NIGHTLY_BUDGET_MS) break;
-    done.push(await autoLoad(id).catch((err) => ({ sourceId: id, error: (err as Error).message })));
-  }
-  return { sources: ids.length, loaded: done, leftForTomorrow: ids.length - done.length };
+  return loadSourcesInOrder(ids);
 }
 
-/**
- * Fetches a source once and loads every kind of data that has a mapping, in load order (suppliers
- * before PO lines, ...). Each kind is checked as a file upload would be: clean rows are saved, rows
- * with errors are skipped and listed in the upload log. It acts in the name of the Admin who
- * switched the nightly fetch on; if that person is no longer Admin, nothing is loaded.
- */
-async function autoLoad(sourceId: number, byHand?: CurrentUser) {
-  const { source, key } = await sourceForFetch(sourceId);
+/** Fetches each source once, then loads every mapped kind in load order across them. */
+async function loadSourcesInOrder(ids: number[], byHand?: CurrentUser) {
+  const started = Date.now();
   const label = byHand ? "Loaded all" : "Nightly";
-  const who = byHand ?? (await getPool().query(
-    `select u.id, u.email, u.name, u.role from data_source d join app_user u on u.id = d.auto_fetch_by and u.deleted_at is null where d.id = $1`, [source.id],
-  )).rows[0];
-  const finish = async (result: string) => {
-    await getPool().query(
-      `update data_source set ${byHand ? "" : "last_auto_at = now(), "}last_fetched_at = now(), last_result = $2 where id = $1`, [source.id, result.slice(0, 300)],
+  const ready: { source: SourceView; user: CurrentUser; got: Fetched }[] = [];
+  const problems: { sourceId: number; error: string }[] = [];
+  await Promise.all(ids.map(async (id) => {
+    try {
+      const { source, key } = await sourceForFetch(id);
+      const who = byHand ?? (await getPool().query(
+        `select u.id, u.email, u.name, u.role from data_source d join app_user u on u.id = d.auto_fetch_by and u.deleted_at is null where d.id = $1`, [id],
+      )).rows[0];
+      if (!byHand && (!who || who.role !== "admin")) {
+        await finishSource(id, "Nightly fetch stopped: the Admin who switched it on is no longer Admin. Switch it on again.", true);
+        problems.push({ sourceId: id, error: "no admin" });
+        return;
+      }
+      const got = await fetchOnce(source, key, label);
+      ready.push({ source, got, user: { id: Number(who.id), email: String(who.email), name: String(who.name), role: who.role } });
+    } catch (err) {
+      problems.push({ sourceId: id, error: (err as Error).message });
+    }
+  }));
+  const loaded: { sourceId: number; dataType: DataType; batchId: number; rowsOk: number; rowsError: number }[] = [];
+  const left: { sourceId: number; dataType: DataType }[] = [];
+  for (const t of LOAD_ORDER) {
+    for (const r of ready) {
+      if (!r.source.mapping[t] || Object.keys(r.source.mapping[t]!).length === 0) continue;
+      if (Date.now() - started > NIGHTLY_BUDGET_MS) { left.push({ sourceId: r.source.id, dataType: t }); continue; }
+      loaded.push(await loadKind(r.source, r.user, r.got, t, !byHand));
+    }
+  }
+  for (const r of ready) {
+    const mine = loaded.filter((l) => l.sourceId === r.source.id);
+    const rest = left.filter((l) => l.sourceId === r.source.id);
+    const text = mine.length
+      ? mine.map((l) => `${TEMPLATES[l.dataType].label} ${l.rowsOk.toLocaleString("en")}${l.rowsError ? ` (${l.rowsError.toLocaleString("en")} with errors)` : ""}`).join(", ")
+      : "nothing mapped yet";
+    await finishSource(r.source.id, `${label}: ${r.got.rows.length.toLocaleString("en")} records; saved ${text}${rest.length ? `; not reached in time: ${rest.map((l) => TEMPLATES[l.dataType].label).join(", ")}` : ""}`, !byHand);
+  }
+  return { sources: ids.length, loaded, problems, leftForTomorrow: left };
+}
+
+async function finishSource(id: number, result: string, nightly: boolean) {
+  await getPool().query(
+    `update data_source set ${nightly ? "last_auto_at = now(), " : ""}last_fetched_at = now(), last_result = $2 where id = $1`, [id, result.slice(0, 300)],
+  );
+}
+
+/** One kind from one fetched source: clean rows saved, rows with errors listed in the upload log. */
+async function loadKind(source: SourceView, user: CurrentUser, got: Fetched, dataType: DataType, nightly: boolean) {
+  return inTransaction(async (db) => {
+    const { mapped, check, failed } = await checkKind(db, source, got, dataType);
+    const b = await db.query(
+      `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by, data_source_id)
+       values ('data_source', $1, $2, $3, $4, $5, $6, $7, now(), $8, $8, $9) returning id`,
+      [dataType, sourceFileName(source.name, dataType, nightly ? " (nightly)" : ""), failed ? "failed" : "saved", check.rowsTotal, check.rows.length, check.rowsError, mapped.sha256, user.email, source.id],
     );
-  };
-  if (!byHand && (!who || who.role !== "admin")) {
-    await finish("Nightly fetch stopped: the Admin who switched it on is no longer Admin. Switch it on again.");
-    return { sourceId: source.id, error: "no admin" };
-  }
-  const user: CurrentUser = { id: Number(who.id), email: String(who.email), name: String(who.name), role: who.role };
-  let got;
-  try {
-    got = await fetchSource(source.url, source.headerName, key);
-  } catch (err) {
-    await finish(`${label}: fetch failed: ${(err as Error).message}`);
-    throw err;
-  }
-  const loaded: { dataType: DataType; batchId: number; rowsOk: number; rowsError: number }[] = [];
-  for (const dataType of LOAD_ORDER) {
-    const mapping = source.mapping[dataType];
-    if (!mapping || Object.keys(mapping).length === 0) continue;
-    const mapped = toCsv(dataType, got.fields, got.rows, mapping, source.numberFormat);
-    const name = `${source.name} · ${TEMPLATES[dataType].label}${byHand ? "" : " (nightly)"}`.slice(0, 200);
-    loaded.push(await inTransaction(async (db) => {
-      const check = await checkFile(db, dataType, mapped.content.length > MAX_FILE_CHARS ? "" : mapped.content, source.numberFormat, mapped.sourceRows);
-      const failed = check.missingColumns.length > 0 || check.rows.length === 0;
-      const b = await db.query(
-        `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by, data_source_id)
-         values ('data_source', $1, $2, $3, $4, $5, $6, $7, now(), $8, $8, $9) returning id`,
-        [dataType, name, failed ? "failed" : "saved", check.rowsTotal, check.rows.length, check.rowsError, mapped.sha256, user.email, source.id],
-      );
-      const batchId = Number(b.rows[0].id);
-      if (mapped.content.length > MAX_FILE_CHARS) check.errors.unshift({ rowNo: 1, column: null, message: "The mapped data is larger than 4 MB; ask for a smaller feed." });
-      await saveProblems(db, batchId, check, user.email);
-      const tables = failed ? {} : await saveRows(db, check, batchId, user.email, source.id);
-      await db.query("update import_batch set summary = $2 where id = $1", [batchId, JSON.stringify(summary(check, tables))]);
-      await writeAudit(db, user, {
-        action: failed ? "upload.failed" : "upload.save", entity: "import_batch", entityId: batchId,
-        after: { nightly: !byHand, source: source.name, dataType, rowsOk: check.rows.length, rowsError: check.rowsError, tables },
-      });
-      return { dataType, batchId, rowsOk: check.rows.length, rowsError: check.rowsError };
-    }));
-  }
-  const text = loaded.length
-    ? loaded.map((l) => `${TEMPLATES[l.dataType].label} ${l.rowsOk.toLocaleString("en")}${l.rowsError ? ` (${l.rowsError.toLocaleString("en")} with errors)` : ""}`).join(", ")
-    : "nothing mapped yet";
-  await finish(`${label}: ${got.rows.length.toLocaleString("en")} records; saved ${text}`);
-  return { sourceId: source.id, records: got.rows.length, loaded };
+    const batchId = Number(b.rows[0].id);
+    await saveProblems(db, batchId, check, user.email);
+    const tables = failed ? {} : await saveRows(db, check, batchId, user.email, source.id);
+    await db.query("update import_batch set summary = $2 where id = $1", [batchId, JSON.stringify(summary(check, tables))]);
+    await writeAudit(db, user, {
+      action: failed ? "upload.failed" : "upload.save", entity: "import_batch", entityId: batchId,
+      after: { nightly, source: source.name, dataType, rowsOk: check.rows.length, rowsError: check.rowsError, tables },
+    });
+    return { sourceId: source.id, dataType, batchId, rowsOk: check.rows.length, rowsError: check.rowsError };
+  });
 }

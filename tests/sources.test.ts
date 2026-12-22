@@ -227,6 +227,34 @@ describe.skipIf(!TEST_DATABASE_URL)("Data sources (fetch from another system wit
     }
   });
 
+  it("Release 1.1 D5: preview all from one fetch passes PO lines of a supplier new in the same feed; save all saves everything or nothing", async () => {
+    feed = [...feed, line("PO-9", 0, "VK9", "NEWITEM", 300)];
+    const before = (await sql("select count(*)::int as n from supplier")).rows[0].n;
+    expect((await post(evaluator, { action: "sourcePreviewAll", sourceId })).status).toBe(403);
+    const pv = await (await post(admin, { action: "sourcePreviewAll", sourceId })).json();
+    expect(pv.kinds.map((k: { dataType: string }) => k.dataType)).toEqual(["supplier", "item", "po"]);
+    const po = pv.kinds.find((k: { dataType: string }) => k.dataType === "po");
+    expect(po).toMatchObject({ status: "preview", rowsError: 0 });
+    expect(po.tables.po_line.new).toBe(1); // PO-9 of the new supplier VK9
+    // The preview changed nothing.
+    expect((await sql("select count(*)::int as n from supplier")).rows[0].n).toBe(before);
+    expect((await sql("select count(*)::int as n from source_record where data_type = 'supplier' and record_key = 'VK9'")).rows[0].n).toBe(0);
+    const ids = pv.kinds.map((k: { batchId: number }) => k.batchId);
+    // The feed changes before the save: nothing at all is saved.
+    feed = [...feed, line("PO-10", 0, "VK9", "NEWITEM", 50)];
+    const refused = await post(admin, { action: "sourceSaveAll", sourceId, batchIds: ids });
+    expect(refused.status).toBe(409);
+    expect((await sql("select count(*)::int as n from supplier")).rows[0].n).toBe(before);
+    feed = feed.filter((r) => r["PO No."] !== "PO-10");
+    const saved = await (await post(admin, { action: "sourceSaveAll", sourceId, batchIds: ids })).json();
+    expect(saved.kinds.map((k: { status: string }) => k.status)).toEqual(["saved", "saved", "saved"]);
+    expect((await sql("select count(*)::int as n from supplier")).rows[0].n).toBe(before + 1);
+    expect((await sql("select count(*)::int as n from po_line l join purchase_order o on o.id = l.purchase_order_id where o.po_no = 'PO-9'")).rows[0].n).toBe(1);
+    // A second save of the same previews is refused.
+    expect((await post(admin, { action: "sourceSaveAll", sourceId, batchIds: ids })).status).toBe(409);
+    feed = feed.filter((r) => r["PO No."] !== "PO-9");
+  });
+
   it("nightly fetch: only the scheduler with CRON_SECRET; loads every mapped kind in the name of the Admin who switched it on", async () => {
     const cron = (auth?: string) => uploadsGet(new Request("https://app.example.test/api/uploads?cron=sources", { headers: auth ? { authorization: auth } : {} }));
     delete process.env.CRON_SECRET;
@@ -242,9 +270,9 @@ describe.skipIf(!TEST_DATABASE_URL)("Data sources (fetch from another system wit
       expect(on.source.autoFetch).toBe(true);
       feed = [...feed, line("PO-4", 0, "VK1", "GLUE", 700)];
       const r = await (await cron("Bearer made-up-cron-secret-0123456789")).json();
-      expect(r).toMatchObject({ sources: 1, leftForTomorrow: 0 });
-      expect(r.loaded[0].loaded.map((l: { dataType: string }) => l.dataType)).toEqual(["supplier", "item", "po"]);
-      expect((await sql("select count(*)::int as n from po_line")).rows[0].n).toBe(4);
+      expect(r).toMatchObject({ sources: 1, leftForTomorrow: [], problems: [] });
+      expect(r.loaded.map((l: { dataType: string }) => l.dataType)).toEqual(["supplier", "item", "po"]);
+      expect((await sql("select count(*)::int as n from po_line")).rows[0].n).toBe(5); // 4 in the feed + PO-9 saved by "save all" above
       const batch = (await sql("select created_by, file_name, status from import_batch order by id desc limit 1")).rows[0];
       expect(batch).toMatchObject({ created_by: AS.admin, file_name: "SAP PO lines · PO lines (nightly)", status: "saved" });
       expect((await sql("select last_result from data_source where id = $1", [sourceId])).rows[0].last_result).toMatch(/^Nightly: 4 records; saved Suppliers 2, Items 2, PO lines 4$/);
@@ -255,7 +283,8 @@ describe.skipIf(!TEST_DATABASE_URL)("Data sources (fetch from another system wit
       // Once the Admin who switched it on is no longer Admin, the nightly load stops.
       await sql("update app_user set role = 'evaluator' where email = $1", [AS.admin]);
       const stopped = await (await cron("Bearer made-up-cron-secret-0123456789")).json();
-      expect(stopped.loaded[0].error).toBe("no admin");
+      expect(stopped.problems[0].error).toBe("no admin");
+      expect(stopped.loaded).toEqual([]);
       await sql("update app_user set role = 'admin' where email = $1", [AS.admin]);
     } finally {
       delete process.env.CRON_SECRET;

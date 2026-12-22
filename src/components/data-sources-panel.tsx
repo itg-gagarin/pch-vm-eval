@@ -222,7 +222,9 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
   const [type, setType] = useState<DataType>("supplier");
   const [mappings, setMappings] = useState<Partial<Record<DataType, Mapping>>>({});
   const [report, setReport] = useState<SourceReport | null>(null);
-  const [busy, setBusy] = useState<"" | "fetch" | "preview" | "save" | "all">("");
+  const [busy, setBusy] = useState<"" | "fetch" | "preview" | "save" | "all" | "previewAll" | "saveAll">("");
+  const [allReports, setAllReports] = useState<SourceReport[] | null>(null);
+  const [openKind, setOpenKind] = useState<DataType | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -256,6 +258,28 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
     } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
   }
 
+  /**
+   * Preview all (Release 1.1, D5): one fetch, every mapped kind previewed together in load order, so
+   * PO lines of a supplier that is new in the same feed pass. Then Save all saves them in one go.
+   */
+  async function previewAll() {
+    setBusy("previewAll"); setError(""); setNotice(""); setReport(null); setAllReports(null); setOpenKind(null);
+    try {
+      const r = await api<{ recordsTotal: number; kinds: SourceReport[] }>("/api/uploads", { method: "POST", body: { action: "sourcePreviewAll", sourceId: source.id } });
+      setAllReports(r.kinds);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
+  }
+  async function saveAll() {
+    if (!allReports) return;
+    const ids = allReports.filter((k) => k.status === "preview").map((k) => k.batchId);
+    setBusy("saveAll"); setError("");
+    try {
+      const r = await api<{ kinds: SourceReport[] }>("/api/uploads", { method: "POST", body: { action: "sourceSaveAll", sourceId: source.id, batchIds: ids } });
+      setAllReports(r.kinds);
+      setNotice(`Saved from ${source.name}: ${r.kinds.map((k) => `${TEMPLATES[k.dataType].label} ${num(k.rowsOk)}`).join(", ")}.`);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
+  }
+
   /** What the nightly load does, now: one fetch, every kind of data whose mapping passed a preview. */
   async function loadAll() {
     const kinds = LOAD_ORDER.filter((t) => source.mapping[t] && Object.keys(source.mapping[t]!).length);
@@ -263,8 +287,9 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
     if (!confirm(`Fetch ${source.name} and save ${kinds.map((t) => TEMPLATES[t].label).join(", ")} now? Rows with errors are skipped and listed in the upload log.`)) return;
     setBusy("all"); setError(""); setNotice(""); setReport(null);
     try {
-      const r = await api<{ records: number; loaded: { dataType: DataType; rowsOk: number; rowsError: number }[] }>("/api/uploads", { method: "POST", body: { action: "sourceLoadAll", sourceId: source.id } });
-      setNotice(`${num(r.records)} records fetched. Saved: ${r.loaded.map((l) => `${TEMPLATES[l.dataType].label} ${num(l.rowsOk)}${l.rowsError ? ` (${num(l.rowsError)} with errors, see the upload log)` : ""}`).join(", ")}.`);
+      const r = await api<{ loaded: { dataType: DataType; rowsOk: number; rowsError: number }[]; problems: { error: string }[] }>("/api/uploads", { method: "POST", body: { action: "sourceLoadAll", sourceId: source.id } });
+      if (r.problems.length) setError(r.problems.map((p) => p.error).join("; "));
+      else setNotice(`Saved: ${r.loaded.map((l) => `${TEMPLATES[l.dataType].label} ${num(l.rowsOk)}${l.rowsError ? ` (${num(l.rowsError)} with errors, see the upload log)` : ""}`).join(", ")}.`);
     } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
   }
 
@@ -296,7 +321,10 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
           <CardDescription className="font-mono text-xs [overflow-wrap:anywhere]">GET {source.url}{source.hasKey && <> · {source.headerName}: …{source.keyHint || "••••"}</>}</CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => void loadAll()} disabled={busy !== ""} title="Fetch once and save every kind of data whose mapping passed a preview (what the nightly load does)">
+          <Button variant="outline" onClick={() => void previewAll()} disabled={busy !== ""} title="Fetch once and preview every kind of data whose mapping passed a preview, together, in load order; then save them all at once">
+            {busy === "previewAll" ? "Previewing…" : "Preview all mapped"}
+          </Button>
+          <Button variant="outline" onClick={() => void loadAll()} disabled={busy !== ""} title="Fetch once and save every kind of data whose mapping passed a preview, without a preview (what the nightly load does)">
             {busy === "all" ? "Loading…" : "Load all mapped now"}
           </Button>
           <Button onClick={() => void fetchNow()} disabled={busy !== ""}><CloudDownload /> {busy === "fetch" ? "Fetching…" : fetched ? "Fetch again" : "Fetch"}</Button>
@@ -305,7 +333,49 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
       <CardContent className="space-y-6">
         <Message kind="error">{error}</Message>
         <Message kind="success">{notice}</Message>
-        {!fetched && !error && <p className="text-sm text-muted-foreground">Press Fetch to call the address with the key and see what it sends.</p>}
+        {allReports && (
+          <div className="space-y-3 rounded-lg border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-medium">{allReports.every((k) => k.status === "saved") ? "Saved together" : "Preview of everything mapped, from one fetch"}</h3>
+              {allReports.some((k) => k.status === "preview") && (
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={() => void saveAll()} disabled={busy !== ""}>{busy === "saveAll" ? "Saving…" : `Save all (${allReports.filter((k) => k.status === "preview").length} kinds)`}</Button>
+                  <Button size="sm" variant="outline" onClick={() => setAllReports(null)} disabled={busy !== ""}>Close</Button>
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">Each kind is checked as if the ones above it were already saved. Save all saves every kind in one go, or nothing if the feed changed meanwhile. Rows with errors are skipped and listed.</p>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Data</TableHead><TableHead className="text-right">Clean rows</TableHead><TableHead className="text-right">With errors</TableHead>
+                  <TableHead className="text-right">Warnings</TableHead><TableHead className="text-right">New</TableHead><TableHead className="text-right">Changed</TableHead><TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {allReports.map((k) => {
+                  const main = Object.entries(k.tables).filter(([t]) => t !== "source_record").at(-1)?.[1];
+                  return (
+                    <TableRow key={k.dataType}>
+                      <TableCell>{TEMPLATES[k.dataType].label}{k.status === "failed" && <Pill tone="bad" className="ml-2">Rejected</Pill>}{k.status === "saved" && <Pill tone="good" className="ml-2">Saved</Pill>}</TableCell>
+                      <TableCell className="text-right tabular-nums">{num(k.rowsOk)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{k.rowsError ? <span className="text-destructive">{num(k.rowsError)}</span> : 0}</TableCell>
+                      <TableCell className="text-right tabular-nums">{num(k.warningsTotal ?? 0)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{main ? num(main.new) : "–"}</TableCell>
+                      <TableCell className="text-right tabular-nums">{main ? num(main.changed) : "–"}</TableCell>
+                      <TableCell className="text-right"><Button size="sm" variant="ghost" onClick={() => setOpenKind(openKind === k.dataType ? null : k.dataType)}>{openKind === k.dataType ? "Hide" : "Details"}</Button></TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+            {openKind && (() => {
+              const k = allReports.find((x) => x.dataType === openKind)!;
+              return <PreviewReport report={k} busy fromSource hideActions onSave={() => undefined} onDiscard={() => undefined} />;
+            })()}
+          </div>
+        )}
+        {!fetched && !error && !allReports && <p className="text-sm text-muted-foreground">Press Fetch to call the address with the key and see what it sends, or Preview all mapped to check everything already mapped together.</p>}
 
         {fetched && (
           <>

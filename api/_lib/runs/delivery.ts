@@ -151,7 +151,7 @@ export async function computeDelivery(client: pg.ClientBase, ctx: DeliveryContex
     const r = await client.query(
       `select gl.po_line_id, g.grpo_no || '/' || gl.line_no as grpo_no, to_char(g.grpo_date, 'YYYY-MM-DD') as d,
               gl.qty::float8 as qty, gl.returned_qty::float8 as ret, (gl.qty - gl.returned_qty)::float8 as good
-         from grpo_line gl join grpo g on g.id = gl.grpo_id and g.deleted_at is null
+         from grpo_line gl join grpo g on g.id = gl.grpo_id and g.deleted_at is null and not is_cancelled(g.status)
         where gl.deleted_at is null and gl.po_line_id = any($1)
         order by g.grpo_date, g.grpo_no, gl.line_no`,
       [lineIds],
@@ -181,7 +181,7 @@ export async function computeDelivery(client: pg.ClientBase, ctx: DeliveryContex
        from po_line l
        join purchase_order o on o.id = l.purchase_order_id and o.deleted_at is null and o.doc_status <> 'Cancelled'
        join grpo_line gl on gl.po_line_id = l.id and gl.deleted_at is null
-       join grpo g on g.id = gl.grpo_id and g.deleted_at is null and g.grpo_date < $2
+       join grpo g on g.id = gl.grpo_id and g.deleted_at is null and not is_cancelled(g.status) and g.grpo_date < $2
       where l.deleted_at is null and o.supplier_id = any($1)
       group by o.supplier_id, l.item_id, o.id, l.id, o.po_date`,
     [supplierIds, ctx.start],

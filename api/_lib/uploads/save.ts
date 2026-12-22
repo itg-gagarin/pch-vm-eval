@@ -36,6 +36,7 @@ export async function saveRows(db: pg.ClientBase, check: CheckResult, batchId: n
     po: () => savePurchaseOrders(ctx, rows),
     mrreg: () => saveMrreg(ctx, rows, check.presentColumns),
     grpo: () => saveReceipts(ctx, rows, check.presentColumns.includes("returned_qty")),
+    p1: () => saveP1(ctx, rows),
     lead_time: () => saveLeadTimes(ctx, rows),
     holiday: () => saveHolidays(ctx, rows),
   };
@@ -281,6 +282,32 @@ async function saveMrreg(ctx: Ctx, rows: Row[], present: string[]): Promise<Tabl
       col(rows, "uom"), present, ctx.batchId, ctx.user, col(rows, "status")],
     rows.length);
   return { mrreg_line };
+}
+
+/**
+ * Spreadsheet P1 (slice 15): the ATD of Import shipments. The PO and line are linked when loaded
+ * (and again at each load, so a P1 loaded before its PO links later). A corrected ATD keeps the first.
+ */
+async function saveP1(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
+  const p1_line = await upsert(ctx, `
+    insert into p1_line (po_no, po_line_no, reference, atd, atd_first, qty, vendor_code, purchase_order_id, po_line_id, import_batch_id, created_by, updated_by)
+    select t.po_no, t.po_line_no, coalesce(t.reference, ''), t.atd, t.atd, t.qty, t.vendor_code, po.id, pl.id, $7, $8, $8
+      from unnest($1::text[], $2::int[], $3::text[], $4::date[], $5::numeric[], $6::text[]) as t(po_no, po_line_no, reference, atd, qty, vendor_code)
+      left join purchase_order po on po.po_no = t.po_no and po.deleted_at is null
+      left join po_line pl on pl.purchase_order_id = po.id and pl.line_no = t.po_line_no and pl.deleted_at is null
+    on conflict (po_no, coalesce(po_line_no, -1), reference) where deleted_at is null do update
+      set atd = excluded.atd, atd_first = coalesce(p1_line.atd_first, excluded.atd),
+          qty = coalesce(excluded.qty, p1_line.qty), vendor_code = coalesce(excluded.vendor_code, p1_line.vendor_code),
+          purchase_order_id = coalesce(excluded.purchase_order_id, p1_line.purchase_order_id),
+          po_line_id = coalesce(excluded.po_line_id, p1_line.po_line_id),
+          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
+      where (p1_line.atd, p1_line.qty, p1_line.vendor_code, p1_line.purchase_order_id, p1_line.po_line_id)
+            is distinct from (excluded.atd, coalesce(excluded.qty, p1_line.qty), coalesce(excluded.vendor_code, p1_line.vendor_code),
+                              coalesce(excluded.purchase_order_id, p1_line.purchase_order_id), coalesce(excluded.po_line_id, p1_line.po_line_id))
+    returning (xmax = 0) as inserted`,
+    [col(rows, "po_no"), col(rows, "po_line_no"), col(rows, "reference"), col(rows, "atd"), col(rows, "qty"), col(rows, "vendor_code"), ctx.batchId, ctx.user],
+    rows.length);
+  return { p1_line };
 }
 
 async function saveLeadTimes(ctx: Ctx, rows: Row[]): Promise<TableCounts> {

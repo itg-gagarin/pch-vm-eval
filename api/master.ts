@@ -1,6 +1,6 @@
 // /api/master (F-01 follow-up; user request 15 Dec 2026): read-only master data screens.
 //
-// GET ?type=suppliers|items|groups|po|mrreg|grpo|lead_times|holidays&q=&group=&filters=&offset=&limit=
+// GET ?type=suppliers|items|groups|po|mrreg|grpo|p1|lead_times|holidays&q=&group=&filters=&offset=&limit=
 //      one page of a list, newest or by code, with a search over codes and names.
 //      filters (16 Dec 2026): JSON {"<name>": {"in": ["a","b"]} | {"min": "...", "max": "..."}}, names
 //      from the list's own filter set below (any other name is refused, so nothing reaches the SQL
@@ -100,6 +100,22 @@ const LISTS: Record<string, ListDef> = {
       mrregDate: { label: "MRReg date", expr: "m.mrreg_date", kind: "range", type: "date" },
       open: { label: "Open", expr: "case when m.open_qty_reg is null then 'Not given' when m.open_qty_reg > 0 then 'Still open' else 'Fully received' end", kind: "values" },
       itemGroup: { label: "Item group", expr: "i.item_group", kind: "values" },
+    },
+  },
+  // Spreadsheet P1 (slice 15): the PO may not be loaded yet, so the supplier and group can be empty.
+  p1: {
+    select: `p.id, p.po_no, p.po_line_no, nullif(p.reference, '') as reference, to_char(p.atd, 'YYYY-MM-DD') as atd,
+             to_char(p.atd_first, 'YYYY-MM-DD') as atd_first, p.qty::float8 as qty, x.id as supplier_id, x.vendor_code, x.name,
+             case when p.po_line_id is not null then 'PO line' when p.purchase_order_id is not null then 'Whole PO' else 'Not loaded' end as linked`,
+    from: `p1_line p left join purchase_order o on o.id = p.purchase_order_id left join supplier x on x.id = o.supplier_id
+           left join vendor_group g on g.id = x.vendor_group_id where p.deleted_at is null`,
+    search: "(p.po_no ilike $1 or p.reference ilike $1 or x.vendor_code ilike $1 or x.name ilike $1)",
+    group: "g.code = $2",
+    order: "p.atd desc, p.po_no desc, p.po_line_no nulls first",
+    filters: {
+      group: GROUP,
+      atd: { label: "ATD", expr: "p.atd", kind: "range", type: "date" },
+      linked: { label: "Matched to", expr: "case when p.po_line_id is not null then 'PO line' when p.purchase_order_id is not null then 'Whole PO' else 'Not loaded' end", kind: "values" },
     },
   },
   grpo: {

@@ -107,6 +107,12 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     await purchase("VD", "PO-D1", "2027-05-01", 10_000_000, 2);                 // out of scope
     await purchase("VD", "PO-D2", "2027-05-02", 99_000_000, 0, "2027-05-02", "USD"); // USD: not counted (Q-05)
     await purchase("VD", "PO-D3", "2027-05-03", 99_000_000, 0, "2027-05-03", "IDR", "Cancelled"); // cancelled: not counted
+    // Release 1.1 A4: a GRPO cancelled in SAP is left out of scoring (5 more lines for VD, not counted).
+    await sql(`with g as (insert into grpo (grpo_no, grpo_date, supplier_id, status, created_by, updated_by)
+                          select 'GR-D1-CANCELLED', '2027-05-04', id, 'Cancelled', 't', 't' from supplier where vendor_code = 'VD' returning id)
+               insert into grpo_line (grpo_id, line_no, po_line_id, qty, created_by, updated_by)
+               select g.id, n, l.id, 1, 't', 't' from g, generate_series(0, 4) n,
+                      po_line l join purchase_order o on o.id = l.purchase_order_id where o.po_no = 'PO-D1'`);
     await purchase("VT", "PO-T1", "2027-02-10", 500_000_000, 20);               // Score off below
     await purchase("VQ", "PO-Q1", "2026-12-20", 70_000_000, 11, "2027-01-05");  // PO before the period; receipts inside
   });
@@ -151,7 +157,7 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     expect(by.VB).toMatchObject({ inAnd: false, inOr: true, inScope: false, reason: "3 receipt lines, below 10" });
     expect(by.VC).toMatchObject({ inAnd: false, inOr: true, reason: "PO value Rp 5.000.000 is below Rp 50.000.000" });
     // USD and cancelled POs are not in the PO value.
-    expect(by.VD).toMatchObject({ poValue: 10_000_000, grpoLines: 2, inAnd: false, inOr: false });
+    expect(by.VD).toMatchObject({ poValue: 10_000_000, grpoLines: 2, inAnd: false, inOr: false }); // the cancelled GRPO's 5 lines are not counted
     // PO dated before the period: no PO value; its receipts in the period still count.
     expect(by.VQ).toMatchObject({ poValue: 0, grpoLines: 11, inAnd: false, inOr: true, reason: "No PO value in the period" });
     expect(by.VT).toMatchObject({ inAnd: false, inOr: false, reason: "Vendor group V. Import Timber: Score is switched off" });

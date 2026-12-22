@@ -64,7 +64,7 @@ export async function applyFlagRules(client: pg.ClientBase, runId: number, rules
           continue;
         }
         sql = lineFlag(`l.metric = 'delivery' and exists (
-            select 1 from grpo_line gl join grpo g on g.id = gl.grpo_id
+            select 1 from grpo_line gl join grpo g on g.id = gl.grpo_id and not is_cancelled(g.status)
              where gl.po_line_id = l.po_line_id and gl.deleted_at is null and gl.returned_qty > 0 and g.grpo_date between $6 and $7)
           and not exists (
             select 1 from ncf n join po_line pl on pl.id = l.po_line_id join purchase_order o on o.id = pl.purchase_order_id

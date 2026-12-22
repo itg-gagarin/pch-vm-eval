@@ -55,6 +55,7 @@ type NumberFormat = "auto" | "id" | "en";
 const TABLE_LABELS: Record<string, string> = {
   vendor_group: "Vendor groups", supplier: "Suppliers", item: "Items", purchase_order: "POs", po_line: "PO lines",
   mrreg_line: "MRReg lines", grpo: "GRPOs", grpo_line: "GRPO lines", lead_time: "Lead times", holiday: "Holidays",
+  p1_line: "Spreadsheet P1 lines (ATD)",
   source_record: "Original records (all fields, kept as sent)",
 };
 
@@ -291,7 +292,7 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: "go
 }
 
 /** The checked file or feed: counts, what saving would change, row errors, first clean rows. Also used by data sources. */
-export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource = false }: { report: Report; busy: boolean; onSave: () => void; onDiscard: () => void; fromSource?: boolean }) {
+export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource = false, hideActions = false }: { report: Report; busy: boolean; onSave: () => void; onDiscard: () => void; fromSource?: boolean; hideActions?: boolean }) {
   // Sample: required columns and the optional ones the rows fill, so a wide template stays readable.
   const columns = TEMPLATES[r.dataType].columns.filter((c) => c.required || r.sample.some((row) => row[c.name] !== null && row[c.name] !== undefined && row[c.name] !== "")).map((c) => c.name);
   const title = r.status === "saved" ? "Saved" : r.status === "failed" ? (fromSource ? "Rejected" : "File rejected") : "Preview";
@@ -347,7 +348,7 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
           </div>
         )}
 
-        {r.status === "preview" && (
+        {r.status === "preview" && !hideActions && (
           <div className="flex flex-wrap gap-2">
             <Button onClick={onSave} disabled={busy || r.rowsOk === 0}>
               <Save /> Save {num(r.rowsOk)} clean rows{r.rowsError > 0 ? ` (skip ${num(r.rowsError)} with errors)` : ""}

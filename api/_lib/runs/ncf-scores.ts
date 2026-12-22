@@ -108,7 +108,7 @@ export async function computeNcfScores(client: pg.ClientBase, ctx: NcfContext) {
   // Suppliers with goods on GRPO in the period.
   const withGrpo = new Set((await client.query(
     `select distinct g.supplier_id from grpo g join grpo_line gl on gl.grpo_id = g.id and gl.deleted_at is null
-      where g.deleted_at is null and g.grpo_date between $2 and $3 and g.supplier_id = any($1)`,
+      where g.deleted_at is null and not is_cancelled(g.status) and g.grpo_date between $2 and $3 and g.supplier_id = any($1)`,
     [supplierIds, ctx.start, ctx.end],
   )).rows.map((r) => Number(r.supplier_id)));
 
@@ -144,7 +144,7 @@ export async function computeNcfScores(client: pg.ClientBase, ctx: NcfContext) {
        join grpo_line gl on gl.grpo_id = g.id and gl.deleted_at is null
        join po_line l on l.id = gl.po_line_id
        join item i on i.id = l.item_id
-      where g.deleted_at is null and g.grpo_date between $2 and $3 and g.supplier_id = any($1)
+      where g.deleted_at is null and not is_cancelled(g.status) and g.grpo_date between $2 and $3 and g.supplier_id = any($1)
       group by g.supplier_id, l.item_id, i.item_code`,
     [supplierIds, ctx.start, ctx.end],
   )).rows;

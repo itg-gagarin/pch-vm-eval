@@ -5,7 +5,7 @@
 // They still need confirming with the key user against real SAP B1 exports (docs/SPEC.md Q-20).
 // Change them here only: the checks, the screen and the template download all read this file.
 
-export const DATA_TYPES = ["supplier", "item", "po", "mrreg", "grpo", "lead_time", "holiday"] as const;
+export const DATA_TYPES = ["supplier", "item", "po", "mrreg", "grpo", "p1", "lead_time", "holiday"] as const;
 export type DataType = (typeof DATA_TYPES)[number];
 
 export function isDataType(v: unknown): v is DataType {
@@ -117,6 +117,18 @@ export const TEMPLATES: Record<DataType, Template> = {
       col("mrreg_no", false, "text", "MRReg number named on the GRPO line (MRReg No. on GRPO)", "MR-2026-00123"),
     ],
   },
+  p1: {
+    label: "Spreadsheet P1 (ATD, Import)",
+    help: "The actual time of departure (ATD) of Import shipments, kept in Spreadsheet P1 (not in SAP). Load after the PO lines. One row per PO line and shipment; leave the PO line empty when the ATD is for the whole PO. The columns are provisional until the owner confirms the real sheet (SPEC Q-48).",
+    columns: [
+      col("po_no", true, "text", "PO number (SAP DocNum); the PO need not be loaded yet, it is linked when it is", "4500012345"),
+      col("atd", true, "date", "Actual time of departure", "12/01/2026"),
+      col("po_line_no", false, "int", "PO line number; empty = every line of the PO", "0"),
+      col("reference", false, "text", "B/L or shipment number, to tell several shipments of one PO line apart", "BL-2026-0042"),
+      col("qty", false, "number", "Quantity shipped", "400"),
+      col("vendor_code", false, "text", "Supplier's SAP vendor code, if the sheet has it", "V00123"),
+    ],
+  },
   lead_time: {
     label: "Lead times",
     help: "Load after suppliers and items. Leave item_code empty for a lead time that covers all the supplier's items.",
@@ -138,7 +150,7 @@ export const TEMPLATES: Record<DataType, Template> = {
 };
 
 /** The order the screen suggests, because later files look up codes from earlier ones. */
-export const LOAD_ORDER: DataType[] = ["supplier", "item", "po", "mrreg", "grpo", "lead_time", "holiday"];
+export const LOAD_ORDER: DataType[] = ["supplier", "item", "po", "mrreg", "grpo", "p1", "lead_time", "holiday"];
 
 /** Biggest file accepted, in characters. Vercel refuses request bodies above about 4.5 MB. */
 export const MAX_FILE_CHARS = 4_000_000;

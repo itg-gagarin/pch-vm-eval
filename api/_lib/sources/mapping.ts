@@ -105,7 +105,10 @@ export function guessMapping(type: DataType, fields: string[]): Mapping {
     if (f) out[c.name] = { field: f };
   }
   const required = TEMPLATES[type].columns.filter((c) => c.required);
-  return required.filter((c) => out[c.name]).length * 2 >= required.length ? out : {};
+  const found = required.filter((c) => out[c.name]).length;
+  // Small templates (P1: PO number and ATD) need every required column, so a SAP feed with a
+  // "PO No." alone is not taken for Spreadsheet P1.
+  return (required.length <= 2 ? found === required.length : found * 2 >= required.length) ? out : {};
 }
 
 /** SAP and n8n field names seen for each template column (B1 names and the MRReg feed's names); "type.column" for one template only. */
@@ -159,6 +162,11 @@ const SYNONYMS: Record<string, string[]> = {
   "mrreg.po_line_no": ["PO Line No.", "PO Line"],
   "supplier.vendor_group_name": ["Vendor Group", "GroupName"],
   "item.description": ["Item Name", "Item Description", "Dscription", "ItemName"],
+  // Spreadsheet P1 (interim names until the owner sends the sheet, SPEC Q-48).
+  atd: ["ATD", "ATD (P1)", "Actual Time of Departure", "Actual Departure"],
+  reference: ["B/L No.", "BL No", "Bill of Lading", "Shipment No.", "Shipment No", "Reference"],
+  "p1.po_line_no": ["PO Line No.", "PO Line"],
+  "p1.qty": ["Qty Shipped", "Shipped Qty", "Qty"],
   qty_reg: ["Qty Reg", "Registered Qty"],
   open_qty_reg: ["Open Qty Reg", "Open Qty"],
 };

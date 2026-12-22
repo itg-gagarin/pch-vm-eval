@@ -325,6 +325,23 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
       expect((await sql("select record->>'eta' as eta from source_record where record_key = 'PT-7002|0'")).rows[0].eta).toBe("20/01/0202");
     });
 
+    it("slice 15: Spreadsheet P1 rows link to the PO line, the whole PO, or wait for the PO; a corrected ATD keeps the first", async () => {
+      const file = ["po_no;po_line_no;atd;reference;qty", "PT-7001;0;12/01/2026;BL-1;10", "PT-7001;;13/01/2026;;", "PT-NOT-YET;0;14/01/2026;;", "PT-7001;0;15/01/2026;BL-1;5"].join("\n");
+      const p = await call({ action: "preview", dataType: "p1", content: file, numberFormat: "auto", fileName: "p1.csv" });
+      // The same PO line and reference twice in one file is an error on both rows.
+      expect(p.body.errors.map((e) => e.rowNo).sort()).toEqual([2, 5]);
+      const ok = ["po_no;po_line_no;atd;reference;qty", "PT-7001;0;12/01/2026;BL-1;10", "PT-7001;;13/01/2026;;", "PT-NOT-YET;0;14/01/2026;;"].join("\n");
+      expect((await load("p1", ok)).tables.p1_line).toEqual({ new: 3, changed: 0, unchanged: 0 });
+      const rows = (await sql(`select po_no, po_line_no, reference, po_line_id is not null as line, purchase_order_id is not null as po from p1_line order by po_no, po_line_no nulls first`)).rows;
+      expect(rows).toEqual([
+        { po_no: "PT-7001", po_line_no: null, reference: "", line: false, po: true },
+        { po_no: "PT-7001", po_line_no: 0, reference: "BL-1", line: true, po: true },
+        { po_no: "PT-NOT-YET", po_line_no: 0, reference: "", line: false, po: false },
+      ]);
+      await load("p1", "po_no;po_line_no;atd;reference\nPT-7001;0;16/01/2026;BL-1");
+      expect((await sql("select atd::text, atd_first::text, qty::text from p1_line where reference = 'BL-1'")).rows[0]).toEqual({ atd: "2026-01-16", atd_first: "2026-01-12", qty: "10.0000" });
+    });
+
     it("SAP O / C status letters read as Open / Closed", async () => {
       const r = await load("po", ["po_no;line_no;po_date;vendor_code;item_code;qty;uom;line_total;currency;doc_status;line_status",
         "PT-7004;0;05/01/2026;VT001;IT-01;10;KG;1.000,00;IDR;C;O"].join("\n"));

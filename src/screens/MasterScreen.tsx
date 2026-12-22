@@ -112,6 +112,17 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
       { header: "Returned", align: "right", value: (r) => (Number(r.returnedQty) > 0 ? "Has a return" : "No return"), cell: (r) => Number(r.returnedQty) > 0 ? <Pill tone="warn" className="nums">{fmt(Number(r.returnedQty))}</Pill> : n(r.returnedQty) },
     ],
   },
+  p1: {
+    label: "Spreadsheet P1", group: true, help: "Actual time of departure (ATD) of Import shipments, from Spreadsheet P1 (not in SAP). Matched to = the PO line it belongs to, the whole PO when the sheet gives no line, or Not loaded when the PO is not in the app yet. When an ATD is corrected the first one is kept too. Columns are provisional (SPEC Q-48).",
+    cols: [
+      { header: "PO / line", value: (r) => String(r.poNo), cell: (r) => mono(r.poLineNo === null ? `${r.poNo} (whole PO)` : `${r.poNo}/${r.poLineNo}`) },
+      { header: "Supplier", cell: (r) => (r.supplierId ? supplierLink(r) : <span className="text-muted-foreground">–</span>) },
+      { header: "ATD", value: (r) => String(r.atd ?? ""), cell: (r) => <span className="leading-tight"><span className="block">{date(r.atd)}</span>{r.atdFirst !== r.atd && <span className="block text-xs text-muted-foreground">first {date(r.atdFirst)}</span>}</span> },
+      { header: "Reference", value: (r) => String(r.reference ?? ""), cell: (r) => (r.reference ? mono(r.reference) : <span className="text-muted-foreground">–</span>) },
+      { header: "Qty", align: "right", value: (r) => (r.qty === null ? null : Number(r.qty)), cell: (r) => (r.qty === null ? <span className="text-muted-foreground">–</span> : n(r.qty)) },
+      { header: "Matched to", value: (r) => String(r.linked), cell: (r) => <Pill tone={r.linked === "Not loaded" ? "warn" : "good"}>{String(r.linked)}</Pill> },
+    ],
+  },
   lead_times: {
     label: "Lead times", group: true, help: "Lead time per supplier (and item), in days. No item = it covers all the supplier's items. The ones loaded so far are the Excel prototype's estimates (\"Lead time estimate (days)\" on Data_PO_Lines), not agreed lead times: the agreed ones are to come from the Delivery spreadsheet (SPEC 3.4, OPEN-7).",
     cols: [
