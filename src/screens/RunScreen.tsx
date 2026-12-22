@@ -7,12 +7,13 @@
 // yet, the non-standard price review list, the review (flags, exclusions, notes) and data issues.
 // Slice 8: the evaluator submits; the Div. Head approves and locks, or sends back with a note.
 // Each supplier opens its own page (#/runs/<run>/supplier/<supplier>).
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { defaultPeriod, pickRun } from "../../api/_lib/run-choice";
 import { Ban, ChartColumn, Check, Download, Ellipsis, Flag, Loader2, Lock, MessageSquarePlus, Play, Plus, RotateCcw, Send, Trash2, TriangleAlert, Undo2, UserRoundCog } from "lucide-react";
 import { api } from "../api";
 import { APPROVAL_FLOW, can, type Role } from "../../api/_lib/permissions";
 import { PillTab, PillTabsList } from "@/components/pill-tabs";
-import { DeletePeriodDialog, NewPeriodDialog, nextPeriodCode } from "@/components/new-period-dialog";
+import { DeletePeriodDialog, NewPeriodDialog, dateRange, nextPeriodCode } from "@/components/new-period-dialog";
 import { PchReport } from "./ReportsScreen";
 import { Message, PageHeader, num, when } from "@/components/page";
 import { Legend } from "@/components/legend";
@@ -34,7 +35,7 @@ import {
 
 interface RunListItem { id: number; period: string; periodId: number; version: number; status: RunStatus; scopeRule: Rule; suppliers: number; createdAt: string; createdBy: string }
 interface PeriodItem { id: number; code: string; trialRound: boolean; startDate: string; endDate: string }
-interface Coverage { pos: number; receipts: number; ncfs: number; latestPo: string | null; latestReceipt: string | null }
+interface Coverage { pos: number; receipts: number; arrivals: number; ncfs: number; latestPo: string | null; latestReceipt: string | null }
 interface Side { suppliers: number; poValue: number; poValuePct: number | null }
 interface RunDetail {
   run: {
@@ -76,14 +77,28 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   const [showSpread, setShowSpread] = useState(false);
   const [coverage, setCoverage] = useState<Coverage | null>(null);
 
-  async function loadList(select?: number) {
+  // One period picker drives the run shown, Run and Delete (slice 13, C3). The current choice is read
+  // through a ref, so a reload after an action keeps it.
+  const choice = useRef({ periodId, runId });
+  choice.current = { periodId, runId };
+  async function loadList(select?: number, period?: number) {
     const r = await api<{ runs: RunListItem[]; periods: PeriodItem[] }>("/api/runs");
     setRuns(r.runs);
     setPeriods(r.periods);
-    // The newest period without a run yet, else the newest period.
-    const newest = r.periods; // newest first by first day (server order)
-    setPeriodId((p) => p || String((newest.find((x) => !r.runs.some((run) => run.periodId === x.id)) ?? newest[0])?.id ?? ""));
-    setRunId((cur) => select ?? (cur !== null && r.runs.some((x) => x.id === cur) ? cur : r.runs[0]?.id ?? null));
+    const cur = choice.current;
+    const runOf = (id: number | null | undefined) => (id ? r.runs.find((x) => x.id === id) : undefined);
+    const p = runOf(select)?.periodId ?? period
+      ?? (r.periods.some((x) => String(x.id) === cur.periodId) ? Number(cur.periodId) : undefined)
+      ?? runOf(cur.runId)?.periodId
+      ?? defaultPeriod(r.periods, r.runs)?.id;
+    setPeriodId(p === undefined ? "" : String(p));
+    const inPeriod = r.runs.filter((x) => x.periodId === p);
+    setRunId(select ?? (inPeriod.some((x) => x.id === cur.runId) ? cur.runId : pickRun(inPeriod)?.id ?? null));
+  }
+  /** The person picks a period: its final run, else its newest draft, else "No run yet". */
+  function choosePeriod(id: string) {
+    setPeriodId(id);
+    setRunId(pickRun(runs.filter((x) => String(x.periodId) === id))?.id ?? null);
   }
   useEffect(() => { loadList().catch((e) => setError(e.message)); }, []);
   // A success message goes away by itself, so it does not push the table down for long.
@@ -99,7 +114,11 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
     api<Coverage>(`/api/runs?coverage=${periodId}`).then(setCoverage).catch(() => setCoverage(null));
   }, [periodId, runs]);
   useEffect(() => {
-    if (runId === null) { setDetail(null); return; }
+    if (runId === null) {
+      setDetail(null);
+      if (window.location.hash.startsWith("#/runs/")) window.history.replaceState(null, "", "#/runs");
+      return;
+    }
     // Keep the address in step, so a link or "back" returns to this run.
     if (window.location.hash !== `#/runs/${runId}`) window.history.replaceState(null, "", `#/runs/${runId}`);
     setWaiting(null);
@@ -182,6 +201,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
   }, [detail]);
 
   const periodChoice = periods.find((p) => String(p.id) === periodId);
+  const periodRuns = runs.filter((r) => String(r.periodId) === periodId);
   const ruleWhy = !detail ? "" : !mayRun ? "Only the evaluator and Admin can change the scope rule." : detail.run.status !== "draft" ? (APPROVAL_FLOW ? "The rule is fixed once the run is submitted." : "The rule is fixed once the run is final.") : "";
   const mayReview = !!detail && can(role, "review.edit") && detail.run.status === "draft";
   const go = (r: SupplierRow) => { if (detail) window.location.hash = supplierHref(detail.run.id, r.supplierId); };
@@ -191,11 +211,11 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
       <PageHeader
         title="Runs and review"
         description="Choose a period and press Run. Each run is a new version; finalise the one that counts."
-        actions={mayRun && (
+        actions={(
           <>
-            <Button variant="outline" size="lg" className="bg-card px-4" onClick={() => { setPeriodError(""); setNewPeriod(nextPeriodCode(periods.map((p) => p.code))); }}><Plus /> New period</Button>
-            <Select value={periodId} onValueChange={setPeriodId}>
-              <SelectTrigger aria-label="Period to run" className="w-48 bg-card"><SelectValue placeholder="Choose a period" /></SelectTrigger>
+            {mayRun && <Button variant="outline" size="lg" className="bg-card px-4" onClick={() => { setPeriodError(""); setNewPeriod(nextPeriodCode(periods.map((p) => p.code))); }}><Plus /> New period</Button>}
+            <Select value={periodId} onValueChange={choosePeriod}>
+              <SelectTrigger aria-label="Period" className="w-48 bg-card"><SelectValue placeholder="Choose a period" /></SelectTrigger>
               <SelectContent>
                 {periods.map((p) => (
                   <SelectItem key={p.id} value={String(p.id)}>
@@ -211,7 +231,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
                 aria-label={`Delete period ${periodChoice?.code ?? ""}`} title={periodChoice ? `Delete period ${periodChoice.code}` : "Choose a period"}
                 onClick={() => { setPeriodError(""); setDeleting(true); }}><Trash2 /></Button>
             )}
-            <Button size="lg" className="px-4" disabled={busy || !periodChoice} onClick={() => void startRun()}><Play /> {busy ? "Running…" : "Run"}</Button>
+            {mayRun && <Button size="lg" className="px-4" disabled={busy || !periodChoice} onClick={() => void startRun()}><Play /> {busy ? "Running…" : "Run"}</Button>}
           </>
         )}
       />
@@ -264,8 +284,7 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
             setBusy(true); setPeriodError("");
             try {
               const r = await api<{ period: { id: number; code: string } }>("/api/settings", { method: "POST", body: { action: "createPeriod", code, startDate, endDate, trialRound } });
-              await loadList();
-              setPeriodId(String(r.period.id));
+              await loadList(undefined, r.period.id);
               setNewPeriod(null);
               setNotice(`Period ${r.period.code} created. Choose Run to score it with the general settings.`);
             } catch (e) { setPeriodError((e as Error).message); } finally { setBusy(false); }
@@ -288,19 +307,35 @@ export function RunScreen({ role, initialRunId = null, actAs }: { role: Role; in
           }} />
       )}
 
-      {runs.length === 0 ? (
+      {periodRuns.length === 0 ? (
         <Card>
           <CardHeader>
-            <CardTitle>No runs yet</CardTitle>
-            <CardDescription>{mayRun ? (periods.length ? "Choose a period and press Run." : "Start with New period, then press Run.") : "The evaluator has not run a period yet."}</CardDescription>
+            <CardTitle>{periodChoice ? `No run yet for ${periodChoice.code}` : "No runs yet"}</CardTitle>
+            <CardDescription>
+              {periodChoice && <>{dateRange(periodChoice.startDate, periodChoice.endDate)}. </>}
+              {mayRun ? (periods.length ? "Press Run to score this period with the general settings." : "Start with New period, then press Run.") : "The evaluator has not run this period yet."}
+            </CardDescription>
           </CardHeader>
+          {mayRun && periodChoice && coverage && (
+            <CardContent className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-4">
+                {([["PO", coverage.pos], ["MRReg lines (arrivals)", coverage.arrivals], ["GRPO receipts", coverage.receipts], ["NCFs", coverage.ncfs]] as const).map(([label, n]) => (
+                  <div key={label} className="rounded-lg border bg-muted/40 px-3 py-2">
+                    <div className="text-xs text-muted-foreground">{label} dated in the period</div>
+                    <div className="text-xl font-semibold tabular-nums">{num(n)}</div>
+                  </div>
+                ))}
+              </div>
+              <Button disabled={busy} onClick={() => void startRun()}><Play /> {busy ? "Running…" : `Run ${periodChoice.code}`}</Button>
+            </CardContent>
+          )}
         </Card>
       ) : (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border bg-card px-3 py-2">
           <Select value={runId === null ? "" : String(runId)} onValueChange={(v) => setRunId(Number(v))}>
             <SelectTrigger aria-label="Run" className="w-60 border-0 bg-transparent px-1 font-medium shadow-none"><SelectValue placeholder="Choose a run" /></SelectTrigger>
             <SelectContent>
-              {runs.map((r) => (
+              {periodRuns.map((r) => (
                 <SelectItem key={r.id} value={String(r.id)}>{r.period} · version {r.version} · {r.status === "draft" ? "Draft" : r.status === "locked" ? (APPROVAL_FLOW ? "Locked" : "Final") : "Submitted"}</SelectItem>
               ))}
             </SelectContent>
@@ -879,11 +914,6 @@ function ReviewPanel({ lists, detail, mayReview, onDone, onError }: {
   );
 }
 
-/** 1 Jul – 31 Dec 2026 */
-function dateRange(start: string, end: string): string {
-  const f = (d: string, year: boolean) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) });
-  return `${f(start, start.slice(0, 4) !== end.slice(0, 4))} – ${f(end, true)}`;
-}
 const day = (d: string | null) => (d ? dateRange(d, d).split(" – ")[1] : "none");
 
 /** Shown only when no PO dated in the chosen period is loaded: a run now would put nobody in scope under AND. */

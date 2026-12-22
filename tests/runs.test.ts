@@ -232,7 +232,8 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     const buyer = await signIn(AS.buyer);
     const list = await (await GET(req("/api/runs", { cookie: buyer }))).json();
     expect(list.runs).toHaveLength(2);
-    expect(list.periods).toEqual([]);
+    // Slice 13: viewers get the periods that have a run they may see (one period picker), never an empty one.
+    expect(list.periods.map((p: { code: string }) => p.code)).toEqual(["2027-H1"]);
     expect((await detail(runId, buyer)).status).toBe(200);
     expect((await detail(runId, divHead)).status).toBe(200);
     expect((await GET(req("/api/runs"))).status).toBe(401);

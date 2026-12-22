@@ -9,6 +9,12 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 
 /** The half-year after the latest one, e.g. 2026-H1 → 2026-H2 → 2027-H1. */
+/** 1 Jul – 31 Dec 2026 */
+export function dateRange(start: string, end: string): string {
+  const f = (d: string, year: boolean) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) });
+  return `${f(start, start.slice(0, 4) !== end.slice(0, 4))} – ${f(end, true)}`;
+}
+
 export function nextPeriodCode(codes: string[]): string {
   const latest = codes.filter((c) => /^\d{4}-H[12]$/.test(c)).sort().at(-1);
   if (!latest) {

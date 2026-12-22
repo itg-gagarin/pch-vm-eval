@@ -201,11 +201,34 @@ describe.skipIf(!TEST_DATABASE_URL)("Review, submit, approve and lock (/api/runs
     expect(row(await detail(id), "VB")).toMatchObject({ grade: "E", action: "Improvement letter (trial round)" });
   });
 
-  it("the dashboard sums up the latest run the role may see", async () => {
+  it("the dashboard opens the period's final run first (slice 13, C2), else its newest draft", async () => {
     const d = await (await GET(req("/api/runs?dashboard=1", { cookie: evaluator }))).json();
-    expect(d.run).toMatchObject({ period: "2027-H1", version: 3 });
-    expect(d.grades.E).toBe(1);
+    expect(d.run).toMatchObject({ period: "2027-H1", version: 1, status: "locked" });
+    const v3 = await (await GET(req("/api/runs?dashboard=1&period=2027-H1&run=" + d.periods[0].runs.find((r: { version: number }) => r.version === 3).id, { cookie: evaluator }))).json();
+    expect(v3.run).toMatchObject({ version: 3, status: "draft" });
+    expect(v3.grades.E).toBe(1);
     const b = await (await GET(req("/api/runs?dashboard=1", { cookie: buyer }))).json();
-    expect(b.run).toMatchObject({ version: 3 }); // approval flow off (16 Dec 2026): buyers see the latest run too
+    expect(b.run).toMatchObject({ version: 1 }); // approval flow off (16 Dec 2026): buyers get the same rule
+  });
+
+  it("slice 13: the Dashboard opens any period and run from the address; a period without a run says so, with its data", async () => {
+    const all = (await (await GET(req("/api/runs", { cookie: evaluator }))).json()).runs as { id: number; version: number; status: string }[];
+    const v1 = all.find((r) => r.version === 1)!;
+    const d1 = await (await GET(req(`/api/runs?dashboard=1&run=${v1.id}`, { cookie: evaluator }))).json();
+    expect(d1.run).toMatchObject({ id: v1.id, version: 1 });
+    expect(d1.period.code).toBe("2027-H1");
+    expect(d1.periods.find((p: { code: string }) => p.code === "2027-H1").runs.length).toBe(all.length);
+    await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "createPeriod", code: "2027-H2" } }));
+    const empty = await (await GET(req("/api/runs?dashboard=1&period=2027-H2", { cookie: evaluator }))).json();
+    expect(empty.run).toBeNull();
+    expect(empty.period.code).toBe("2027-H2");
+    expect(empty.coverage).toMatchObject({ pos: 0, receipts: 0, arrivals: 0, ncfs: 0 });
+    // Without a period asked, the newest period WITH a run opens, not the empty newer one.
+    expect((await (await GET(req("/api/runs?dashboard=1", { cookie: evaluator }))).json()).period.code).toBe("2027-H1");
+    // A buyer sees only periods with a run, and an unknown period is a clear 404.
+    const b = await (await GET(req("/api/runs?dashboard=1", { cookie: buyer }))).json();
+    expect(b.periods.map((p: { code: string }) => p.code)).toEqual(["2027-H1"]);
+    const missing = await GET(req("/api/runs?dashboard=1&period=2027-H2", { cookie: buyer }));
+    expect(missing.status).toBe(404);
   });
 });

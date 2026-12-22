@@ -5,6 +5,10 @@ Write each entry in plain words, describing what users will notice.
 - **Nothing the feed sends is lost any more.** Every row loaded is also kept as it arrived, with all its fields, including those the app has no column for (confirm date, close date, returns…). When a row changes, the old version is kept too, so a PO line shows its first and its latest ETA. Contact persons, phone numbers, emails, addresses and tax IDs are never kept.
 - PO lines now hold the **ETA and ETD from SAP** (first and latest), the ETD on the PO header, the **PR number, PR date and PR required date**, and SAP's own **IDR amount**. MRReg lines and GRPOs keep their SAP status; GRPO lines keep the MRReg number they book.
 - **One bad optional value no longer throws a row away**: an ETD with year 0202 is left empty with a warning, and the rest of the line is saved. Warnings are listed in the preview and the upload log.
+- **Every period can be opened.** The Dashboard has a period picker (and a version picker when a period has several runs); the choice stays in the address, so a reload or a shared link shows the same thing. Runs and review has one period picker that drives the results, Run and Delete.
+- The Dashboard, the PCH report and Runs and review now open **the same run**: the period's final run, or its newest draft if none is final (marked "draft: not final yet").
+- A period that has no run yet says so, shows how many POs, MRReg lines, receipts and NCFs are loaded for its dates, and offers a Run button.
+- The "How this dashboard works" box is closed until you open it.
 - The preview of a data source lists the fields that no column uses (kept only in the original record) and the personal-data fields that are not kept at all.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)

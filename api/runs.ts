@@ -9,7 +9,8 @@
 //      a new draft version for the period, using the period's latest approved settings
 // POST { action: "setScopeRule", runId, rule }     -> runs.create, draft runs only
 // GET ?run=ID&review=1      every exclusion, flag and note of the run (what the Div. Head checks)
-// GET ?dashboard=1          the latest run this role may see, summed up for the Dashboard
+// GET ?dashboard=1[&period=CODE][&run=ID]  a period's run summed up for the Dashboard (slice 13): the
+//                           run asked for, else the period's final run, else its newest draft (run-choice.ts)
 // GET ?run=ID&report=pch    the PCH report (slice 9, F-09; REQ-020): suppliers in scope, ranked, with
 //                           the largest-value item; same visibility as the run (viewers: locked only)
 // Slice 8 (F-08, F-11; SPEC 3.8 to 3.10), all on draft runs only unless said otherwise:
@@ -28,6 +29,7 @@
 import { requirePermission, requireUser } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
 import { getPool } from "./_lib/db.js";
+import { defaultPeriod, pickRun } from "./_lib/run-choice.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
 import { APPROVAL_FLOW, can, canSeeRun, type Permission, type RunStatus } from "./_lib/permissions.js";
 import { computeDelivery } from "./_lib/runs/delivery.js";
@@ -50,7 +52,7 @@ export const GET = handle(async (request) => {
   const db = getPool();
   const runParam = new URL(request.url).searchParams.get("run");
 
-  if (new URL(request.url).searchParams.get("dashboard") !== null) return json(await dashboard(user));
+  if (new URL(request.url).searchParams.get("dashboard") !== null) return json(await dashboard(user, new URL(request.url).searchParams));
   const coverageParam = new URL(request.url).searchParams.get("coverage");
   if (coverageParam !== null) return json(await coverage(toId(coverageParam, "coverage")));
 
@@ -62,13 +64,9 @@ export const GET = handle(async (request) => {
         where r.deleted_at is null
         order by p.start_date desc, p.code desc, r.version desc`,
     )).rows.filter((r) => canSeeRun(user.role, r.status as RunStatus));
-    // Every period: settings are general (migration 0011), so a run can start in any of them.
-    const periods = can(user.role, "runs.create")
-      ? (await db.query(
-        `select id, code, trial_round, to_char(start_date, 'YYYY-MM-DD') as start_date, to_char(end_date, 'YYYY-MM-DD') as end_date
-           from period where deleted_at is null order by start_date desc, code desc`)).rows
-          .map((p) => ({ id: Number(p.id), code: p.code, trialRound: p.trial_round, startDate: p.start_date, endDate: p.end_date }))
-      : [];
+    // Every period for those who run (settings are general, migration 0011, so a run can start in
+    // any of them); for the others, the periods with a run they may see (slice 13: one period picker).
+    const periods = await listPeriods(user, runs.map((r) => Number(r.period_id)));
     return json({
       runs: runs.map((r) => ({
         id: Number(r.id), period: r.period, periodId: Number(r.period_id), version: r.version, status: r.status, scopeRule: r.scope_rule,
@@ -761,17 +759,44 @@ async function reviewLists(runId: number, supplierId: number | null) {
   };
 }
 
-/** The Dashboard (Home): the latest run this role may see, summed up. */
-async function dashboard(user: CurrentUser) {
+/** Periods newest first: every period for those who run, else only those with a run the person may see. */
+async function listPeriods(user: CurrentUser, withRuns: number[]) {
+  const all = (await getPool().query(
+    `select id, code, trial_round, to_char(start_date, 'YYYY-MM-DD') as start_date, to_char(end_date, 'YYYY-MM-DD') as end_date
+       from period where deleted_at is null order by start_date desc, code desc`)).rows
+    .map((p) => ({ id: Number(p.id), code: p.code as string, trialRound: p.trial_round as boolean, startDate: p.start_date as string, endDate: p.end_date as string }));
+  return can(user.role, "runs.create") ? all : all.filter((p) => withRuns.includes(p.id));
+}
+
+/**
+ * The Dashboard (Home): one period's run, summed up (slice 13, C1, C2, C4). The period and run come
+ * from the address; without them, the newest period with a run, and in a period its final run first,
+ * else its newest draft. A period without a run answers run: null with the data loaded for it.
+ */
+async function dashboard(user: CurrentUser, params: URLSearchParams) {
   const db = getPool();
-  const runs = (await db.query(
-    `select r.id, p.code as period, p.start_date::text as period_start, r.version, r.status, r.scope_rule, r.settings_snapshot, r.created_at, r.locked_at
+  const all = (await db.query(
+    `select r.id, p.code as period, r.period_id, p.start_date::text as period_start, r.version, r.status, r.scope_rule, r.settings_snapshot, r.created_at, r.locked_at
        from score_run r join period p on p.id = r.period_id
       where r.deleted_at is null and r.job_status = 'done'
       order by p.start_date desc, p.code desc, r.version desc`,
   )).rows.filter((r) => canSeeRun(user.role, r.status));
-  if (runs.length === 0) return { run: null };
-  const latest = runs[0];
+  const periods = await listPeriods(user, all.map((r) => Number(r.period_id)));
+  const runsOf = (periodId: number) => all.filter((r) => Number(r.period_id) === periodId);
+  const periodList = periods.map((p) => ({ ...p, runs: runsOf(p.id).map((r) => ({ id: Number(r.id), version: r.version, status: r.status })) }));
+
+  const askedRun = params.get("run") ? all.find((r) => String(r.id) === params.get("run")) : undefined;
+  const askedPeriod = params.get("period");
+  const period = askedRun ? periodList.find((p) => p.id === Number(askedRun.period_id))
+    : askedPeriod ? periodList.find((p) => p.code === askedPeriod)
+    : defaultPeriod(periodList, all.map((r) => ({ periodId: Number(r.period_id) })));
+  if (askedPeriod && !period && !askedRun) throw new HttpError(404, `Period ${askedPeriod} does not exist, or has no run you may see.`);
+  if (!period) return { run: null, period: null, periods: periodList };
+  const latest = askedRun ?? pickRun(runsOf(period.id));
+  if (!latest) {
+    return { run: null, period, periods: periodList, coverage: can(user.role, "runs.create") ? await coverage(period.id) : null };
+  }
+  const runs = all;
   const summary = async (r: typeof latest) => {
     const snap = r.settings_snapshot as Snapshot;
     const rows = await supplierRows(Number(r.id), new Map(snap.vendorGroups.map((g) => [g.code, g])));
@@ -800,8 +825,9 @@ async function dashboard(user: CurrentUser) {
         .map((x) => ({ supplierId: x.supplierId, vendorCode: x.vendorCode, name: x.name, groupName: x.groupName, poValue: x.poValue, total: x.total, grade: x.grade, action: x.action, delivery: x.delivery, price: x.price })),
     };
   };
-  // The previous period's latest visible run, for the change in average total and grades.
-  const prevRun = runs.find((r) => r.period_start < latest.period_start);
+  // The previous period's run (same rule: final first, else newest draft), for the change in average total and grades.
+  const prevPeriod = runs.find((r) => r.period_start < latest.period_start);
+  const prevRun = prevPeriod ? pickRun(runsOf(Number(prevPeriod.period_id))) : undefined;
   // In parallel: the latest run, the previous one, and the review counts for the step bar (so the
   // Dashboard needs one request, not a second one for the whole run).
   const [now, prev, review] = await Promise.all([
@@ -817,6 +843,8 @@ async function dashboard(user: CurrentUser) {
     ranked: undefined,
     previous: prev ? { run: prev.run, avgTotal: prev.avgTotal, grades: prev.grades, inScope: prev.inScope } : null,
     runsAvailable: runs.length,
+    period,
+    periods: periodList,
   };
 }
 
@@ -830,6 +858,7 @@ async function coverage(periodId: number) {
     `with p as (select start_date, end_date from period where id = $1 and deleted_at is null)
      select (select count(*) from purchase_order o, p where o.deleted_at is null and o.doc_status <> 'Cancelled' and o.po_date between p.start_date and p.end_date)::int as pos,
             (select count(*) from grpo g, p where g.deleted_at is null and g.grpo_date between p.start_date and p.end_date)::int as receipts,
+            (select count(*) from mrreg_line m, p where m.deleted_at is null and m.mrreg_date between p.start_date and p.end_date)::int as arrivals,
             (select count(*) from ncf n, p where n.deleted_at is null and n.sent_at::date between p.start_date and p.end_date)::int as ncfs,
             (select max(po_date)::text from purchase_order where deleted_at is null) as latest_po,
             (select max(grpo_date)::text from grpo where deleted_at is null) as latest_receipt,
@@ -837,5 +866,5 @@ async function coverage(periodId: number) {
     [periodId],
   )).rows[0];
   if (!r.found) throw new HttpError(404, "This period does not exist.");
-  return { pos: r.pos, receipts: r.receipts, ncfs: r.ncfs, latestPo: r.latest_po, latestReceipt: r.latest_receipt };
+  return { pos: r.pos, receipts: r.receipts, arrivals: r.arrivals, ncfs: r.ncfs, latestPo: r.latest_po, latestReceipt: r.latest_receipt };
 }

@@ -8,6 +8,7 @@
 // values (17 Dec 2026); saved views keep them with the table's own search, sort and filters.
 // "Download for Excel" saves the filtered rows as a CSV file. A row opens the supplier's scorecard.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { defaultPeriod, pickRun } from "../../api/_lib/run-choice";
 import { ChevronDown, Download, FileSpreadsheet, Flag } from "lucide-react";
 import { api } from "../api";
 import { Message, PageHeader, when } from "@/components/page";
@@ -21,7 +22,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RunStatusPill, reportFlagLegend, fmt, rp, saveCsv, supplierHref, type Rule, type RunStatus } from "./runs/shared";
 
-interface RunListItem { id: number; period: string; version: number; status: RunStatus }
+interface RunListItem { id: number; period: string; periodId: number; version: number; status: RunStatus }
 interface TopItem { itemCode: string; description: string; poValue: number; sharePct: number | null }
 export interface ReportRow {
   rank: number | null; supplierId: number; vendorCode: string; name: string; groupCode: string; groupName: string;
@@ -45,11 +46,13 @@ export function ReportsScreen({ initialRunId }: { initialRunId: number | null })
   const [runId, setRunId] = useState<number | null>(initialRunId);
   const [error, setError] = useState("");
 
-  // The runs this role may see; without a run in the address, open the latest locked one (else the latest).
+  // The runs this role may see; without a run in the address, the same run the Dashboard opens
+  // (slice 13, C2): the newest period with a run, its final run first, else its newest draft.
   useEffect(() => {
-    api<{ runs: RunListItem[] }>("/api/runs").then((r) => {
+    api<{ runs: RunListItem[]; periods: { id: number }[] }>("/api/runs").then((r) => {
       setRuns(r.runs);
-      setRunId((id) => id ?? (r.runs.find((x) => x.status === "locked") ?? r.runs[0])?.id ?? null);
+      const period = defaultPeriod(r.periods, r.runs);
+      setRunId((id) => id ?? pickRun(r.runs.filter((x) => x.periodId === period?.id))?.id ?? null);
     }).catch((e) => setError(e.message));
   }, []);
   useEffect(() => {
