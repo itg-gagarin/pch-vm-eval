@@ -19,6 +19,23 @@ export interface FilterColumn<T> {
   filterKind?: "values" | "range" | "text";
   /** Plain name of the column for the filter chips, when the header is not plain text. */
   filterLabel?: string;
+  /** Order of the values in a "values" filter (values not named come after, A-Z). */
+  filterOrder?: string[];
+}
+
+/**
+ * Score columns (22 Dec 2026): filter by how the score reads, so n/a can be picked too.
+ * The cut-offs are the run's grade bands (good from grade B, watch from grade D), as on the pills.
+ */
+export const SCORE_NA = "n/a (no score)";
+export function scoreBand(v: number | null | undefined, bands?: { B: number | null; D: number | null } | null): string {
+  if (v === null || v === undefined) return SCORE_NA;
+  const good = bands?.B ?? 80, watch = bands?.D ?? 60;
+  const n = (x: number) => x.toLocaleString("id-ID");
+  return v >= good ? `Good (${n(good)}+)` : v >= watch ? `Watch (${n(watch)} to below ${n(good)})` : `Poor (below ${n(watch)})`;
+}
+export function scoreBandOrder(bands?: { B: number | null; D: number | null } | null): string[] {
+  return [scoreBand(100, bands), scoreBand(bands?.D ?? 60, bands), scoreBand(-1, bands), SCORE_NA];
 }
 
 export type ColFilter = { kind: "values"; picked: string[] } | { kind: "range"; min: string; max: string } | { kind: "text"; q: string };

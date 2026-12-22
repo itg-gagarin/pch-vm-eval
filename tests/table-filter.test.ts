@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { kindOf, matches, type FilterColumn } from "../src/components/table-filter";
+import { SCORE_NA, kindOf, matches, scoreBand, scoreBandOrder, type FilterColumn } from "../src/components/table-filter";
 
 // The table column filters (user request 16 Dec 2026): which filter a column offers, and which rows pass.
 interface Row { name: string; grade: string | null; total: number; date: string; flags: string[] }
@@ -44,5 +44,18 @@ describe("table column filters", () => {
   it("'contains' ignores upper and lower case", () => {
     const c = col({ sort: (r) => r.name });
     expect(rows.filter((r) => matches(c, { kind: "text", q: "supplier 4" }, r)).map((r) => r.name)).toEqual(["PT Supplier 4", ...Array.from({ length: 10 }, (_, i) => `PT Supplier ${40 + i}`)]);
+  });
+
+  it("score columns (22 Dec 2026): filter by band from the run's grade bands, n/a can be picked", () => {
+    const bands = { B: 80, D: 60 };
+    expect([100, 80, 79.9, 60, 59.9, null].map((v) => scoreBand(v, bands))).toEqual([
+      "Good (80+)", "Good (80+)", "Watch (60 to below 80)", "Watch (60 to below 80)", "Poor (below 60)", SCORE_NA]);
+    expect(scoreBand(75, { B: 70, D: 50 })).toBe("Good (70+)");
+    expect(scoreBandOrder(bands)).toEqual(["Good (80+)", "Watch (60 to below 80)", "Poor (below 60)", SCORE_NA]);
+    const price = [100, null, 60, null, 33.3];
+    const c: FilterColumn<number | null> = { id: "p", header: "Price", sort: (v) => v, filter: (v) => scoreBand(v, bands), filterKind: "values" };
+    expect(kindOf(c, price)).toBe("values");
+    expect(price.filter((v) => matches(c, { kind: "values", picked: [SCORE_NA] }, v))).toEqual([null, null]);
+    expect(price.filter((v) => matches(c, { kind: "values", picked: ["Good (80+)", "Poor (below 60)"] }, v))).toEqual([100, 33.3]);
   });
 });

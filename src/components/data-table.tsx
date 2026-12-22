@@ -310,7 +310,10 @@ function ValuesFilter<T>({ column, rows, picked, onChange }: {
     const count = new Map<string, number>();
     for (const r of rows) for (const v of new Set(valuesOf(column, r))) count.set(v, (count.get(v) ?? 0) + 1);
     for (const p of picked) if (!count.has(p)) count.set(p, 0);
-    return [...count.entries()].sort((a, b) => (a[0] === EMPTY ? 1 : b[0] === EMPTY ? -1 : a[0].localeCompare(b[0], "id", { numeric: true })));
+    const order = column.filterOrder ?? [];
+    const rank = (v: string) => (order.includes(v) ? order.indexOf(v) : order.length);
+    return [...count.entries()].sort((a, b) => (a[0] === EMPTY ? 1 : b[0] === EMPTY ? -1
+      : rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0], "id", { numeric: true })));
   }, [column, rows, picked]);
   return <ValuesPanel options={options} picked={picked} onChange={(next) => onChange(next.length ? { kind: "values", picked: next } : null)} />;
 }

@@ -13,6 +13,7 @@ import { Download, FileSpreadsheet, Flag } from "lucide-react";
 import { api } from "../api";
 import { Message, PageHeader, when } from "@/components/page";
 import { DataTable, MultiFilter } from "@/components/data-table";
+import { scoreBand, scoreBandOrder } from "@/components/table-filter";
 import { Legend } from "@/components/legend";
 import { GradePill, Pill, ScorePill, type GradeBands } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -125,6 +126,7 @@ export function PchReport({ runId, base, embedded = false }: { runId: number; ba
   };
 
   const bands = report?.run.settings.gradeBands;
+  const bandOrder = useMemo(() => scoreBandOrder(bands), [bands]);
   if (error) return <Message kind="error">{error}</Message>;
   if (!report) return <p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>;
   const open = (r: ReportRow) => supplierHref(report.run.id, r.supplierId, base);
@@ -170,10 +172,10 @@ export function PchReport({ runId, base, embedded = false }: { runId: number; ba
                     <span className="block max-w-36 truncate text-xs text-muted-foreground"><span className="font-mono">{r.topItem.itemCode}</span> · <span className="nums">{r.topItem.sharePct === null ? "–" : `${fmt(r.topItem.sharePct, 1)}%`}</span></span>
                   </span>) : <span className="text-muted-foreground">–</span> },
                 { id: "po", header: "PO value (Rp)", secondary: true, className: "max-w-28", align: "right", sort: (r) => r.poValue, cell: (r) => <span className="nums">{Math.round(r.poValue).toLocaleString("id-ID")}</span> },
-                { id: "d", header: "Deliv.", align: "right", sort: (r) => r.delivery, cell: (r) => <ScorePill value={r.delivery} bands={bands} reason={r.naReasons?.delivery} /> },
-                { id: "q", header: "Quality", align: "right", sort: (r) => r.quality, cell: (r) => <ScorePill value={r.quality} bands={bands} reason={r.naReasons?.quality} /> },
-                { id: "r", header: "Resp.", align: "right", sort: (r) => r.responsiveness, cell: (r) => <ScorePill value={r.responsiveness} bands={bands} reason={r.naReasons?.responsiveness} /> },
-                { id: "p", header: "Price", align: "right", sort: (r) => r.price, cell: (r) => <ScorePill value={r.price} bands={bands} reason={r.naReasons?.price} /> },
+                { id: "d", header: "Deliv.", align: "right", sort: (r) => r.delivery, filter: (r) => scoreBand(r.delivery, bands), filterKind: "values", filterOrder: bandOrder, cell: (r) => <ScorePill value={r.delivery} bands={bands} reason={r.naReasons?.delivery} /> },
+                { id: "q", header: "Quality", align: "right", sort: (r) => r.quality, filter: (r) => scoreBand(r.quality, bands), filterKind: "values", filterOrder: bandOrder, cell: (r) => <ScorePill value={r.quality} bands={bands} reason={r.naReasons?.quality} /> },
+                { id: "r", header: "Resp.", align: "right", sort: (r) => r.responsiveness, filter: (r) => scoreBand(r.responsiveness, bands), filterKind: "values", filterOrder: bandOrder, cell: (r) => <ScorePill value={r.responsiveness} bands={bands} reason={r.naReasons?.responsiveness} /> },
+                { id: "p", header: "Price", align: "right", sort: (r) => r.price, filter: (r) => scoreBand(r.price, bands), filterKind: "values", filterOrder: bandOrder, cell: (r) => <ScorePill value={r.price} bands={bands} reason={r.naReasons?.price} /> },
                 { id: "total", header: "Total · grade", align: "right", sort: (r) => r.total, filter: (r) => r.grade ?? "No grade", filterLabel: "Grade", cell: (r) => (
                   <span className="inline-flex items-center justify-end gap-2">
                     <span className="nums font-semibold" title={r.total === null ? r.naReasons?.total : undefined}>{r.total === null ? "n/a" : fmt(r.total, 1)}</span>

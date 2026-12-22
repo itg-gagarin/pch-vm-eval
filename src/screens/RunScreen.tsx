@@ -18,6 +18,7 @@ import { PchReport } from "./ReportsScreen";
 import { Message, PageHeader, num, when } from "@/components/page";
 import { Legend } from "@/components/legend";
 import { DataTable, type Column } from "@/components/data-table";
+import { scoreBand, scoreBandOrder } from "@/components/table-filter";
 import { GRADE_TONE, GradePill, Pill, ScorePill, TONE_BAR, TONE_WORD, scoreTone, type Tone } from "@/components/status";
 import { ReasonDialog } from "@/components/reason-dialog";
 import { StepBar, Why, type ReviewCounts } from "@/components/workflow";
@@ -532,6 +533,7 @@ function SupplierTable({ rows, detail, onOpen, empty, caption, toolbar, out = fa
   const bands = detail.run.settings.gradeBands;
   const scoreCols: Column<SupplierRow>[] = METRICS.map((m) => ({
     id: m.id, header: m.id === "responsiveness" ? "Resp." : m.id === "delivery" ? "Deliv." : m.label, align: "center" as const, sort: (r: SupplierRow) => r[m.id],
+    filter: (r: SupplierRow) => (r.inOr ? scoreBand(r[m.id], bands) : null), filterKind: "values" as const, filterOrder: scoreBandOrder(bands),
     cell: (r: SupplierRow) => (r.inOr ? <ScorePill value={r[m.id]} bands={bands} reason={r.naReasons?.[m.id]} /> : null),
   }));
   const columns: Column<SupplierRow>[] = [
