@@ -158,7 +158,8 @@ export async function loadNonIdrPos(
   for (const [cur, n] of alreadyIdr) {
     out.push({
       id: null, poNo: "", currency: cur, vendorCode: "", value: 0,
-      message: `${n} PO${n === 1 ? "" : "s"} in ${cur} came with amounts already in IDR (the same as SAP's IDR amount), so they count as sent and our ${cur} rate is not applied. To convert at our rate, the feed must send the amount in ${cur} (in SAP B1 usually "Total (FC)"; this needs checking with the feed owner).`,
+      // Decision 22 Dec 2026 (Q-54): SAP's IDR amount is the basis; the feed is not asked for the amount in the PO currency.
+      message: `${n} PO${n === 1 ? "" : "s"} in ${cur} came with amounts already in IDR (the same as SAP's IDR amount), so they count at SAP's IDR amount and our ${cur} rate is not applied (SPEC Q-54).`,
     });
   }
   return out;

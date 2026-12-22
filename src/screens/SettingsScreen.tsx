@@ -336,7 +336,7 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
                 <div className="sm:col-span-2"><FieldProblems messages={problems.filter((p) => p.field === "scope").map((p) => p.message)} /></div>
                 <div className="space-y-2 sm:col-span-2">
                   <Label>Currency rates (IDR for 1 unit)</Label>
-                  <p className="text-xs text-muted-foreground">Used when "Which POs count" is "converted at our rates". Each run keeps the rates it was made with; a change counts from the next run.</p>
+                  <p className="text-xs text-muted-foreground">SAP sends the amounts of USD, CNY… POs already in IDR; those count at SAP's IDR amount as sent (SPEC Q-54). A rate is only used for a line whose amount is not in IDR (no IDR amount from SAP). Each run keeps the rates it was made with.</p>
                   <CurrencyRates rates={form.currencyRates ?? []} inUse={currenciesInUse} disabled={!editable || form.scope.poValue.currency !== "own_rate"}
                     onChange={(rates) => change("currencyRates", rates)} />
                   <FieldProblems messages={problemFor("currencyRates")} />
