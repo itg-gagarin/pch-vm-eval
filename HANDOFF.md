@@ -37,6 +37,7 @@ All Release 1.1 slices (12-19) are built, their tests pass (264), and they are l
 - The SAP export has no line total in the PO currency, only the IDR amount.
 
 ## Watch out
+- Production dummy login reopened until 15 Jan 2027 (it had closed on 21 Dec). It closes by itself after that date; extend `SHOWCASE_DUMMY_LOGIN_UNTIL` in Vercel and redeploy, or connect the company login (Q-02).
 - The build log shows TS2688 warnings (type files); harmless, the build passes.
 - CRON_SECRET is not set in Vercel production, so the nightly fetch does nothing yet.
 - Price compares IDR lines only, so Import suppliers have no Price score.
