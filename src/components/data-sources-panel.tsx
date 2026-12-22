@@ -33,7 +33,7 @@ interface Source {
   autoFetch: boolean; lastAutoAt: string | null; updatedBy: string; updatedAt: string;
 }
 interface Fetched { sourceId: number; fields: string[]; recordsTotal: number; seconds: number; sample: Record<string, string>[]; guesses: Record<DataType, Mapping> }
-type SourceReport = Report & { mapping?: { recordsIn: number; repeatsMerged: number; emptySkipped: number; missingFields: string[] } };
+type SourceReport = Report & { mapping?: { recordsIn: number; repeatsMerged: number; emptySkipped: number; missingFields: string[]; unmappedFields?: string[]; personalFields?: string[] } };
 
 const NONE = "none", FIXED = "fixed";
 
@@ -342,6 +342,8 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
             {num(report.mapping.recordsIn)} records fetched{report.mapping.repeatsMerged > 0 && <>; {num(report.mapping.repeatsMerged)} repeated rows merged</>}
             {report.mapping.emptySkipped > 0 && <>; {num(report.mapping.emptySkipped)} records with none of the mapped fields skipped</>}.
             {report.mapping.missingFields.length > 0 && <span className="text-tone-warn"> <TriangleAlert className="inline size-3.5" /> Not in the feed any more: {report.mapping.missingFields.join(", ")}.</span>}
+            {(report.mapping.unmappedFields?.length ?? 0) > 0 && <span className="block mt-1">Fields kept only in the original record (no column uses them): {report.mapping.unmappedFields!.join(", ")}.</span>}
+            {(report.mapping.personalFields?.length ?? 0) > 0 && <span className="block mt-1">Personal-data fields, not kept at all: {report.mapping.personalFields!.join(", ")}.</span>}
           </p>
         )}
         {report && <PreviewReport report={report} busy={busy !== ""} onSave={() => void save()} onDiscard={() => void discard()} fromSource />}

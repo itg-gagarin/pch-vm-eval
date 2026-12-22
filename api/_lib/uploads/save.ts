@@ -10,6 +10,7 @@
 import type pg from "pg";
 import type { DataType } from "./templates.js";
 import type { CheckResult, Row, Value } from "./validate.js";
+import { saveRawRecords } from "./raw.js";
 
 export interface TableCount {
   new: number;
@@ -25,7 +26,7 @@ interface Ctx {
 }
 
 /** Writes check.rows (the rows with no error). Call inside a transaction. */
-export async function saveRows(db: pg.ClientBase, check: CheckResult, batchId: number, user: string): Promise<TableCounts> {
+export async function saveRows(db: pg.ClientBase, check: CheckResult, batchId: number, user: string, sourceId: number | null = null): Promise<TableCounts> {
   const ctx: Ctx = { db, batchId, user };
   const rows = check.rows;
   if (rows.length === 0) return {};
@@ -39,6 +40,8 @@ export async function saveRows(db: pg.ClientBase, check: CheckResult, batchId: n
     holiday: () => saveHolidays(ctx, rows),
   };
   const counts = await writers[check.dataType]();
+  // The original records next to the clean tables (Release 1.1, A1 and A2).
+  if (check.raw && check.raw.size > 0) counts.source_record = await saveRawRecords(db, check.dataType, check.raw, batchId, sourceId, user);
   // Refresh the table statistics the database uses to plan its queries. After a big load
   // they are out of date until the background job catches up, and the next upload's checks
   // (for example receipts looking up 15,000 fresh PO lines) can take many times longer.
@@ -123,43 +126,68 @@ async function saveItems(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
 
 async function savePurchaseOrders(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
   const docs = firstPer(rows, "po_no");
+  // etd_header: latest in etd_header, the first value ever seen in etd_header_first (Release 1.1, A2).
   const purchase_order = await upsert(ctx, `
-    insert into purchase_order (po_no, sap_doc_entry, po_date, supplier_id, currency, doc_status, import_batch_id, created_by, updated_by)
-    select t.po_no, t.doc_entry, t.po_date, s.id, t.currency, t.doc_status, $7, $8, $8
-      from unnest($1::text[], $2::int[], $3::date[], $4::text[], $5::text[], $6::text[])
-           as t(po_no, doc_entry, po_date, vendor_code, currency, doc_status)
+    insert into purchase_order (po_no, sap_doc_entry, po_date, supplier_id, currency, doc_status, etd_header, etd_header_first, import_batch_id, created_by, updated_by)
+    select t.po_no, t.doc_entry, t.po_date, s.id, t.currency, t.doc_status, t.etd_header, t.etd_header, $8, $9, $9
+      from unnest($1::text[], $2::int[], $3::date[], $4::text[], $5::text[], $6::text[], $7::date[])
+           as t(po_no, doc_entry, po_date, vendor_code, currency, doc_status, etd_header)
       join supplier s on s.vendor_code = t.vendor_code and s.deleted_at is null
     on conflict (po_no) where deleted_at is null do update
       set sap_doc_entry = coalesce(excluded.sap_doc_entry, purchase_order.sap_doc_entry),
           po_date = excluded.po_date, supplier_id = excluded.supplier_id,
           currency = excluded.currency, doc_status = excluded.doc_status,
+          etd_header = coalesce(excluded.etd_header, purchase_order.etd_header),
+          etd_header_first = coalesce(purchase_order.etd_header_first, excluded.etd_header),
           import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
-      where (purchase_order.sap_doc_entry, purchase_order.po_date, purchase_order.supplier_id, purchase_order.currency, purchase_order.doc_status)
+      where (purchase_order.sap_doc_entry, purchase_order.po_date, purchase_order.supplier_id, purchase_order.currency, purchase_order.doc_status,
+             purchase_order.etd_header, purchase_order.etd_header_first)
             is distinct from
-            (coalesce(excluded.sap_doc_entry, purchase_order.sap_doc_entry), excluded.po_date, excluded.supplier_id, excluded.currency, excluded.doc_status)
+            (coalesce(excluded.sap_doc_entry, purchase_order.sap_doc_entry), excluded.po_date, excluded.supplier_id, excluded.currency, excluded.doc_status,
+             coalesce(excluded.etd_header, purchase_order.etd_header), coalesce(purchase_order.etd_header_first, excluded.etd_header))
     returning (xmax = 0) as inserted`,
-    [col(docs, "po_no"), col(docs, "sap_doc_entry"), col(docs, "po_date"), col(docs, "vendor_code"), col(docs, "currency"), col(docs, "doc_status"), ctx.batchId, ctx.user],
+    [col(docs, "po_no"), col(docs, "sap_doc_entry"), col(docs, "po_date"), col(docs, "vendor_code"), col(docs, "currency"), col(docs, "doc_status"),
+      col(docs, "etd_header"), ctx.batchId, ctx.user],
     docs.length);
 
+  // Optional values: an empty cell keeps the saved value. Dates with a "first" column keep the first
+  // value ever loaded there and the latest in the plain column (A2), so a revised ETA keeps its original.
   const po_line = await upsert(ctx, `
-    insert into po_line (purchase_order_id, line_no, item_id, qty, uom, line_total, required_date, line_status, import_batch_id, created_by, updated_by)
-    select po.id, t.line_no, i.id, t.qty, t.uom, t.line_total, t.required_date, t.line_status, $9, $10, $10
-      from unnest($1::text[], $2::int[], $3::text[], $4::numeric[], $5::text[], $6::numeric[], $7::date[], $8::text[])
-           as t(po_no, line_no, item_code, qty, uom, line_total, required_date, line_status)
+    insert into po_line (purchase_order_id, line_no, item_id, qty, uom, line_total, required_date, required_date_first, line_status,
+                         eta, eta_first, etd, etd_first, pr_no, pr_date, pr_required_date, line_total_idr, import_batch_id, created_by, updated_by)
+    select po.id, t.line_no, i.id, t.qty, t.uom, t.line_total, t.required_date, t.required_date, t.line_status,
+           t.eta, t.eta, t.etd, t.etd, t.pr_no, t.pr_date, t.pr_required_date, t.line_total_idr, $15, $16, $16
+      from unnest($1::text[], $2::int[], $3::text[], $4::numeric[], $5::text[], $6::numeric[], $7::date[], $8::text[],
+                  $9::date[], $10::date[], $11::text[], $12::date[], $13::date[], $14::numeric[])
+           as t(po_no, line_no, item_code, qty, uom, line_total, required_date, line_status, eta, etd, pr_no, pr_date, pr_required_date, line_total_idr)
       join purchase_order po on po.po_no = t.po_no and po.deleted_at is null
       join item i on i.item_code = t.item_code and i.deleted_at is null
     on conflict (purchase_order_id, line_no) where deleted_at is null do update
       set item_id = excluded.item_id, qty = excluded.qty, uom = excluded.uom, line_total = excluded.line_total,
           required_date = coalesce(excluded.required_date, po_line.required_date),
+          required_date_first = coalesce(po_line.required_date_first, excluded.required_date),
           line_status = coalesce(excluded.line_status, po_line.line_status),
+          eta = coalesce(excluded.eta, po_line.eta), eta_first = coalesce(po_line.eta_first, excluded.eta),
+          etd = coalesce(excluded.etd, po_line.etd), etd_first = coalesce(po_line.etd_first, excluded.etd),
+          pr_no = coalesce(excluded.pr_no, po_line.pr_no), pr_date = coalesce(excluded.pr_date, po_line.pr_date),
+          pr_required_date = coalesce(excluded.pr_required_date, po_line.pr_required_date),
+          line_total_idr = coalesce(excluded.line_total_idr, po_line.line_total_idr),
           import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
-      where (po_line.item_id, po_line.qty, po_line.uom, po_line.line_total, po_line.required_date, po_line.line_status)
+      where (po_line.item_id, po_line.qty, po_line.uom, po_line.line_total, po_line.required_date, po_line.required_date_first, po_line.line_status,
+             po_line.eta, po_line.eta_first, po_line.etd, po_line.etd_first, po_line.pr_no, po_line.pr_date, po_line.pr_required_date, po_line.line_total_idr)
             is distinct from
             (excluded.item_id, excluded.qty, excluded.uom, excluded.line_total,
-             coalesce(excluded.required_date, po_line.required_date), coalesce(excluded.line_status, po_line.line_status))
+             coalesce(excluded.required_date, po_line.required_date), coalesce(po_line.required_date_first, excluded.required_date),
+             coalesce(excluded.line_status, po_line.line_status),
+             coalesce(excluded.eta, po_line.eta), coalesce(po_line.eta_first, excluded.eta),
+             coalesce(excluded.etd, po_line.etd), coalesce(po_line.etd_first, excluded.etd),
+             coalesce(excluded.pr_no, po_line.pr_no), coalesce(excluded.pr_date, po_line.pr_date),
+             coalesce(excluded.pr_required_date, po_line.pr_required_date), coalesce(excluded.line_total_idr, po_line.line_total_idr))
     returning (xmax = 0) as inserted`,
     [col(rows, "po_no"), col(rows, "line_no"), col(rows, "item_code"), col(rows, "qty"), col(rows, "uom"),
-      col(rows, "line_total"), col(rows, "required_date"), col(rows, "line_status"), ctx.batchId, ctx.user],
+      col(rows, "line_total"), col(rows, "required_date"), col(rows, "line_status"),
+      col(rows, "eta"), col(rows, "etd"), col(rows, "pr_no"), col(rows, "pr_date"), col(rows, "pr_required_date"), col(rows, "line_total_idr"),
+      ctx.batchId, ctx.user],
     rows.length);
   return { purchase_order, po_line };
 }
@@ -167,39 +195,43 @@ async function savePurchaseOrders(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
 async function saveReceipts(ctx: Ctx, rows: Row[], hasReturnedQty: boolean): Promise<TableCounts> {
   const docs = firstPer(rows, "grpo_no");
   const grpo = await upsert(ctx, `
-    insert into grpo (grpo_no, sap_doc_entry, grpo_date, supplier_id, import_batch_id, created_by, updated_by)
-    select t.grpo_no, t.doc_entry, t.grpo_date, s.id, $5, $6, $6
-      from unnest($1::text[], $2::int[], $3::date[], $4::text[]) as t(grpo_no, doc_entry, grpo_date, vendor_code)
+    insert into grpo (grpo_no, sap_doc_entry, grpo_date, supplier_id, status, import_batch_id, created_by, updated_by)
+    select t.grpo_no, t.doc_entry, t.grpo_date, s.id, t.status, $6, $7, $7
+      from unnest($1::text[], $2::int[], $3::date[], $4::text[], $5::text[]) as t(grpo_no, doc_entry, grpo_date, vendor_code, status)
       join supplier s on s.vendor_code = t.vendor_code and s.deleted_at is null
     on conflict (grpo_no) where deleted_at is null do update
       set sap_doc_entry = coalesce(excluded.sap_doc_entry, grpo.sap_doc_entry),
           grpo_date = excluded.grpo_date, supplier_id = excluded.supplier_id,
+          status = coalesce(excluded.status, grpo.status),
           import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
-      where (grpo.sap_doc_entry, grpo.grpo_date, grpo.supplier_id)
-            is distinct from (coalesce(excluded.sap_doc_entry, grpo.sap_doc_entry), excluded.grpo_date, excluded.supplier_id)
+      where (grpo.sap_doc_entry, grpo.grpo_date, grpo.supplier_id, grpo.status)
+            is distinct from (coalesce(excluded.sap_doc_entry, grpo.sap_doc_entry), excluded.grpo_date, excluded.supplier_id,
+                              coalesce(excluded.status, grpo.status))
     returning (xmax = 0) as inserted`,
-    [col(docs, "grpo_no"), col(docs, "sap_doc_entry"), col(docs, "grpo_date"), col(docs, "vendor_code"), ctx.batchId, ctx.user],
+    [col(docs, "grpo_no"), col(docs, "sap_doc_entry"), col(docs, "grpo_date"), col(docs, "vendor_code"), col(docs, "status"), ctx.batchId, ctx.user],
     docs.length);
 
   // $7 = does the file have a returned_qty column? If not, keep the returned quantity already saved.
   const grpo_line = await upsert(ctx, `
-    insert into grpo_line (grpo_id, line_no, po_line_id, qty, returned_qty, import_batch_id, created_by, updated_by)
-    select g.id, t.line_no, pl.id, t.qty, t.returned_qty, $8, $9, $9
-      from unnest($1::text[], $2::int[], $3::text[], $4::int[], $5::numeric[], $6::numeric[])
-           as t(grpo_no, line_no, po_no, po_line_no, qty, returned_qty)
+    insert into grpo_line (grpo_id, line_no, po_line_id, qty, returned_qty, mrreg_no, import_batch_id, created_by, updated_by)
+    select g.id, t.line_no, pl.id, t.qty, t.returned_qty, t.mrreg_no, $8, $9, $9
+      from unnest($1::text[], $2::int[], $3::text[], $4::int[], $5::numeric[], $6::numeric[], $10::text[])
+           as t(grpo_no, line_no, po_no, po_line_no, qty, returned_qty, mrreg_no)
       join grpo g on g.grpo_no = t.grpo_no and g.deleted_at is null
       join purchase_order po on po.po_no = t.po_no and po.deleted_at is null
       join po_line pl on pl.purchase_order_id = po.id and pl.line_no = t.po_line_no and pl.deleted_at is null
     on conflict (grpo_id, line_no) where deleted_at is null do update
       set po_line_id = excluded.po_line_id, qty = excluded.qty,
           returned_qty = case when $7::boolean then excluded.returned_qty else grpo_line.returned_qty end,
+          mrreg_no = coalesce(excluded.mrreg_no, grpo_line.mrreg_no),
           import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
-      where (grpo_line.po_line_id, grpo_line.qty, grpo_line.returned_qty)
+      where (grpo_line.po_line_id, grpo_line.qty, grpo_line.returned_qty, grpo_line.mrreg_no)
             is distinct from
-            (excluded.po_line_id, excluded.qty, case when $7::boolean then excluded.returned_qty else grpo_line.returned_qty end)
+            (excluded.po_line_id, excluded.qty, case when $7::boolean then excluded.returned_qty else grpo_line.returned_qty end,
+             coalesce(excluded.mrreg_no, grpo_line.mrreg_no))
     returning (xmax = 0) as inserted`,
     [col(rows, "grpo_no"), col(rows, "line_no"), col(rows, "po_no"), col(rows, "po_line_no"), col(rows, "qty"),
-      col(rows, "returned_qty"), hasReturnedQty, ctx.batchId, ctx.user],
+      col(rows, "returned_qty"), hasReturnedQty, ctx.batchId, ctx.user, col(rows, "mrreg_no")],
     rows.length);
   return { grpo, grpo_line };
 }
@@ -212,12 +244,12 @@ async function saveMrreg(ctx: Ctx, rows: Row[], present: string[]): Promise<Tabl
   // $12: the optional columns the file has. An optional column it lacks keeps the saved value.
   const mrreg_line = await upsert(ctx, `
     insert into mrreg_line (mrreg_no, line_no, sap_doc_entry, mrreg_date, supplier_id, item_id, po_no, po_line_no, po_line_id,
-                            qty_reg, open_qty_reg, uom, import_batch_id, created_by, updated_by)
+                            qty_reg, open_qty_reg, uom, status, import_batch_id, created_by, updated_by)
     select t.mrreg_no, t.line_no, t.doc_entry, t.mrreg_date, s.id, i.id, t.po_no, t.po_line_no, pl.id,
-           t.qty_reg, t.open_qty_reg, t.uom, $13, $14, $14
+           t.qty_reg, t.open_qty_reg, t.uom, t.status, $13, $14, $14
       from unnest($1::text[], $2::int[], $3::int[], $4::date[], $5::text[], $6::text[], $7::text[], $8::int[],
-                  $9::numeric[], $10::numeric[], $11::text[])
-           as t(mrreg_no, line_no, doc_entry, mrreg_date, vendor_code, item_code, po_no, po_line_no, qty_reg, open_qty_reg, uom)
+                  $9::numeric[], $10::numeric[], $11::text[], $15::text[])
+           as t(mrreg_no, line_no, doc_entry, mrreg_date, vendor_code, item_code, po_no, po_line_no, qty_reg, open_qty_reg, uom, status)
       join supplier s on s.vendor_code = t.vendor_code and s.deleted_at is null
       join item i on i.item_code = t.item_code and i.deleted_at is null
       left join purchase_order po on po.po_no = t.po_no and po.deleted_at is null
@@ -231,10 +263,10 @@ async function saveMrreg(ctx: Ctx, rows: Row[], present: string[]): Promise<Tabl
           po_line_id = coalesce(excluded.po_line_id, mrreg_line.po_line_id),
           qty_reg = excluded.qty_reg,
           open_qty_reg = case when 'open_qty_reg' = any($12::text[]) then excluded.open_qty_reg else mrreg_line.open_qty_reg end,
-          uom = coalesce(excluded.uom, mrreg_line.uom),
+          uom = coalesce(excluded.uom, mrreg_line.uom), status = coalesce(excluded.status, mrreg_line.status),
           import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
       where (mrreg_line.sap_doc_entry, mrreg_line.mrreg_date, mrreg_line.supplier_id, mrreg_line.item_id, mrreg_line.po_no,
-             mrreg_line.po_line_no, mrreg_line.po_line_id, mrreg_line.qty_reg, mrreg_line.open_qty_reg, mrreg_line.uom)
+             mrreg_line.po_line_no, mrreg_line.po_line_id, mrreg_line.qty_reg, mrreg_line.open_qty_reg, mrreg_line.uom, mrreg_line.status)
             is distinct from
             (coalesce(excluded.sap_doc_entry, mrreg_line.sap_doc_entry), coalesce(excluded.mrreg_date, mrreg_line.mrreg_date),
              excluded.supplier_id, excluded.item_id,
@@ -242,11 +274,11 @@ async function saveMrreg(ctx: Ctx, rows: Row[], present: string[]): Promise<Tabl
              case when 'po_line_no' = any($12::text[]) then excluded.po_line_no else mrreg_line.po_line_no end,
              coalesce(excluded.po_line_id, mrreg_line.po_line_id), excluded.qty_reg,
              case when 'open_qty_reg' = any($12::text[]) then excluded.open_qty_reg else mrreg_line.open_qty_reg end,
-             coalesce(excluded.uom, mrreg_line.uom))
+             coalesce(excluded.uom, mrreg_line.uom), coalesce(excluded.status, mrreg_line.status))
     returning (xmax = 0) as inserted`,
     [col(rows, "mrreg_no"), col(rows, "line_no"), col(rows, "sap_doc_entry"), col(rows, "mrreg_date"), col(rows, "vendor_code"),
       col(rows, "item_code"), col(rows, "po_no"), col(rows, "po_line_no"), col(rows, "qty_reg"), col(rows, "open_qty_reg"),
-      col(rows, "uom"), present, ctx.batchId, ctx.user],
+      col(rows, "uom"), present, ctx.batchId, ctx.user, col(rows, "status")],
     rows.length);
   return { mrreg_line };
 }

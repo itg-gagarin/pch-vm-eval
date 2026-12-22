@@ -41,7 +41,7 @@ export const TEMPLATES: Record<DataType, Template> = {
     columns: [
       col("vendor_code", true, "text", "SAP vendor code (CardCode)", "V00123"),
       col("name", true, "text", "Supplier name", "PT Contoh Abadi"),
-      col("vendor_group_code", true, "text", "SAP vendor group code", "101"),
+      col("vendor_group_code", false, "text", "SAP vendor group code. Empty: the group name stands in until SAP sends the code (SPEC Q-44)", "101"),
       col("vendor_group_name", true, "text", "SAP vendor group name. A name with \"Import\" makes the group Import, otherwise Local.", "Raw Material Import"),
     ],
   },
@@ -72,6 +72,14 @@ export const TEMPLATES: Record<DataType, Template> = {
       col("line_status", false, "text", "Line status: Open or Closed", "Closed"),
       col("required_date", false, "date", "Delivery date asked on the line", "20/01/2026"),
       col("sap_doc_entry", false, "int", "SAP DocEntry of the PO, if the export has it", "10234"),
+      // Release 1.1 (22 Dec 2026): the dates of the new Delivery rule and the PR behind the line.
+      col("eta", false, "date", "ETA on the PO line (SAP). The first and the latest value are both kept", "25/01/2026"),
+      col("etd", false, "date", "ETD on the PO line (SAP). The first and the latest value are both kept", "10/01/2026"),
+      col("etd_header", false, "date", "ETD on the PO header (SAP), used when the line has none", "10/01/2026"),
+      col("pr_no", false, "text", "Purchase request number behind the line", "PR-2026-0012"),
+      col("pr_date", false, "date", "Purchase request date", "02/01/2026"),
+      col("pr_required_date", false, "date", "Date required on the purchase request", "20/01/2026"),
+      col("line_total_idr", false, "number", "Line amount in IDR as SAP gives it (PO Line Total (LC))", "12.500.000,00"),
     ],
   },
   mrreg: {
@@ -89,6 +97,7 @@ export const TEMPLATES: Record<DataType, Template> = {
       col("po_line_no", false, "int", "PO line number, if the export has it", "0"),
       col("uom", false, "text", "Unit of measure", "KG"),
       col("sap_doc_entry", false, "int", "SAP DocEntry of the MRReg (MRReg Entry)", "30567"),
+      col("status", false, "text", "MRReg status in SAP (a cancelled MRReg is left out of scoring)", "CLOSED"),
     ],
   },
   grpo: {
@@ -104,6 +113,8 @@ export const TEMPLATES: Record<DataType, Template> = {
       col("qty", true, "number", "Received quantity", "400"),
       col("returned_qty", false, "number", "Quantity returned to the supplier (empty = 0)", "0"),
       col("sap_doc_entry", false, "int", "SAP DocEntry of the GRPO, if the export has it", "20456"),
+      col("status", false, "text", "GRPO status in SAP (a cancelled GRPO is left out of scoring)", "C"),
+      col("mrreg_no", false, "text", "MRReg number named on the GRPO line (MRReg No. on GRPO)", "MR-2026-00123"),
     ],
   },
   lead_time: {

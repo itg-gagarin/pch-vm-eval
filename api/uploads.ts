@@ -51,7 +51,7 @@ export const GET = handle(async (request) => {
     const b = await db.query(`${BATCH_SELECT} where b.id = $1 and b.deleted_at is null`, [id]);
     if (!b.rows[0]) throw new HttpError(404, "This upload does not exist.");
     const e = await db.query(
-      "select row_no, column_name, message from import_row_error where import_batch_id = $1 order by row_no, id limit $2",
+      "select row_no, column_name, message, severity from import_row_error where import_batch_id = $1 order by row_no, id limit $2",
       [id, ERRORS_IN_DETAIL],
     );
     return json({ upload: b.rows[0], errors: e.rows.map(toError), errorsShown: e.rows.length });
@@ -65,8 +65,8 @@ const BATCH_SELECT = `
          b.started_at, b.finished_at, b.created_by, b.updated_by, b.summary
     from import_batch b`;
 
-const toError = (r: { row_no: number; column_name: string | null; message: string }): RowError =>
-  ({ rowNo: r.row_no, column: r.column_name, message: r.message });
+const toError = (r: { row_no: number; column_name: string | null; message: string; severity?: string }) =>
+  ({ rowNo: r.row_no, column: r.column_name, message: r.message, severity: r.severity ?? "error" });
 
 export const POST = handle(async (request) => {
   const user = await requirePermission(request, "data.upload");
@@ -95,6 +95,8 @@ interface FileInput {
   sha256: string;
   /** Set when the rows came from a data source rather than a file. */
   sourceId?: number;
+  /** For a data source: the records behind each mapped row, kept as original records (A1). */
+  sourceRows?: Record<string, string>[][];
 }
 
 function readFile(body: Record<string, unknown>): FileInput {
@@ -136,6 +138,8 @@ function report(batchId: number, status: string, file: FileInput, check: CheckRe
     tables,
     errors: check.errors.slice(0, ERRORS_SHOWN),
     errorsTotal: check.errors.length,
+    warnings: check.warnings.slice(0, ERRORS_SHOWN),
+    warningsTotal: check.warnings.length,
     sample: check.rows.slice(0, SAMPLE_ROWS),
   };
 }
@@ -146,17 +150,24 @@ function summary(check: CheckResult, tables: TableCounts) {
     numberFormat: check.numberFormat,
     missingColumns: check.missingColumns,
     ignoredColumns: check.ignoredColumns,
+    warnings: check.warnings.length,
     tables,
   };
 }
 
-async function saveErrors(db: pg.ClientBase, batchId: number, errors: RowError[], user: string): Promise<void> {
+async function saveErrors(db: pg.ClientBase, batchId: number, errors: RowError[], user: string, severity: "error" | "warning" = "error"): Promise<void> {
   if (errors.length === 0) return;
   await db.query(
-    `insert into import_row_error (import_batch_id, row_no, column_name, message, created_by, updated_by)
-     select $1, t.row_no, t.col, t.msg, $5, $5 from unnest($2::int[], $3::text[], $4::text[]) as t(row_no, col, msg)`,
-    [batchId, errors.map((e) => e.rowNo), errors.map((e) => e.column), errors.map((e) => e.message), user],
+    `insert into import_row_error (import_batch_id, row_no, column_name, message, severity, created_by, updated_by)
+     select $1, t.row_no, t.col, t.msg, $6, $5, $5 from unnest($2::int[], $3::text[], $4::text[]) as t(row_no, col, msg)`,
+    [batchId, errors.map((e) => e.rowNo), errors.map((e) => e.column), errors.map((e) => e.message), user, severity],
   );
+}
+
+/** Row errors and warnings of a check, both kept in the upload log. */
+async function saveProblems(db: pg.ClientBase, batchId: number, check: CheckResult, user: string): Promise<void> {
+  await saveErrors(db, batchId, check.errors, user);
+  await saveErrors(db, batchId, check.warnings, user, "warning");
 }
 
 /**
@@ -166,7 +177,7 @@ async function saveErrors(db: pg.ClientBase, batchId: number, errors: RowError[]
  */
 async function preview(user: CurrentUser, file: FileInput) {
   const out = await inTransaction(async (db) => {
-    const check = await checkFile(db, file.dataType, file.content, file.numberFormat);
+    const check = await checkFile(db, file.dataType, file.content, file.numberFormat, file.sourceRows);
     const failed = check.missingColumns.length > 0 || check.rows.length === 0;
     const b = await db.query(
       `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by, data_source_id)
@@ -175,13 +186,13 @@ async function preview(user: CurrentUser, file: FileInput) {
         file.sourceId ? "data_source" : "upload", file.sourceId ?? null],
     );
     const batchId = Number(b.rows[0].id);
-    await saveErrors(db, batchId, check.errors, user.email);
+    await saveProblems(db, batchId, check, user.email);
 
     let tables: TableCounts = {};
     if (!failed) {
       await db.query("savepoint preview");
       try {
-        tables = await saveRows(db, check, batchId, user.email);
+        tables = await saveRows(db, check, batchId, user.email, file.sourceId ?? null);
       } catch (err) {
         // A database rule the checks did not foresee: show it now, so the save cannot fail later.
         await db.query("rollback to savepoint preview");
@@ -223,11 +234,11 @@ async function save(user: CurrentUser, file: FileInput, batchId: number) {
     }
 
     // Check again: the database may have changed since the preview (another upload, a feed).
-    const check = await checkFile(db, file.dataType, file.content, file.numberFormat);
+    const check = await checkFile(db, file.dataType, file.content, file.numberFormat, file.sourceRows);
     if (check.rows.length !== batch.rows_ok || check.rowsError !== batch.rows_error) {
       throw new HttpError(409, "The data in the app changed since this preview, so the result would differ. Preview the file again.");
     }
-    const tables = await saveRows(db, check, batchId, user.email);
+    const tables = await saveRows(db, check, batchId, user.email, file.sourceId ?? null);
     await db.query(
       "update import_batch set status = 'saved', finished_at = now(), summary = $2, updated_by = $3 where id = $1",
       [batchId, JSON.stringify(summary(check, tables)), user.email],
@@ -337,12 +348,15 @@ async function mappedFile(sourceId: unknown, dataType: DataType, mappingFrom: "b
   }
   const file: FileInput = {
     dataType, fileName: `${source.name} · ${TEMPLATES[dataType].label}`.slice(0, 200), content: mapped.content,
-    numberFormat: source.numberFormat, sha256: mapped.sha256, sourceId: source.id,
+    numberFormat: source.numberFormat, sha256: mapped.sha256, sourceId: source.id, sourceRows: mapped.sourceRows,
   };
   return { file, mapped };
 }
 
-const mappingReport = (m: MappedFile) => ({ recordsIn: m.recordsIn, repeatsMerged: m.repeatsMerged, emptySkipped: m.emptySkipped, missingFields: m.missingFields });
+const mappingReport = (m: MappedFile) => ({
+  recordsIn: m.recordsIn, repeatsMerged: m.repeatsMerged, emptySkipped: m.emptySkipped, missingFields: m.missingFields,
+  unmappedFields: m.unmappedFields, personalFields: m.personalFields,
+});
 
 function readDataType(v: unknown): DataType {
   if (!isDataType(v)) throw new HttpError(400, `Choose what to load: ${Object.keys(TEMPLATES).join(", ")}.`);
@@ -431,7 +445,7 @@ async function autoLoad(sourceId: number, byHand?: CurrentUser) {
     const mapped = toCsv(dataType, got.fields, got.rows, mapping, source.numberFormat);
     const name = `${source.name} · ${TEMPLATES[dataType].label}${byHand ? "" : " (nightly)"}`.slice(0, 200);
     loaded.push(await inTransaction(async (db) => {
-      const check = await checkFile(db, dataType, mapped.content.length > MAX_FILE_CHARS ? "" : mapped.content, source.numberFormat);
+      const check = await checkFile(db, dataType, mapped.content.length > MAX_FILE_CHARS ? "" : mapped.content, source.numberFormat, mapped.sourceRows);
       const failed = check.missingColumns.length > 0 || check.rows.length === 0;
       const b = await db.query(
         `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by, data_source_id)
@@ -440,8 +454,8 @@ async function autoLoad(sourceId: number, byHand?: CurrentUser) {
       );
       const batchId = Number(b.rows[0].id);
       if (mapped.content.length > MAX_FILE_CHARS) check.errors.unshift({ rowNo: 1, column: null, message: "The mapped data is larger than 4 MB; ask for a smaller feed." });
-      await saveErrors(db, batchId, check.errors, user.email);
-      const tables = failed ? {} : await saveRows(db, check, batchId, user.email);
+      await saveProblems(db, batchId, check, user.email);
+      const tables = failed ? {} : await saveRows(db, check, batchId, user.email, source.id);
       await db.query("update import_batch set summary = $2 where id = $1", [batchId, JSON.stringify(summary(check, tables))]);
       await writeAudit(db, user, {
         action: failed ? "upload.failed" : "upload.save", entity: "import_batch", entityId: batchId,

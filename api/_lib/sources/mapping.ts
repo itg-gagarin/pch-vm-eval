@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { HttpError } from "../http.js";
 import { TEMPLATES, type DataType } from "../uploads/templates.js";
 import type { SourceRow } from "./fetch.js";
+import { isPersonalField } from "../uploads/raw.js";
 
 export type ColumnSource = { field: string } | { fixed: string };
 export type Mapping = Record<string, ColumnSource>;
@@ -46,6 +47,12 @@ export interface MappedFile {
   emptySkipped: number;
   /** Mapped fields the feed did not have at all (probably renamed in the other system). */
   missingFields: string[];
+  /** The source records behind each data row of content, in order (kept as original records, A1). */
+  sourceRows: SourceRow[][];
+  /** Feed fields no column uses: kept only in the original record (Release 1.1, D1). */
+  unmappedFields: string[];
+  /** Feed fields with personal data: not kept at all (SPEC Q-49). */
+  personalFields: string[];
 }
 
 /**
@@ -58,7 +65,8 @@ export function toCsv(type: DataType, fields: string[], rows: SourceRow[], mappi
   const known = new Set(fields);
   const missingFields = [...new Set(columns.map((c) => mapping[c.name]).flatMap((s) => ("field" in s && !known.has(s.field) ? [s.field] : [])))];
   const lines: string[] = [];
-  const seen = new Set<string>();
+  const sourceRows: SourceRow[][] = [];
+  const seen = new Map<string, number>();
   let repeatsMerged = 0, emptySkipped = 0;
   for (const r of rows) {
     const values = columns.map((c) => {
@@ -68,13 +76,18 @@ export function toCsv(type: DataType, fields: string[], rows: SourceRow[], mappi
     });
     if (values.every((v, i) => v.trim() === "" || "fixed" in mapping[columns[i].name])) { emptySkipped++; continue; }
     const line = values.map(quote).join(",");
-    if (seen.has(line)) { repeatsMerged++; continue; }
-    seen.add(line);
+    const at = seen.get(line);
+    if (at !== undefined) { repeatsMerged++; sourceRows[at].push(r); continue; }
+    seen.set(line, lines.length);
     lines.push(line);
+    sourceRows.push([r]);
   }
+  const used = new Set(columns.map((c) => mapping[c.name]).flatMap((s) => ("field" in s ? [s.field] : [])));
+  const personalFields = fields.filter(isPersonalField);
+  const unmappedFields = fields.filter((f) => !used.has(f) && !isPersonalField(f));
   const header = columns.map((c) => c.name).join(",");
   const sha256 = createHash("sha256").update(`${type}\n${numberFormat}\n${header}\n${[...lines].sort().join("\n")}`).digest("hex");
-  return { content: [header, ...lines].join("\r\n") + "\r\n", sha256, recordsIn: rows.length, repeatsMerged, emptySkipped, missingFields };
+  return { content: [header, ...lines].join("\r\n") + "\r\n", sha256, recordsIn: rows.length, repeatsMerged, emptySkipped, missingFields, sourceRows, unmappedFields, personalFields };
 }
 
 /**
@@ -117,8 +130,35 @@ const SYNONYMS: Record<string, string[]> = {
   "mrreg.mrreg_no": ["No. MRReg", "MRReg No.", "MRReg No", "MRReg Number"],
   "mrreg.line_no": ["MRReg Line", "MRReg Line No."],
   "mrreg.sap_doc_entry": ["MRReg Entry"],
-  "mrreg.mrreg_date": ["MRReg Date", "Reg Date", "Registration Date"],
   "mrreg.po_no": ["PO No.", "PO No", "PO Number"],
+  // The SAP export of 22 Dec 2026 (one flat sheet: PO line, MRReg, GRPO). "ATA (MRReg)" equals the
+  // MRReg Registration Date on every row of that export, so it is the arrival date (SPEC Q-53).
+  "mrreg.mrreg_date": ["ATA (MRReg)", "Registration Date", "MRReg Date", "Reg Date"],
+  "mrreg.status": ["MRReg Status"],
+  "mrreg.uom": ["MRReg UoM"],
+  "mrreg.item_code": ["MRReg Item No.", "Item No."],
+  "po.line_no": ["PO Line No.", "LineNum"],
+  "po.qty": ["PO Qty", "Quantity", "Qty"],
+  "po.uom": ["PO UoM", "UoM", "UomCode"],
+  "po.currency": ["PO Currency", "Currency", "DocCur"],
+  "po.required_date": ["PO Line Delivery Date", "Required Date", "ShipDate", "Del. Date"],
+  doc_status: ["PO Status", "DocStatus"],
+  line_status: ["PO Line Status", "LineStatus"],
+  eta: ["ETA PO (line)", "ETA"],
+  etd: ["ETD PO (line)", "ETD"],
+  etd_header: ["ETD PO (header)"],
+  pr_no: ["PR No.", "PR No"],
+  pr_date: ["PR Date"],
+  pr_required_date: ["PR Required Date"],
+  line_total_idr: ["PO Line Total (LC)", "Line Total (LC)"],
+  "grpo.line_no": ["GRPO Line"],
+  "grpo.qty": ["GRPO Qty"],
+  "grpo.status": ["GRPO Status"],
+  "grpo.mrreg_no": ["MRReg No. on GRPO"],
+  "grpo.po_line_no": ["PO Line No.", "PO Line", "BaseLine"],
+  "mrreg.po_line_no": ["PO Line No.", "PO Line"],
+  "supplier.vendor_group_name": ["Vendor Group", "GroupName"],
+  "item.description": ["Item Name", "Item Description", "Dscription", "ItemName"],
   qty_reg: ["Qty Reg", "Registered Qty"],
   open_qty_reg: ["Open Qty Reg", "Open Qty"],
 };

@@ -7,6 +7,7 @@ import { POST as uploads } from "../api/uploads";
 import { decryptSecret, encryptSecret } from "../api/_lib/sources/crypto";
 import { checkUrl, toRows } from "../api/_lib/sources/fetch";
 import { guessMapping, toCsv } from "../api/_lib/sources/mapping";
+import { mergeRecords } from "../api/_lib/uploads/raw";
 import { AS, freshDatabase, req, signIn, sql } from "./helpers";
 import { TEST_DATABASE_URL } from "./setup-db";
 
@@ -191,10 +192,24 @@ describe.skipIf(!TEST_DATABASE_URL)("Data sources (fetch from another system wit
     expect((await sql("select po_date::text as d from purchase_order where po_no = 'PO-1'")).rows[0].d).toBe("2027-01-05");
   });
 
+  it("Release 1.1 A1: the supplier's original record merges its feed rows, lists differing values, and drops personal fields", () => {
+    const fields = ["Vendor Code", "Vendor Name", "PO No.", "Contact Person", "Phone", "Vendor Tax ID", "Vendor City"];
+    const rows = [
+      { "Vendor Code": "VX1", "Vendor Name": "PT Contoh", "PO No.": "P-1", "Contact Person": "Made Up", Phone: "0800", "Vendor Tax ID": "00.000", "Vendor City": "Jakarta" },
+      { "Vendor Code": "VX1", "Vendor Name": "PT Contoh", "PO No.": "P-2", "Contact Person": "Made Up", Phone: "0800", "Vendor Tax ID": "00.000", "Vendor City": "Jakarta" },
+    ];
+    const m = toCsv("supplier", fields, rows, { vendor_code: { field: "Vendor Code" }, name: { field: "Vendor Name" }, vendor_group_name: { fixed: "G" } }, "en");
+    expect(m.sourceRows).toHaveLength(1);
+    expect(m.sourceRows[0]).toHaveLength(2);
+    expect(m.personalFields).toEqual(["Contact Person", "Phone", "Vendor Tax ID"]);
+    expect(m.unmappedFields).toEqual(["PO No.", "Vendor City"]);
+    expect(mergeRecords(m.sourceRows[0])).toEqual({ "PO No.": ["P-1", "P-2"], "Vendor City": "Jakarta", "Vendor Code": "VX1", "Vendor Name": "PT Contoh" });
+  });
+
   it("a required column left unmapped fails the preview with the usual message", async () => {
     const r = await post(admin, { action: "sourcePreview", sourceId, dataType: "supplier", mapping: { vendor_code: { field: "Vendor Code" } } });
     expect(r.status).toBe(422);
-    expect((await r.json()).missingColumns).toEqual(["name", "vendor_group_code", "vendor_group_name"]);
+    expect((await r.json()).missingColumns).toEqual(["name", "vendor_group_name"]);
     expect((await post(admin, { action: "sourcePreview", sourceId, dataType: "supplier", mapping: { nope: { field: "x" } } })).status).toBe(400);
   });
 

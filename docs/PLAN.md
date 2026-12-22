@@ -20,12 +20,12 @@ Approved by the owner on 14 Dec 2026. The cut line and the questions below are s
 | 10 | Read-only feeds: Google Sheet lead times (NCF API moved to slice 6); SAP via n8n into this app's API (F-01 feeds; PRD 4.1-7) | Sync log | sync_log | slice 10 | planned |
 | 11 | Data migration (Jan-Dec 2026 history), H1 2026 recompute against the Excel prototype, restore test | (none) | all | slice 11 | planned |
 
-### Release 1.1: complete data and the new Delivery formula (proposed 22 Dec 2026, NOT approved yet)
-From `platform_improvement_list.md` (22 Dec 2026, items A1-D6) and the user's Delivery rule of 22 Dec 2026: **Local = SAP ETA (PO line) vs ATA (MRReg); Import = SAP ETD (PO line) vs ATD (Spreadsheet P1, not in SAP); no lead time; every score's formula editable, with new formulas to come.** Each slice waits for the owner's approval of this plan (CLAUDE.md section 8) and the decisions in SPEC Q-46 to Q-53.
+### Release 1.1: complete data and the new Delivery formula (approved by the user 22 Dec 2026: "approve ALL and proceed ALL")
+From `platform_improvement_list.md` (22 Dec 2026, items A1-D6) and the user's Delivery rule of 22 Dec 2026: **Local = SAP ETA (PO line) vs ATA (MRReg); Import = SAP ETD (PO line) vs ATD (Spreadsheet P1, not in SAP); no lead time; every score's formula editable, with new formulas to come.** Approved and in build. Where SPEC Q-46 to Q-53 are still open, the app uses the interim defaults in `docs/DECISIONS.md` (22 Dec 2026), each one a setting the owner can change without new code.
 
 | # | Slice | Screens | Tables | Done when | Status |
 |---|---|---|---|---|---|
-| 12 | Stop losing data (A1, A2, A3, D1): keep each feed row's original record (personal-data fields dropped at intake, Q-49); a new version when a value changes (first and latest ETD, ETA, required date); an unreadable optional value saves the row with a warning; the preview lists fields no column stores | Upload and preview, Data sources | source_record (JSONB, versioned), import_row_error (warnings) | A PO line with ETD year 0202 is saved with a warning; first and latest ETA of a line both shown; nobody loads without seeing the fields left out | proposed |
+| 12 | Stop losing data (A1, A2, A3, D1): keep each feed row's original record (personal-data fields dropped at intake, Q-49); a new version when a value changes (first and latest ETD, ETA, required date); an unreadable optional value saves the row with a warning; the preview lists fields no column stores | Upload and preview, Data sources | source_record (JSONB, versioned), import_row_error (warnings) | A PO line with ETD year 0202 is saved with a warning; first and latest ETA of a line both shown; nobody loads without seeing the fields left out | built 22 Dec 2026 (local check passed) |
 | 13 | Every period visible (C1-C4): period and run picker on the Dashboard, kept in the address; one rule "final run first, else newest draft marked Draft" on Dashboard and PCH report; one period picker on Runs and review drives the results, Run and Delete | Dashboard, Runs and review | (reads) | 2026-H1 opens after 2026-H2 has a run; Dashboard and PCH report open the same run; changing the period changes the results | proposed |
 | 14 | One nightly load in fixed order, fetched once (A4, A5, D5): suppliers, items, PO lines, MRReg, GRPO in one job; one fetch kept and previewed for all tables together; status stored, cancelled MRReg / GRPO left out of scoring | Data sources | import_batch, mrreg_line / grpo status | A PO of a brand-new supplier loads the same night; a GRPO cancelled in SAP leaves the next run | proposed |
 | 15 | Spreadsheet P1 (ATD for Import): load it by upload or data source, matched to the PO line | Upload, Master data (P1 tab) | shipment_line (new) | Every P1 row is linked to a PO line or listed as unmatched | proposed; blocked on Q-48 (owner, columns, keys) |
@@ -59,7 +59,7 @@ Order: 12 → 13 → 14 → 16 → 17 → 18; 15 as soon as Q-48 is answered; 19
 - **Vercel Hobby function limit.** [Medium confidence; needs verification] Hobby allows about 12 API functions per deployment. Each file in `api/` is one function (8 after slice 8: runs share `api/runs.ts`; master data is `api/master.ts`). Group endpoints per screen area (one file with GET / POST / PATCH) and switch to a single router file before the count nears the limit.
 
 ## Questions for the owner
-- **Approve Release 1.1 (slices 12-19) and its order?** Decisions needed first: SPEC Q-46 to Q-53.
+- Release 1.1 approved by the user 22 Dec 2026; the owner (Chandra LIE) to confirm, and to answer SPEC Q-46 to Q-53 (interim defaults in DECISIONS).
 - Approve the cut line (feeds after go-live)?
 - Which date moves, or which slices are cut, if the 4-day window cannot hold the playbook's gates?
 - All open questions in `docs/SPEC.md` (OPEN-1 to OPEN-4, OPEN-7, OPEN-8, Q-01 to Q-12).

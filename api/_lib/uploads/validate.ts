@@ -3,6 +3,7 @@
 // that are not in the database yet (codes come from SAP; the app never creates its own).
 import type pg from "pg";
 import { TEMPLATES, normalizeHeader, type Column, type DataType } from "./templates.js";
+import { mergeRecords, type RawRecord } from "./raw.js";
 import { defaultNumberFormat, parseCsv, parseDate, parseInteger, parseNumber, type Delimiter, type NumberFormat } from "./parse.js";
 
 export type Value = string | number | null;
@@ -31,25 +32,36 @@ export interface CheckResult {
   /** Every problem found, in row order. A row may have several. */
   errors: RowError[];
   rowsError: number;
+  /**
+   * Values an optional column could not read (Release 1.1, A3): the row is saved with that value
+   * empty, and the warning is listed. A required column that cannot be read is still an error.
+   */
+  warnings: RowError[];
+  /** The original record of each clean row, by the row's key (A1); null when nothing was kept. */
+  raw: Map<string, RawRecord> | null;
 }
 
-const DOC_STATUS: Record<string, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled", canceled: "Cancelled" };
-const LINE_STATUS: Record<string, string> = { open: "Open", closed: "Closed" };
+// SAP B1 writes document status as O / C (open / closed); a cancelled document is a separate flag.
+const DOC_STATUS: Record<string, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled", canceled: "Cancelled", o: "Open", c: "Closed" };
+const LINE_STATUS: Record<string, string> = { open: "Open", closed: "Closed", o: "Open", c: "Closed" };
 
 export async function checkFile(
   db: pg.ClientBase,
   dataType: DataType,
   content: string,
   numberFormat: NumberFormat | "auto",
+  /** For a data source: the source records behind each data row of content, in order (row 2 = [0]). */
+  sourceRows?: Record<string, string>[][],
 ): Promise<CheckResult> {
   const csv = parseCsv(content);
   const format = numberFormat === "auto" ? defaultNumberFormat(csv.delimiter) : numberFormat;
   const template = TEMPLATES[dataType];
   const errors: RowError[] = [];
+  const warnings: RowError[] = [];
   const result: CheckResult = {
     dataType, delimiter: csv.delimiter, numberFormat: format,
     missingColumns: [], ignoredColumns: [], presentColumns: [],
-    rowsTotal: csv.records.length, rows: [], errors, rowsError: 0,
+    rowsTotal: csv.records.length, rows: [], errors, rowsError: 0, warnings, raw: null,
   };
 
   // ---- 1. Header: every required column present, each column once ----
@@ -86,7 +98,7 @@ export async function checkFile(
     for (const c of template.columns) {
       const i = position.get(c.name);
       const raw = i === undefined ? "" : (rec.cells[i] ?? "").trim();
-      row[c.name] = readCell(c, raw, format, rec.rowNo, errors);
+      row[c.name] = readCell(c, raw, format, rec.rowNo, errors, warnings);
     }
     checkRowRules(dataType, row, errors);
     parsed.push(row);
@@ -103,6 +115,21 @@ export async function checkFile(
   const bad = new Set(errors.map((e) => e.rowNo));
   result.rows = parsed.filter((r) => !bad.has(r.rowNo));
   result.rowsError = parsed.length - result.rows.length;
+  warnings.sort((a, b) => a.rowNo - b.rowNo);
+
+  // ---- 5. The original record of each clean row (A1): every field, not only the template's ----
+  const cellsOf = new Map(csv.records.map((r) => [r.rowNo, r.cells]));
+  result.raw = new Map();
+  for (const row of result.rows) {
+    const key = rowKey(dataType, row);
+    const from = sourceRows
+      ? sourceRows[row.rowNo - 2] ?? []
+      : [Object.fromEntries(csv.header.map((h, i) => [h.trim(), (cellsOf.get(row.rowNo)?.[i] ?? "").trim()]))];
+    const record = mergeRecords(from);
+    const before = result.raw.get(key);
+    // Two clean rows never share a key (duplicates are errors), except lead times for "all items".
+    result.raw.set(key, before ? mergeRecords([flat(before), flat(record)]) : record);
+  }
   return result;
 }
 
@@ -110,10 +137,27 @@ function show(d: Delimiter): string {
   return d === "\t" ? "tab" : d;
 }
 
-function readCell(c: Column, raw: string, format: NumberFormat, rowNo: number, errors: RowError[]): Value {
+/** The key of a row as text, e.g. "4500012345|0": the same fields as the duplicate check. */
+export function rowKey(type: DataType, row: Row): string {
+  return KEYS[type].map((k) => (row[k] === null ? "" : String(row[k]))).join("|");
+}
+
+/** A kept record with lists turned back into single text, to merge two of them again. */
+function flat(r: RawRecord): Record<string, string> {
+  return Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Array.isArray(v) ? v.join(" | ") : v]));
+}
+
+function readCell(c: Column, raw: string, format: NumberFormat, rowNo: number, errors: RowError[], warnings: RowError[]): Value {
   if (raw === "") {
     if (c.required) errors.push({ rowNo, column: c.name, message: `"${c.name}" is empty.` });
     return null;
+  }
+  // An optional value that cannot be read is left empty with a warning; the row is still saved (A3).
+  if (!c.required) {
+    const into: RowError[] = [];
+    const v = readCell({ ...c, required: true }, raw, format, rowNo, into, warnings);
+    if (into.length > 0) warnings.push({ rowNo, column: c.name, message: `${into[0].message} The value is left empty; the rest of the row is saved.` });
+    return into.length > 0 ? null : v;
   }
   const fmt = format === "id" ? "Indonesian (1.234,56)" : "English (1,234.56)";
   switch (c.kind) {
@@ -168,6 +212,10 @@ function checkRowRules(type: DataType, row: Row, errors: RowError[]): void {
     if (q !== null && r !== null && r > q) err("returned_qty", "The returned quantity is more than the received quantity.");
     if (row.returned_qty === null) row.returned_qty = "0";
   }
+  if (type === "supplier" && row.vendor_group_code === null && typeof row.vendor_group_name === "string") {
+    // No SAP group code yet (SPEC Q-44): the SAP group name stands in, as since migration 0014.
+    row.vendor_group_code = row.vendor_group_name;
+  }
   if (type === "mrreg") {
     if ((num("qty_reg") ?? 0) < 0) err("qty_reg", "The registered quantity cannot be below 0.");
     if ((num("open_qty_reg") ?? 0) < 0) err("open_qty_reg", "The open quantity cannot be below 0.");
@@ -216,8 +264,8 @@ function checkDuplicates(type: DataType, rows: Row[], errors: RowError[]): void 
 
 /** Fields of the document (PO, GRPO) or group that repeat on every line and must agree. */
 const SHARED: Partial<Record<DataType, { by: string; label: string; fields: string[] }>> = {
-  po: { by: "po_no", label: "PO", fields: ["po_date", "vendor_code", "currency", "doc_status", "sap_doc_entry"] },
-  grpo: { by: "grpo_no", label: "GRPO", fields: ["grpo_date", "vendor_code", "sap_doc_entry"] },
+  po: { by: "po_no", label: "PO", fields: ["po_date", "vendor_code", "currency", "doc_status", "sap_doc_entry", "etd_header"] },
+  grpo: { by: "grpo_no", label: "GRPO", fields: ["grpo_date", "vendor_code", "sap_doc_entry", "status"] },
   mrreg: { by: "mrreg_no", label: "MRReg", fields: ["mrreg_date", "vendor_code", "sap_doc_entry"] },
   supplier: { by: "vendor_group_code", label: "Vendor group", fields: ["vendor_group_name"] },
 };

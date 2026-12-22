@@ -32,6 +32,9 @@ export interface Report {
   tables: Record<string, { new: number; changed: number; unchanged: number }>;
   errors: RowError[];
   errorsTotal: number;
+  /** Optional values that could not be read: saved empty, the row is still saved (Release 1.1). */
+  warnings?: RowError[];
+  warningsTotal?: number;
   sample: Record<string, string | number | null>[];
 }
 interface RowError { rowNo: number; column: string | null; message: string }
@@ -52,6 +55,7 @@ type NumberFormat = "auto" | "id" | "en";
 const TABLE_LABELS: Record<string, string> = {
   vendor_group: "Vendor groups", supplier: "Suppliers", item: "Items", purchase_order: "POs", po_line: "PO lines",
   mrreg_line: "MRReg lines", grpo: "GRPOs", grpo_line: "GRPO lines", lead_time: "Lead times", holiday: "Holidays",
+  source_record: "Original records (all fields, kept as sent)",
 };
 
 function StatusBadge({ status }: { status: string }) {
@@ -288,7 +292,8 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: "go
 
 /** The checked file or feed: counts, what saving would change, row errors, first clean rows. Also used by data sources. */
 export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource = false }: { report: Report; busy: boolean; onSave: () => void; onDiscard: () => void; fromSource?: boolean }) {
-  const columns = TEMPLATES[r.dataType].columns.map((c) => c.name);
+  // Sample: required columns and the optional ones the rows fill, so a wide template stays readable.
+  const columns = TEMPLATES[r.dataType].columns.filter((c) => c.required || r.sample.some((row) => row[c.name] !== null && row[c.name] !== undefined && row[c.name] !== "")).map((c) => c.name);
   const title = r.status === "saved" ? "Saved" : r.status === "failed" ? (fromSource ? "Rejected" : "File rejected") : "Preview";
   return (
     <Card>
@@ -301,7 +306,7 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
         <CardDescription>
           {!fromSource && <>Columns split by <code className="rounded bg-muted px-1">{r.delimiter === "\t" ? "tab" : r.delimiter}</code>; </>}
           Numbers read as {r.numberFormat === "id" ? "Indonesian (1.234,56)" : "English (1,234.56)"}.
-          {r.ignoredColumns.length > 0 && <> Columns not used: {r.ignoredColumns.join(", ")}.</>}
+          {r.ignoredColumns.length > 0 && <> Columns no template column uses (kept only in the original record; personal-data columns such as phone or email are not kept at all): {r.ignoredColumns.join(", ")}.</>}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -363,6 +368,16 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
           </div>
         )}
 
+        {(r.warnings?.length ?? 0) > 0 && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-medium">
+              Warnings: values left empty{(r.warningsTotal ?? 0) > r.warnings!.length ? ` (first ${num(r.warnings!.length)} of ${num(r.warningsTotal!)}; all are in the upload log)` : ` (${num(r.warnings!.length)})`}
+            </h3>
+            <p className="text-xs text-muted-foreground">These rows are saved. Only the value named could not be read (for example a date with year 0202), so it is left empty. The original value stays in the original record.</p>
+            <div className="rounded-lg border"><ErrorTable errors={r.warnings!} label="Warnings" /></div>
+          </div>
+        )}
+
         {r.sample.length > 0 && (
           <div className="space-y-2">
             <h3 className="text-sm font-medium">First clean rows, as the app read them</h3>
@@ -389,9 +404,9 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
   );
 }
 
-function ErrorTable({ errors }: { errors: RowError[] }) {
+function ErrorTable({ errors, label = "Row errors" }: { errors: RowError[]; label?: string }) {
   return (
-    <DataTable rows={errors} rowKey={(_, i) => i} label="Row errors" empty="No row errors." maxHeight="24rem"
+    <DataTable rows={errors} rowKey={(_, i) => i} label={label} empty={`No ${label.toLowerCase()}.`} maxHeight="24rem"
       search={(e) => `${e.rowNo} ${e.column ?? ""} ${e.message}`} searchPlaceholder="Search errors"
       columns={[
         { id: "row", header: "Row", className: "w-16", sort: (e) => e.rowNo, cell: (e) => <span className="nums">{e.rowNo}</span> },

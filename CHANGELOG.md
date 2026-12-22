@@ -1,6 +1,12 @@
 # What's new: Supplier Evaluation (VMS Release 1)
 Write each entry in plain words, describing what users will notice.
 
+## Release 1.1 in progress (22 Dec 2026, not yet reviewed)
+- **Nothing the feed sends is lost any more.** Every row loaded is also kept as it arrived, with all its fields, including those the app has no column for (confirm date, close date, returns…). When a row changes, the old version is kept too, so a PO line shows its first and its latest ETA. Contact persons, phone numbers, emails, addresses and tax IDs are never kept.
+- PO lines now hold the **ETA and ETD from SAP** (first and latest), the ETD on the PO header, the **PR number, PR date and PR required date**, and SAP's own **IDR amount**. MRReg lines and GRPOs keep their SAP status; GRPO lines keep the MRReg number they book.
+- **One bad optional value no longer throws a row away**: an ETD with year 0202 is left empty with a warning, and the rest of the line is saved. Warnings are listed in the preview and the upload log.
+- The preview of a data source lists the fields that no column uses (kept only in the original record) and the personal-data fields that are not kept at all.
+
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)
 - **Saved views** (17 Dec): above the PCH report and the run's supplier lists, "Save view" keeps your filters, sort, search and rows per page under a name you choose. Click its chip to get that table back; "Default" clears everything. The "⋯" on a chip saves changes, renames or deletes it. Only you see your views.
 - The PCH report's **Vendor group, Local / Import and Grade filters now take several values**: tick as many as you like, or "Only" for one.

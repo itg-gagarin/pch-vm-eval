@@ -220,7 +220,7 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
       expect(msg(5)).toContain("PO PT-9001 line 7 is not loaded");
       expect(msg(6)).toContain("returned quantity is more than the received quantity");
       const s = await saveFile(p.body.batchId, "grpo", GRPO);
-      expect(s.body.tables).toEqual({ grpo: { new: 1, changed: 0, unchanged: 0 }, grpo_line: { new: 2, changed: 0, unchanged: 0 } });
+      expect(s.body.tables).toEqual({ grpo: { new: 1, changed: 0, unchanged: 0 }, grpo_line: { new: 2, changed: 0, unchanged: 0 }, source_record: { new: 2, changed: 0, unchanged: 0 } });
       const lines = await sql("select line_no, returned_qty::text from grpo_line order by line_no");
       expect(lines.rows).toEqual([{ line_no: 0, returned_qty: "10.0000" }, { line_no: 1, returned_qty: "0.0000" }]);
     });
@@ -272,6 +272,65 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
       expect(r.tables.mrreg_line).toEqual({ new: 0, changed: 1, unchanged: 0 });
       expect((await sql("select qty_reg::text, open_qty_reg::text, po_no from mrreg_line where mrreg_no = 'MR-01' and line_no = 0")).rows[0])
         .toEqual({ qty_reg: "450.0000", open_qty_reg: "100.0000", po_no: "PT-9001" });
+    });
+  });
+
+  describe("Release 1.1 slice 12: original records, first and latest dates, warnings", () => {
+    const head = "po_no;line_no;po_date;vendor_code;item_code;qty;uom;line_total;currency;doc_status;eta;etd;etd_header;pr_no;pr_date;required_date;line_total_idr;Confirm Date;Contact Person;Phone";
+    it("A1: every column of the file is kept as the original record, personal columns dropped; the same file adds no new version", async () => {
+      const file = [head, "PT-7001;0;05/01/2026;VT001;IT-01;10;KG;1.000,00;IDR;Open;20/01/2026;;12/01/2026;PR-1;02/01/2026;25/01/2026;1.000,00;06/01/2026;Made Up Person;0800-000"].join("\n");
+      const r = await load("po", file);
+      expect(r.tables.source_record).toEqual({ new: 1, changed: 0, unchanged: 0 });
+      const rec = (await sql("select record_key, version, record from source_record where data_type = 'po' and record_key = 'PT-7001|0'")).rows;
+      expect(rec).toHaveLength(1);
+      expect(rec[0].version).toBe(1);
+      expect(rec[0].record["Confirm Date"]).toBe("06/01/2026");
+      expect(rec[0].record.eta).toBe("20/01/2026");
+      expect(Object.keys(rec[0].record).some((k) => /contact|phone/i.test(k))).toBe(false);
+      const again = await load("po", file);
+      expect(again.tables.source_record).toEqual({ new: 0, changed: 0, unchanged: 1 });
+    });
+
+    it("A2: a revised ETA keeps the first one; the original record gets version 2", async () => {
+      const file = [head, "PT-7001;0;05/01/2026;VT001;IT-01;10;KG;1.000,00;IDR;Open;28/01/2026;15/01/2026;;;;30/01/2026;;06/01/2026;;"].join("\n");
+      const r = await load("po", file);
+      expect(r.tables.po_line).toEqual({ new: 0, changed: 1, unchanged: 0 });
+      expect(r.tables.source_record).toEqual({ new: 0, changed: 1, unchanged: 0 });
+      const line = (await sql(`select eta::text, eta_first::text, etd::text, etd_first::text, required_date::text, required_date_first::text,
+                                      pr_no, pr_date::text, line_total_idr::text, po.etd_header::text, po.etd_header_first::text
+                                 from po_line pl join purchase_order po on po.id = pl.purchase_order_id where po.po_no = 'PT-7001'`)).rows[0];
+      expect(line).toEqual({
+        eta: "2026-01-28", eta_first: "2026-01-20", etd: "2026-01-15", etd_first: "2026-01-15",
+        required_date: "2026-01-30", required_date_first: "2026-01-25",
+        pr_no: "PR-1", pr_date: "2026-01-02", line_total_idr: "1000.0000", etd_header: "2026-01-12", etd_header_first: "2026-01-12",
+      });
+      expect((await sql("select max(version)::int as v from source_record where record_key = 'PT-7001|0'")).rows[0].v).toBe(2);
+    });
+
+    it("A3: an unreadable optional date (year 0202) saves the row with a warning; a required one is still an error", async () => {
+      const file = [head,
+        "PT-7002;0;05/01/2026;VT001;IT-01;10;KG;1.000,00;IDR;Open;20/01/0202;;;;;;;;;",
+        "PT-7003;0;05/01/0202;VT001;IT-01;10;KG;1.000,00;IDR;Open;;;;;;;;;;"].join("\n");
+      const p = await call({ action: "preview", dataType: "po", content: file, numberFormat: "auto", fileName: "po.csv" });
+      const body = p.body as Report & { warnings: { rowNo: number; column: string }[]; warningsTotal: number };
+      expect(body.rowsOk).toBe(1);
+      expect(body.errors.map((e) => [e.rowNo, e.column])).toEqual([[3, "po_date"]]);
+      expect(body.warnings.map((e) => [e.rowNo, e.column])).toEqual([[2, "eta"]]);
+      const stored = await sql("select row_no, column_name, severity from import_row_error where import_batch_id = $1 order by row_no", [body.batchId]);
+      expect(stored.rows).toEqual([{ row_no: 2, column_name: "eta", severity: "warning" }, { row_no: 3, column_name: "po_date", severity: "error" }]);
+      const s = await saveFile(body.batchId, "po", file);
+      expect(s.status).toBe(200);
+      expect((await sql("select eta from po_line pl join purchase_order po on po.id = pl.purchase_order_id where po.po_no = 'PT-7002'")).rows[0].eta).toBeNull();
+      // The unreadable value is still in the original record.
+      expect((await sql("select record->>'eta' as eta from source_record where record_key = 'PT-7002|0'")).rows[0].eta).toBe("20/01/0202");
+    });
+
+    it("SAP O / C status letters read as Open / Closed", async () => {
+      const r = await load("po", ["po_no;line_no;po_date;vendor_code;item_code;qty;uom;line_total;currency;doc_status;line_status",
+        "PT-7004;0;05/01/2026;VT001;IT-01;10;KG;1.000,00;IDR;C;O"].join("\n"));
+      expect(r.tables.po_line.new).toBe(1);
+      expect((await sql("select doc_status, line_status from po_line pl join purchase_order po on po.id = pl.purchase_order_id where po.po_no = 'PT-7004'")).rows[0])
+        .toEqual({ doc_status: "Closed", line_status: "Open" });
     });
   });
 
