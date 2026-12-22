@@ -12,7 +12,7 @@ All Release 1.1 slices (12-19) are built, their tests pass (264), and they are l
 - Checked on a local copy of the real SAP export (personal columns removed, never committed).
 
 ## Not finished
-- **Currency rates (commit after 081bec0, migration 0019): on the branch, not yet on production.** Every PO counts in the PO value, converted at rates set in Settings, Scope. The push to `main` waits for the user's approval. After it, check the build log says "Applied 1 migration(s): 0019".
+- **Currency rates are live** (03fc398, migration 0019 applied on production 22 Dec 2026): every PO counts in the PO value, converted at rates set in Settings, Scope. No rate is filled in yet: Purchasing enters them (until then SAP's IDR amount is used, and listed).
 - The SAP data sends USD/CNY/EUR amounts already in IDR, so our rates are not applied to them yet (Q-54: can the feed send the amount in the PO currency?).
 - Nobody has tried slices 17-19 on production yet (I cannot open it: Vercel sign-in).
 - Production runs made earlier keep the old Delivery formula; new runs use the new one. 2026-H1 has almost no ETA/ETD in SAP, so its Delivery would be n/a under the new formula.
