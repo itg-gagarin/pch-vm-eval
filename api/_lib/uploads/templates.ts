@@ -5,7 +5,8 @@
 // They still need confirming with the key user against real SAP B1 exports (docs/SPEC.md Q-20).
 // Change them here only: the checks, the screen and the template download all read this file.
 
-export const DATA_TYPES = ["supplier", "item", "po", "mrreg", "grpo", "p1", "lead_time", "holiday"] as const;
+// Lead times left the upload on 22 Dec 2026 (slice 17: Delivery uses no lead time); the table is kept, unused.
+export const DATA_TYPES = ["supplier", "item", "po", "mrreg", "grpo", "p1", "holiday"] as const;
 export type DataType = (typeof DATA_TYPES)[number];
 
 export function isDataType(v: unknown): v is DataType {
@@ -129,16 +130,6 @@ export const TEMPLATES: Record<DataType, Template> = {
       col("vendor_code", false, "text", "Supplier's SAP vendor code, if the sheet has it", "V00123"),
     ],
   },
-  lead_time: {
-    label: "Lead times",
-    help: "Load after suppliers and items. Leave item_code empty for a lead time that covers all the supplier's items.",
-    columns: [
-      col("vendor_code", true, "text", "Supplier's SAP vendor code", "V00123"),
-      col("item_code", false, "text", "SAP item code, or empty for all items", "RM-0001"),
-      col("lead_time_days", true, "int", "Agreed lead time in days, more than 0", "14"),
-      col("valid_from", true, "date", "First day this lead time applies", "01/01/2026"),
-    ],
-  },
   holiday: {
     label: "Holidays",
     help: "Public and company holidays, used to count working days. Load any time.",
@@ -150,7 +141,7 @@ export const TEMPLATES: Record<DataType, Template> = {
 };
 
 /** The order the screen suggests, because later files look up codes from earlier ones. */
-export const LOAD_ORDER: DataType[] = ["supplier", "item", "po", "mrreg", "grpo", "p1", "lead_time", "holiday"];
+export const LOAD_ORDER: DataType[] = ["supplier", "item", "po", "mrreg", "grpo", "p1", "holiday"];
 
 /** Biggest file accepted, in characters. Vercel refuses request bodies above about 4.5 MB. */
 export const MAX_FILE_CHARS = 4_000_000;

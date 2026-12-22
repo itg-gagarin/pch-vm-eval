@@ -232,14 +232,9 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
       expect((await sql("select returned_qty::text from grpo_line where line_no = 0")).rows[0].returned_qty).toBe("10.0000");
     });
 
-    it("lead times: an empty item code means all items of the supplier; reloading changes nothing", async () => {
-      const file = "vendor_code;item_code;lead_time_days;valid_from\nVT001;;14;01/01/2026\nVT001;IT-01;7;01/01/2026\nVT002;IT-01;0;01/01/2026";
-      const p = await preview("lead_time", file);
-      expect(p.body.errors.map((e) => e.message)).toEqual(["The lead time must be at least 1 day."]);
-      await saveFile(p.body.batchId, "lead_time", file);
-      expect((await sql("select count(*) from lead_time where item_id is null")).rows[0].count).toBe("1");
-      const again = await preview("lead_time", file);
-      expect(again.body.tables.lead_time).toEqual({ new: 0, changed: 0, unchanged: 2 });
+    it("lead times are no longer a file type (slice 17: Delivery reads no lead time)", async () => {
+      const r = await preview("lead_time", "vendor_code;item_code;lead_time_days;valid_from\nVT001;;14;01/01/2026");
+      expect(r.status).toBe(400);
     });
 
     it("holidays", async () => {
@@ -305,6 +300,32 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
         pr_no: "PR-1", pr_date: "2026-01-02", line_total_idr: "1000.0000", etd_header: "2026-01-12", etd_header_first: "2026-01-12",
       });
       expect((await sql("select max(version)::int as v from source_record where record_key = 'PT-7001|0'")).rows[0].v).toBe(2);
+      // Slice 19 (D3): the preview and the save list the old and new value of each changed field.
+      const changes = (r as unknown as { changes: { key: string; fields: { field: string; old: string; new: string }[] }[] }).changes;
+      expect(changes).toHaveLength(1);
+      expect(changes[0].key).toBe("PT-7001|0");
+      expect(changes[0].fields).toEqual(expect.arrayContaining([{ field: "eta", old: "20/01/2026", new: "28/01/2026" }]));
+    });
+
+    it("slice 19 (D2, D6): problems grouped by kind, biggest first; totals of the clean rows to compare with SAP", async () => {
+      const file = [
+        "po_no;line_no;po_date;vendor_code;item_code;qty;uom;line_total;currency;doc_status",
+        "PG-1;0;05/01/2026;VT001;IT-01;10;KG;1.000,00;IDR;Open",
+        "PG-1;1;05/01/2026;VT001;IT-02;5;PCS;500,00;IDR;Open",
+        "PG-2;0;09/01/2026;VT002;IT-01;2;KG;30,00;USD;Open",
+        "PG-3;0;09/01/2026;VX-1;IT-01;2;KG;30,00;IDR;Open",
+        "PG-4;0;09/01/2026;VX-2;IT-01;2;KG;30,00;IDR;Open",
+        "PG-5;0;09/01/2026;VT001;IT-01;2;;30,00;IDR;Open",
+      ].join("\n");
+      const p = (await preview("po", file)).body as unknown as {
+        errorGroups: { column: string; message: string; count: number; rows: number[] }[];
+        totals: { rows: number; documents: { distinct: number }; sums: { column: string; total: number; byCurrency?: Record<string, number> }[]; dates: { column: string; from: string; to: string }[] };
+      };
+      expect(p.errorGroups[0]).toMatchObject({ column: "vendor_code", count: 2, rows: [5, 6] });
+      expect(p.errorGroups[1]).toMatchObject({ column: "uom", count: 1, rows: [7] });
+      expect(p.totals).toMatchObject({ rows: 3, documents: { distinct: 2 } });
+      expect(p.totals.sums.find((x) => x.column === "line_total")).toMatchObject({ total: 1530, byCurrency: { IDR: 1500, USD: 30 } });
+      expect(p.totals.dates.find((x) => x.column === "po_date")).toEqual({ column: "po_date", from: "2026-01-05", to: "2026-01-09" });
     });
 
     it("A3: an unreadable optional date (year 0202) saves the row with a warning; a required one is still an error", async () => {

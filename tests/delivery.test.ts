@@ -3,7 +3,7 @@ import { GET, POST } from "../api/runs";
 import { POST as settings } from "../api/settings";
 import { addDays, dueDate, evaluateLine, median, pickAgreed, roundUpLeadTime, type LineInput } from "../api/_lib/runs/delivery";
 import { DEFAULT_PARAMETERS } from "../api/_lib/settings/parameters";
-import { AS, freshDatabase, req, signIn, sql } from "./helpers";
+import { AS, freshDatabase, req, signIn, sql, useReleaseOneDelivery } from "./helpers";
 import { TEST_DATABASE_URL } from "./setup-db";
 
 // Slice 5 (F-04; REQ-010, SPEC 3.4). Every code, name and number below is made up.
@@ -160,6 +160,7 @@ describe.skipIf(!TEST_DATABASE_URL)("Delivery in a run (/api/runs)", () => {
     await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", parameters: p } }));
     const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
     await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", metric: "price", variantId: Number(price) } }));
+    await useReleaseOneDelivery(); // numbers below were written for the Release 1 Delivery formula
     const run = await POST(req("/api/runs", { method: "POST", cookie: evaluator, body: { action: "create", periodId: set.period.id } }));
     expect(run.status, await run.clone().text()).toBe(201);
     runId = (await run.json()).runId;

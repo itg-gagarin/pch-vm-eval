@@ -118,7 +118,7 @@ describe.skipIf(!TEST_DATABASE_URL)("settings (/api/settings)", () => {
   it("the built-in formula variants are listed (OPEN-9: chosen from a list, no free text)", async () => {
     const body = await (await GET(req("/api/settings", { cookie: evaluator }))).json();
     const codes = body.variants.map((v: { code: string }) => v.code);
-    expect(codes).toEqual(expect.arrayContaining(["DELIVERY_ON_TIME_COMPLETE", "PRICE_POINTS_DIV_2", "PRICE_WITHIN_ALLOWANCE_100", "TOTAL_WEIGHTED_NA_SHARED"]));
+    expect(codes).toEqual(expect.arrayContaining(["DELIVERY_DUE_VS_ACTUAL", "PRICE_POINTS_DIV_2", "PRICE_WITHIN_ALLOWANCE_100", "TOTAL_WEIGHTED_NA_SHARED"]));
   });
 
   it("the general settings start from the defaults, the only-choice formulas and the default flag rule; a period is just a code", async () => {
@@ -157,7 +157,7 @@ describe.skipIf(!TEST_DATABASE_URL)("settings (/api/settings)", () => {
   it("the evaluator edits the general settings: values, formulas, vendor groups and flag rules; each change is audited", async () => {
     expect((await post({ action: "saveParameters", setId, parameters: complete() })).status).toBe(200);
     // A variant for another metric is refused.
-    expect((await post({ action: "chooseVariant", setId, metric: "price", variantId: await variantId("DELIVERY_ON_TIME_COMPLETE") })).status).toBe(400);
+    expect((await post({ action: "chooseVariant", setId, metric: "price", variantId: await variantId("DELIVERY_DUE_VS_ACTUAL") })).status).toBe(400);
     expect((await post({ action: "chooseVariant", setId, metric: "price", variantId: await variantId("PRICE_POINTS_DIV_2") })).status).toBe(200);
     const g20 = Number((await sql("select id from vendor_group where code = 'G20'")).rows[0].id);
     const vg = await post({ action: "setVendorGroup", setId, vendorGroupId: g20, show: true, score: false });

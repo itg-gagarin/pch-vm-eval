@@ -7,9 +7,8 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Eye, Pencil, Plus, Save, Trash2, TriangleAlert, X } from "lucide-react";
 import { api, ApiError } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
-import {
-  FORMULA_METRICS, GRADES, METRICS, METRIC_LABELS, type FormulaMetric, type Parameters,
-} from "../../api/_lib/settings/parameters";
+import { ACTUAL_DATE_LABELS, DUE_DATE_LABELS, FORMULA_METRICS, GRADES, METRICS, METRIC_LABELS, type FormulaMetric, type Parameters, PO_VALUE_CURRENCIES, PO_VALUE_CURRENCY_LABELS } from "../../api/_lib/settings/parameters";
+import { describeFormula } from "../../api/_lib/settings/formula-text";
 import {
   ACTION_LABELS, CONDITION_LABELS, CONDITION_TARGET, CONDITION_TYPES, TARGET_LABELS, describeCondition, isListed,
   type Condition, type ConditionType, type FlagAction,
@@ -103,7 +102,6 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
   const [variants, setVariants] = useState<Variant[]>([]);
   const [detail, setDetail] = useState<SetDetail | null>(null);
   const [form, setForm] = useState<Parameters | null>(null);
-  const [bucketsText, setBucketsText] = useState("");
   const [problems, setProblems] = useState<Problem[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -113,13 +111,12 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
   const editable = mayEdit && detail?.status === "draft";
   const dirty = useMemo(() => {
     if (!detail || !form) return false;
-    return JSON.stringify(withBuckets(form, bucketsText)) !== JSON.stringify(detail.parameters);
-  }, [detail, form, bucketsText]);
+    return JSON.stringify(form) !== JSON.stringify(detail.parameters);
+  }, [detail, form]);
 
   function show(d: SetDetail) {
     setDetail(d);
     setForm(clone(d.parameters));
-    setBucketsText(d.parameters.delivery.leadTimeBucketsDays.join(", "));
     setProblems([]);
   }
 
@@ -220,20 +217,48 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
             <Card>
               <CardHeader>
                 <CardTitle>Delivery</CardTitle>
-                <CardDescription>A line is on time and complete when enough quantity arrives by the due date plus the tolerance (SPEC 3.4).</CardDescription>
+                <CardDescription>
+                  Which date a PO line is due and which date it really came, for Local and Import suppliers (Local / Import comes from the vendor group name), and the points by days late. No lead time is used.
+                  Interim choices until the owner confirms SPEC Q-46, Q-47 and Q-50.
+                </CardDescription>
               </CardHeader>
-              <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <NumberField id="d-qty" label="Complete when received ≥" suffix="%" value={form.delivery.onTimeQtyPct} disabled={!editable}
-                  onChange={(v) => change("delivery.onTimeQtyPct", v)} {...field("delivery.onTimeQtyPct")} />
-                <NumberField id="d-tol" label="Tolerance" suffix="days" value={form.delivery.toleranceDays} disabled={!editable}
-                  onChange={(v) => change("delivery.toleranceDays", v)} {...field("delivery.toleranceDays")} />
-                <NumberField id="d-min" label="POs needed for an item median" value={form.delivery.minPosForItemMedian} disabled={!editable}
-                  onChange={(v) => change("delivery.minPosForItemMedian", v)} {...field("delivery.minPosForItemMedian")} />
-                <div className="space-y-1.5">
-                  <Label htmlFor="d-buckets">Lead-time steps (days)</Label>
-                  <Input id="d-buckets" value={bucketsText} disabled={!editable} onChange={(e) => setBucketsText(e.target.value)} />
-                  <FieldProblems messages={problemFor("delivery.leadTimeBucketsDays")} />
+              <CardContent className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <ChoiceField id="d-ldue" label="Local: due on" value={form.delivery.localDue} disabled={!editable} onChange={(v) => change("delivery.localDue", v)}
+                    options={(["eta_first", "eta_latest", "required_first", "required_latest"] as const).map((k) => [k, DUE_DATE_LABELS[k]])} {...field("delivery.localDue")} />
+                  <ChoiceField id="d-lact" label="Local: came on" value={form.delivery.localActual} disabled={!editable} onChange={(v) => change("delivery.localActual", v)}
+                    options={(["ata", "grpo"] as const).map((k) => [k, ACTUAL_DATE_LABELS[k]])} {...field("delivery.localActual")} />
+                  <ChoiceField id="d-idue" label="Import: due on" value={form.delivery.importDue} disabled={!editable} onChange={(v) => change("delivery.importDue", v)}
+                    options={(["etd_first", "etd_latest", "required_first", "required_latest"] as const).map((k) => [k, DUE_DATE_LABELS[k] + (k.startsWith("etd") ? " (line, else PO header)" : "")])} {...field("delivery.importDue")} />
+                  <ChoiceField id="d-iact" label="Import: came on" value={form.delivery.importActual} disabled={!editable} onChange={(v) => change("delivery.importActual", v)}
+                    options={(["atd", "ata", "grpo"] as const).map((k) => [k, ACTUAL_DATE_LABELS[k]])} {...field("delivery.importActual")} />
+                  <ChoiceField id="d-nodue" label="A line without that due date" value={form.delivery.noDueDate} disabled={!editable} onChange={(v) => change("delivery.noDueDate", v)}
+                    options={[["not_counted", "Not counted (listed as a data problem)"], ["required_date", "Due on the PO line delivery date instead"]]} {...field("delivery.noDueDate")} />
+                  <ChoiceField id="d-notcome" label="Past due and not come by the run date" value={form.delivery.notArrived} disabled={!editable} onChange={(v) => change("delivery.notArrived", v)}
+                    options={[["late", "Counted as late, days late so far"], ["not_counted", "Not counted yet"]]} {...field("delivery.notArrived")} />
+                  <NumberField id="d-qty" label="Came when this share of the ordered quantity has come" suffix="%" value={form.delivery.onTimeQtyPct} disabled={!editable}
+                    onChange={(v) => change("delivery.onTimeQtyPct", v)} {...field("delivery.onTimeQtyPct")} />
+                  <NumberField id="d-tol" label="Tolerance" suffix="days" value={form.delivery.toleranceDays} disabled={!editable}
+                    onChange={(v) => change("delivery.toleranceDays", v)} {...field("delivery.toleranceDays")} />
                 </div>
+                <div className="space-y-2">
+                  <Label>Points by days late (after the tolerance)</Label>
+                  <RowsTable
+                    headers={["Up to … days late", "Points (0-100)"]}
+                    rows={form.delivery.bands.map((b) => [b.upToDaysLate, b.points])}
+                    disabled={!editable}
+                    onChange={(i, col, v) => change(`delivery.bands.${i}.${col === 0 ? "upToDaysLate" : "points"}`, v)}
+                    onAdd={() => change("delivery.bands", [...form.delivery.bands, { upToDaysLate: null, points: null }])}
+                    onRemove={(i) => change("delivery.bands", form.delivery.bands.filter((_, j) => j !== i))}
+                    label="delivery band"
+                  />
+                  <div className="max-w-xs">
+                    <NumberField id="d-later" label="Points when later than the last row" value={form.delivery.laterPoints} disabled={!editable}
+                      onChange={(v) => change("delivery.laterPoints", v)} {...field("delivery.laterPoints")} />
+                  </div>
+                  <FieldProblems messages={problemFor("delivery.bands")} />
+                </div>
+                <FormulaText lines={describeFormula("delivery", detail.variants.delivery?.code, form)} />
               </CardContent>
             </Card>
 
@@ -298,6 +323,9 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
                   <SwitchRow id="s-po" label="PO value in the period" checked={form.scope.poValue.on} disabled={!editable} onChange={(v) => change("scope.poValue.on", v)} />
                   <NumberField id="s-po-min" label="At least (Rp)" value={form.scope.poValue.minIdr} disabled={!editable || !form.scope.poValue.on}
                     onChange={(v) => change("scope.poValue.minIdr", v)} hint={form.scope.poValue.minIdr ? `Rp ${num(form.scope.poValue.minIdr)}` : undefined} {...field("scope.poValue.minIdr")} />
+                  <ChoiceField id="s-po-cur" label="Which POs count" value={form.scope.poValue.currency ?? "idr_only"} disabled={!editable || !form.scope.poValue.on}
+                    onChange={(v) => change("scope.poValue.currency", v)} options={PO_VALUE_CURRENCIES.map((k) => [k, PO_VALUE_CURRENCY_LABELS[k]])} {...field("scope.poValue.currency")} />
+                  <p className="text-xs text-muted-foreground">With "IDR only", Import suppliers (POs in USD, CNY…) have no PO value, so they pass the scope only by receipt lines (OR rule) or not at all. "All POs" uses the IDR amount SAP gives per PO line (PO Line Total (LC)).</p>
                 </div>
                 <div className="space-y-3">
                   <SwitchRow id="s-grpo" label="GRPO receipt lines in the period" checked={form.scope.grpoLines.on} disabled={!editable} onChange={(v) => change("scope.grpoLines.on", v)} />
@@ -354,7 +382,10 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
             <Card>
               <CardHeader>
                 <CardTitle>Formulas</CardTitle>
-                <CardDescription>Each score uses one formula from the built-in list. A new formula is added by the app builder after a change request (OPEN-9).</CardDescription>
+                <CardDescription>
+                  Each score uses one formula from the built-in list, with the numbers set on the other Settings pages; below each, the formula in words with today's numbers. A run freezes both, so later edits change the next run only.
+                  A new (dedicated) formula for a score is added by the app builder after a change request, without changing the others (OPEN-9, SPEC Q-51).
+                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 {FORMULA_METRICS.map((m) => {
@@ -371,6 +402,7 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
                           <SelectContent>{options.map((v) => <SelectItem key={v.id} value={String(v.id)}>{v.name}</SelectItem>)}</SelectContent>
                         </Select>
                         <p className="text-sm text-muted-foreground">{desc ?? (m === "price" ? "Not decided yet (OPEN-1). Must be chosen before a run." : "")}</p>
+                        {chosen && <FormulaText lines={describeFormula(m, chosen.code, form)} />}
                       </div>
                     </div>
                   );
@@ -465,7 +497,7 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
             <div className="sticky bottom-0 z-10 -mx-1 flex items-center justify-end gap-3 border-t bg-background/95 px-1 py-3 backdrop-blur">
               {dirty ? <span className="text-sm text-tone-warn">Unsaved changes in the values</span> : <span className="text-sm text-muted-foreground">Values saved</span>}
               <Button variant="outline" disabled={!dirty || busy} onClick={() => show(detail)}><X /> Undo changes</Button>
-              <Button disabled={!dirty || busy} onClick={() => void act({ action: "saveParameters", parameters: withBuckets(form, bucketsText) }, "Values saved.")}>
+              <Button disabled={!dirty || busy} onClick={() => void act({ action: "saveParameters", parameters: form }, "Values saved.")}>
                 <Save /> Save values
               </Button>
             </div>
@@ -489,10 +521,30 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
 
 // ---- small pieces ----
 
-/** The lead-time steps are typed as "7, 14, 21"; they are stored as numbers. */
-function withBuckets(p: Parameters, text: string): Parameters {
-  const list = text.split(/[\s,;]+/).filter(Boolean).map((s) => Number(s));
-  return { ...p, delivery: { ...p.delivery, leadTimeBucketsDays: list } };
+/** A formula in plain sentences, with the numbers in force (slice 18). */
+function FormulaText({ lines }: { lines: string[] }) {
+  return (
+    <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm">
+      <p className="mb-1 text-xs font-medium text-muted-foreground">The formula with these settings</p>
+      <ul className="list-disc space-y-0.5 pl-5">{lines.map((l) => <li key={l}>{l}</li>)}</ul>
+    </div>
+  );
+}
+
+/** A choice from a short list, with its problems. */
+function ChoiceField({ id, label, value, options, disabled, onChange, problems }: {
+  id: string; label: string; value: string; options: (readonly [string, string])[]; disabled: boolean; onChange: (v: string) => void; problems: string[];
+}) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Select value={value} disabled={disabled} onValueChange={onChange}>
+        <SelectTrigger id={id} aria-label={label} className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>{options.map(([k, l]) => <SelectItem key={k} value={k}>{l}</SelectItem>)}</SelectContent>
+      </Select>
+      <FieldProblems messages={problems} />
+    </div>
+  );
 }
 
 function FieldProblems({ messages }: { messages: string[] }) {

@@ -20,9 +20,34 @@ export interface Parameters {
   /** Lowest total for each grade; a total below D's minimum is E. Q-01: not decided. */
   gradeBands: Record<(typeof GRADES)[number], number | null>;
   /** Scope tests (SPEC 3.3). */
-  scope: { poValue: { on: boolean; minIdr: number }; grpoLines: { on: boolean; min: number } };
-  /** Delivery (SPEC 3.4). */
-  delivery: { onTimeQtyPct: number; toleranceDays: number; leadTimeBucketsDays: number[]; minPosForItemMedian: number };
+  /**
+   * poValue.currency (slice 19, A6): "idr_only" = only POs in IDR count (Release 1, SPEC Q-05);
+   * "sap_idr" = every PO counts, a PO in another currency by the IDR amount SAP gives on its lines
+   * (PO Line Total (LC)); a line without that amount is still left out and listed.
+   */
+  scope: { poValue: { on: boolean; minIdr: number; currency: PoValueCurrency }; grpoLines: { on: boolean; min: number } };
+  /**
+   * Delivery (SPEC 3.4; Release 1.1 slice 17). Formula "Due vs actual date": which date a line is due
+   * and which date it really came, per Local / Import; the points per band of days late. The last
+   * two fields belong to the Release 1 formula (lead times) and are kept only for runs made with it.
+   */
+  delivery: {
+    onTimeQtyPct: number;
+    toleranceDays: number;
+    localDue: DueDate;
+    importDue: DueDate;
+    /** A line without its due date (Q-46): left out ("not counted"), or due on the PO line delivery date. */
+    noDueDate: "not_counted" | "required_date";
+    localActual: ActualDate;
+    importActual: ActualDate;
+    /** A line past its due date (+ tolerance) that has not arrived by the run: counted as late, or not counted yet. */
+    notArrived: "late" | "not_counted";
+    /** Points for a line by days late (after the tolerance): the first band whose limit it meets; later = laterPoints. */
+    bands: { upToDaysLate: number; points: number }[];
+    laterPoints: number;
+    leadTimeBucketsDays: number[];
+    minPosForItemMedian: number;
+  };
   /** Quality table (SPEC 3.5): reject % up to `upToPct` gives `score`; above the last row gives `aboveScore`. */
   quality: { table: { upToPct: number; score: number }[]; aboveScore: number };
   /** Responsiveness (SPEC 3.6): reply within `upToDays` working days gives `points`. */
@@ -40,11 +65,39 @@ export interface Parameters {
   calendar: { workingWeek: "mon-fri" | "mon-sat" | null };
 }
 
+/** Which date a line is due on (slice 17, B4). ETD falls back to the PO header's when the line has none (Q-50). */
+/** Which POs count in a supplier's PO value for the scope test (slice 19, A6). */
+export const PO_VALUE_CURRENCIES = ["idr_only", "sap_idr"] as const;
+export type PoValueCurrency = (typeof PO_VALUE_CURRENCIES)[number];
+export const PO_VALUE_CURRENCY_LABELS: Record<PoValueCurrency, string> = {
+  idr_only: "POs in IDR only (Release 1)",
+  sap_idr: "All POs, at the IDR amount SAP gives",
+};
+
+export const DUE_DATES = ["eta_first", "eta_latest", "etd_first", "etd_latest", "required_first", "required_latest"] as const;
+export type DueDate = (typeof DUE_DATES)[number];
+export const DUE_DATE_LABELS: Record<DueDate, string> = {
+  eta_first: "ETA in SAP, first", eta_latest: "ETA in SAP, latest", etd_first: "ETD in SAP, first", etd_latest: "ETD in SAP, latest",
+  required_first: "PO line delivery date, first", required_latest: "PO line delivery date, latest",
+};
+/** Which date a line really came on: arrival registered (MRReg), departure (Spreadsheet P1), or receipt (GRPO). */
+export const ACTUAL_DATES = ["ata", "atd", "grpo"] as const;
+export type ActualDate = (typeof ACTUAL_DATES)[number];
+export const ACTUAL_DATE_LABELS: Record<ActualDate, string> = {
+  ata: "ATA: arrival registered (MRReg)", atd: "ATD: departure (Spreadsheet P1)", grpo: "Receipt (GRPO, good qty)",
+};
+
 export const DEFAULT_PARAMETERS: Parameters = {
   weights: { delivery: 35, quality: 35, price: 20, responsiveness: 10 },
   gradeBands: { A: null, B: null, C: null, D: null },
-  scope: { poValue: { on: true, minIdr: 50_000_000 }, grpoLines: { on: true, min: 10 } },
-  delivery: { onTimeQtyPct: 95, toleranceDays: 0, leadTimeBucketsDays: [7, 14, 21, 30, 45, 60, 90, 120, 150], minPosForItemMedian: 3 },
+  scope: { poValue: { on: true, minIdr: 50_000_000, currency: "idr_only" }, grpoLines: { on: true, min: 10 } },
+  delivery: {
+    onTimeQtyPct: 95, toleranceDays: 0,
+    localDue: "eta_first", importDue: "etd_first", noDueDate: "not_counted",
+    localActual: "ata", importActual: "atd", notArrived: "not_counted",
+    bands: [{ upToDaysLate: 0, points: 100 }], laterPoints: 0,
+    leadTimeBucketsDays: [7, 14, 21, 30, 45, 60, 90, 120, 150], minPosForItemMedian: 3,
+  },
   quality: {
     table: [
       { upToPct: 0.5, score: 100 }, { upToPct: 1, score: 90 }, { upToPct: 2, score: 80 }, { upToPct: 5, score: 70 },
@@ -105,21 +158,49 @@ export function checkParameters(input: unknown): { value: Parameters; problems: 
   // Scope
   const s = (p.scope ?? {}) as Partial<Parameters["scope"]>;
   const scope: Parameters["scope"] = {
-    poValue: { on: bool("scope.poValue.on", s.poValue?.on), minIdr: num("scope.poValue.minIdr", s.poValue?.minIdr, 0, 1e15) },
+    poValue: {
+      on: bool("scope.poValue.on", s.poValue?.on), minIdr: num("scope.poValue.minIdr", s.poValue?.minIdr, 0, 1e15),
+      // Settings saved before slice 19 have no currency choice: Release 1's rule (IDR POs only).
+      currency: s.poValue?.currency === undefined ? "idr_only"
+        : (PO_VALUE_CURRENCIES as readonly string[]).includes(s.poValue.currency) ? s.poValue.currency
+        : (bad("scope.poValue.currency", "Choose which POs count in the PO value."), "idr_only"),
+    },
     grpoLines: { on: bool("scope.grpoLines.on", s.grpoLines?.on), min: num("scope.grpoLines.min", s.grpoLines?.min, 0, 1e6, { int: true }) },
   };
   if (!scope.poValue.on && !scope.grpoLines.on) bad("scope", "Switch on at least one scope test.");
 
-  // Delivery
+  // Delivery. Settings saved before slice 17 have none of the new fields: they take the defaults
+  // (a frozen run of Release 1 never reads them), so old sets still load without problems.
   const d = (p.delivery ?? {}) as Partial<Parameters["delivery"]>;
-  const buckets = Array.isArray(d.leadTimeBucketsDays) ? d.leadTimeBucketsDays : [];
+  const D = DEFAULT_PARAMETERS.delivery;
+  const pick = <T extends string>(field: string, v: unknown, allowed: readonly T[], fallback: T): T => {
+    if (v === undefined) return fallback;
+    if (!allowed.includes(v as T)) { bad(field, `Choose one of: ${allowed.join(", ")}.`); return fallback; }
+    return v as T;
+  };
+  const buckets = Array.isArray(d.leadTimeBucketsDays) ? d.leadTimeBucketsDays : D.leadTimeBucketsDays;
+  const bandRows = Array.isArray(d.bands) ? d.bands : D.bands;
   const delivery: Parameters["delivery"] = {
     onTimeQtyPct: num("delivery.onTimeQtyPct", d.onTimeQtyPct, 1, 100),
     toleranceDays: num("delivery.toleranceDays", d.toleranceDays, 0, 60, { int: true }),
+    localDue: pick("delivery.localDue", d.localDue, DUE_DATES, D.localDue),
+    importDue: pick("delivery.importDue", d.importDue, DUE_DATES, D.importDue),
+    noDueDate: pick("delivery.noDueDate", d.noDueDate, ["not_counted", "required_date"] as const, D.noDueDate),
+    localActual: pick("delivery.localActual", d.localActual, ACTUAL_DATES, D.localActual),
+    importActual: pick("delivery.importActual", d.importActual, ACTUAL_DATES, D.importActual),
+    notArrived: pick("delivery.notArrived", d.notArrived, ["late", "not_counted"] as const, D.notArrived),
+    bands: bandRows.map((b, i) => ({
+      upToDaysLate: num(`delivery.bands.${i}.upToDaysLate`, b?.upToDaysLate, 0, 365, { int: true }),
+      points: num(`delivery.bands.${i}.points`, b?.points, 0, 100),
+    })),
+    laterPoints: d.laterPoints === undefined ? D.laterPoints : num("delivery.laterPoints", d.laterPoints, 0, 100),
     leadTimeBucketsDays: buckets.map((b, i) => num(`delivery.leadTimeBucketsDays.${i}`, b, 1, 999, { int: true })),
-    minPosForItemMedian: num("delivery.minPosForItemMedian", d.minPosForItemMedian, 1, 100, { int: true }),
+    minPosForItemMedian: d.minPosForItemMedian === undefined ? D.minPosForItemMedian : num("delivery.minPosForItemMedian", d.minPosForItemMedian, 1, 100, { int: true }),
   };
-  if (buckets.length === 0) bad("delivery.leadTimeBucketsDays", "Give at least one lead-time step.");
+  if (bandRows.length === 0) bad("delivery.bands", "Give at least one band.");
+  if (delivery.bands.some((b, i, a) => i > 0 && b.upToDaysLate <= a[i - 1].upToDaysLate)) bad("delivery.bands", "Days-late limits must go up row by row.");
+  if (delivery.bands.some((b, i, a) => i > 0 && b.points > a[i - 1].points)) bad("delivery.bands", "A later delivery cannot give more points.");
+  if (delivery.bands.length && delivery.laterPoints > delivery.bands[delivery.bands.length - 1].points) bad("delivery.laterPoints", "Later than the last band cannot give more points than it.");
   if (delivery.leadTimeBucketsDays.some((b, i, a) => i > 0 && b <= a[i - 1])) bad("delivery.leadTimeBucketsDays", "Lead-time steps must go up.");
 
   // Quality table

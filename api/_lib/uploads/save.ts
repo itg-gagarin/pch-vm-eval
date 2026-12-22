@@ -37,12 +37,14 @@ export async function saveRows(db: pg.ClientBase, check: CheckResult, batchId: n
     mrreg: () => saveMrreg(ctx, rows, check.presentColumns),
     grpo: () => saveReceipts(ctx, rows, check.presentColumns.includes("returned_qty")),
     p1: () => saveP1(ctx, rows),
-    lead_time: () => saveLeadTimes(ctx, rows),
     holiday: () => saveHolidays(ctx, rows),
   };
   const counts = await writers[check.dataType]();
   // The original records next to the clean tables (Release 1.1, A1 and A2).
-  if (check.raw && check.raw.size > 0) counts.source_record = await saveRawRecords(db, check.dataType, check.raw, batchId, sourceId, user);
+  if (check.raw && check.raw.size > 0) {
+    check.changes = [];
+    counts.source_record = await saveRawRecords(db, check.dataType, check.raw, batchId, sourceId, user, check.changes);
+  }
   // Refresh the table statistics the database uses to plan its queries. After a big load
   // they are out of date until the background job catches up, and the next upload's checks
   // (for example receipts looking up 15,000 fresh PO lines) can take many times longer.
@@ -308,23 +310,6 @@ async function saveP1(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
     [col(rows, "po_no"), col(rows, "po_line_no"), col(rows, "reference"), col(rows, "atd"), col(rows, "qty"), col(rows, "vendor_code"), ctx.batchId, ctx.user],
     rows.length);
   return { p1_line };
-}
-
-async function saveLeadTimes(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
-  const lead_time = await upsert(ctx, `
-    insert into lead_time (supplier_id, item_id, lead_time_days, valid_from, import_batch_id, created_by, updated_by)
-    select s.id, i.id, t.days, t.valid_from, $5, $6, $6
-      from unnest($1::text[], $2::text[], $3::int[], $4::date[]) as t(vendor_code, item_code, days, valid_from)
-      join supplier s on s.vendor_code = t.vendor_code and s.deleted_at is null
-      left join item i on i.item_code = t.item_code and i.deleted_at is null
-    on conflict (supplier_id, coalesce(item_id, 0), valid_from) where deleted_at is null do update
-      set lead_time_days = excluded.lead_time_days,
-          import_batch_id = excluded.import_batch_id, updated_by = excluded.updated_by
-      where lead_time.lead_time_days is distinct from excluded.lead_time_days
-    returning (xmax = 0) as inserted`,
-    [col(rows, "vendor_code"), col(rows, "item_code"), col(rows, "lead_time_days"), col(rows, "valid_from"), ctx.batchId, ctx.user],
-    rows.length);
-  return { lead_time };
 }
 
 async function saveHolidays(ctx: Ctx, rows: Row[]): Promise<TableCounts> {

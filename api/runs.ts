@@ -33,6 +33,9 @@ import { defaultPeriod, pickRun } from "./_lib/run-choice.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
 import { APPROVAL_FLOW, can, canSeeRun, type Permission, type RunStatus } from "./_lib/permissions.js";
 import { computeDelivery } from "./_lib/runs/delivery.js";
+import { computeDeliveryDue } from "./_lib/runs/delivery-due.js";
+import { describeFormula } from "./_lib/settings/formula-text.js";
+import { FORMULA_METRICS } from "./_lib/settings/parameters.js";
 import { computeNcfScores } from "./_lib/runs/ncf-scores.js";
 import { computePrice, type PriceVariant } from "./_lib/runs/price.js";
 import { applyFlagRules } from "./_lib/runs/flags-apply.js";
@@ -250,9 +253,21 @@ export const POST = handle(async (request) => {
       const scored = new Map<number, number>((await client.query(
         "select supplier_id, id from supplier_score where score_run_id = $1 and in_scope_or and deleted_at is null", [id],
       )).rows.map((r) => [Number(r.supplier_id), Number(r.id)]));
-      const delivery = await computeDelivery(client, {
-        runId: id, start: period.start_date, end: period.end_date, scored, params: snapshot.parameters.delivery, by: user.email,
-      });
+      // Delivery by the formula frozen in the run (slice 17): "Due vs actual date", or the Release 1
+      // lead-time formula for settings that still hold it.
+      const deliveryVariant = snapshot.variants.delivery;
+      if (deliveryVariant !== "DELIVERY_DUE_VS_ACTUAL" && deliveryVariant !== "DELIVERY_ON_TIME_COMPLETE") {
+        throw new HttpError(409, `The settings have no Delivery formula this release can compute (${deliveryVariant ?? "none"}). Choose one in Settings.`);
+      }
+      // The run date in Indonesian time (WIB): a line not come by then is judged on it.
+      const runDate = (await client.query("select to_char(now() at time zone 'Asia/Jakarta', 'YYYY-MM-DD') as d")).rows[0].d as string;
+      const delivery = deliveryVariant === "DELIVERY_DUE_VS_ACTUAL"
+        ? await computeDeliveryDue(client, {
+          runId: id, start: period.start_date, end: period.end_date, runDate, scored, params: snapshot.parameters.delivery, by: user.email,
+        })
+        : await computeDelivery(client, {
+          runId: id, start: period.start_date, end: period.end_date, scored, params: snapshot.parameters.delivery, by: user.email,
+        });
       const ncf = await computeNcfScores(client, {
         runId: id, start: period.start_date, end: period.end_date, scored, params: snapshot.parameters, by: user.email,
       });
@@ -307,7 +322,8 @@ async function computeScope(
   client: import("pg").PoolClient, runId: number, snapshot: Snapshot, rule: ScopeRule, start: string, end: string, by: string,
 ) {
   const scored = new Map(snapshot.vendorGroups.map((g) => [g.code, g.score]));
-  const activity = await loadActivity(client, start, end);
+  const currency = snapshot.parameters.scope.poValue.currency ?? "idr_only";
+  const activity = await loadActivity(client, start, end, currency);
   const decided = activity.map((a) => ({ a, d: decideScope(a, snapshot.parameters.scope, scored.get(a.groupCode) ?? true) }));
   if (decided.length) {
     // One insert for every supplier (about 600 a period).
@@ -323,12 +339,14 @@ async function computeScope(
       ],
     );
   }
-  const nonIdr = await loadNonIdrPos(client, start, end);
+  const nonIdr = await loadNonIdrPos(client, start, end, currency);
   for (const po of nonIdr) {
     await client.query(
       `insert into data_issue (score_run_id, issue_type, entity_table, entity_id, message, created_by, updated_by)
        values ($1, 'currency_not_converted', 'purchase_order', $2, $3, $4, $4)`,
-      [runId, po.id, `PO ${po.poNo} (${po.vendorCode}) is in ${po.currency}: left out of the PO value until the conversion rule is agreed (SPEC Q-05).`, by],
+      [runId, po.id, currency === "sap_idr"
+        ? `PO ${po.poNo} (${po.vendorCode}) is in ${po.currency} and has lines without an IDR amount from SAP: those lines are left out of the PO value.`
+        : `PO ${po.poNo} (${po.vendorCode}) is in ${po.currency}: left out of the PO value (Settings, Scope: POs in IDR only; SPEC Q-05).`, by],
     );
   }
   return {
@@ -349,7 +367,7 @@ type GroupSwitch = { code: string; name: string; show: boolean; score: boolean }
 /** One row per supplier of a run (or just one supplier), with its scope and scores. */
 async function supplierRows(runId: number, groups: Map<string, GroupSwitch>, supplierId: number | null = null) {
   return (await getPool().query(
-    `select s.supplier_id, x.vendor_code, x.name, vg.code as group_code, vg.name as group_name,
+    `select s.supplier_id, x.vendor_code, x.name, vg.code as group_code, vg.name as group_name, vg.country_type,
             s.po_value::float8 as po_value, s.grpo_line_count, s.in_scope_and, s.in_scope_or, s.in_scope, s.scope_reason,
             s.delivery::float8 as delivery, s.quality::float8 as quality, s.responsiveness::float8 as responsiveness, s.price::float8 as price, s.na_reasons,
             s.total::float8 as total, s.grade, s.action,
@@ -369,6 +387,7 @@ async function supplierRows(runId: number, groups: Map<string, GroupSwitch>, sup
     const g = groups.get(r.group_code);
     return {
       supplierId: Number(r.supplier_id), vendorCode: r.vendor_code, name: r.name, groupCode: r.group_code, groupName: r.group_name,
+      localImport: r.country_type as "Local" | "Import",
       poValue: Number(r.po_value), grpoLines: r.grpo_line_count, inAnd: r.in_scope_and, inOr: r.in_scope_or, inScope: r.in_scope,
       reason: r.scope_reason, groupShown: g?.show ?? true, groupScored: g?.score ?? true,
       delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, price: r.price, priceNonStandard: r.price_non_standard, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
@@ -383,7 +402,10 @@ function runSettings(snapshot: Snapshot) {
     approvedBy: snapshot.approvedBy, approvedAt: snapshot.approvedAt, scope: snapshot.parameters.scope,
     delivery: snapshot.parameters.delivery, price: snapshot.parameters.price, quality: snapshot.parameters.quality,
     responsiveness: snapshot.parameters.responsiveness, gradeBands: snapshot.parameters.gradeBands, weights: snapshot.parameters.weights,
-    priceFormula: snapshot.variants.price ?? null,
+    priceFormula: snapshot.variants.price ?? null, deliveryFormula: snapshot.variants.delivery ?? null,
+    // Runs made before slice 18 have no frozen text: it is written from their frozen settings.
+    formulas: (snapshot as { formulaText?: Record<string, string[]> }).formulaText
+      ?? Object.fromEntries(FORMULA_METRICS.map((m) => [m, describeFormula(m, snapshot.variants[m], snapshot.parameters)])),
   };
 }
 
@@ -768,6 +790,9 @@ async function listPeriods(user: CurrentUser, withRuns: number[]) {
   return can(user.role, "runs.create") ? all : all.filter((p) => withRuns.includes(p.id));
 }
 
+/** How many periods the Dashboard trend shows (slice 19, C5). */
+const TREND_PERIODS = 6;
+
 /**
  * The Dashboard (Home): one period's run, summed up (slice 13, C1, C2, C4). The period and run come
  * from the address; without them, the newest period with a run, and in a period its final run first,
@@ -797,10 +822,26 @@ async function dashboard(user: CurrentUser, params: URLSearchParams) {
     return { run: null, period, periods: periodList, coverage: can(user.role, "runs.create") ? await coverage(period.id) : null };
   }
   const runs = all;
-  const summary = async (r: typeof latest) => {
+  // Slice 19 (C6): filters by vendor group and Local / Import, kept in the address like the period.
+  const groupFilter = (params.get("groups") ?? "").split(",").map((g) => g.trim()).filter(Boolean);
+  const liParam = params.get("li");
+  if (liParam && liParam !== "Local" && liParam !== "Import") throw new HttpError(400, "Local / Import must be Local or Import.");
+  const keep = (x: { groupCode: string; localImport: string }) =>
+    (groupFilter.length === 0 || groupFilter.includes(x.groupCode)) && (!liParam || x.localImport === liParam);
+  // The vendor groups of the chosen run, for the filter (before the filter is applied).
+  let groupOptions: { code: string; name: string; localImport: string; suppliers: number }[] = [];
+  const summary = async (r: typeof latest, withOptions = false) => {
     const snap = r.settings_snapshot as Snapshot;
     const rows = await supplierRows(Number(r.id), new Map(snap.vendorGroups.map((g) => [g.code, g])));
-    const shown = rows.filter((x) => x.groupShown);
+    if (withOptions) {
+      const m = new Map<string, { code: string; name: string; localImport: string; suppliers: number }>();
+      for (const x of rows.filter((y) => y.groupShown && y.inScope)) {
+        const g = m.get(x.groupCode) ?? { code: x.groupCode, name: x.groupName, localImport: x.localImport, suppliers: 0 };
+        g.suppliers++; m.set(x.groupCode, g);
+      }
+      groupOptions = [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    const shown = rows.filter((x) => x.groupShown && keep(x));
     const inScope = shown.filter((x) => x.inScope);
     const avg = (xs: (number | null)[]) => { const v = xs.filter((x): x is number => x !== null); return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10 : null; };
     const grades = { A: 0, B: 0, C: 0, D: 0, E: 0 } as Record<string, number>;
@@ -825,14 +866,24 @@ async function dashboard(user: CurrentUser, params: URLSearchParams) {
         .map((x) => ({ supplierId: x.supplierId, vendorCode: x.vendorCode, name: x.name, groupName: x.groupName, poValue: x.poValue, total: x.total, grade: x.grade, action: x.action, delivery: x.delivery, price: x.price })),
     };
   };
-  // The previous period's run (same rule: final first, else newest draft), for the change in average total and grades.
-  const prevPeriod = runs.find((r) => r.period_start < latest.period_start);
-  const prevRun = prevPeriod ? pickRun(runsOf(Number(prevPeriod.period_id))) : undefined;
-  // In parallel: the latest run, the previous one, and the review counts for the step bar (so the
-  // Dashboard needs one request, not a second one for the whole run).
-  const [now, prev, review] = await Promise.all([
-    summary(latest),
+  // The period to compare with (C5): the one asked for, else the period before (same rule: final
+  // first, else newest draft), for the change in average total, grades and each score.
+  const askedCompare = params.get("compare");
+  const comparePeriod = askedCompare ? periodList.find((p) => p.code === askedCompare && p.runs.length > 0) : undefined;
+  if (askedCompare && !comparePeriod) throw new HttpError(404, `Period ${askedCompare} has no run you may see to compare with.`);
+  const prevPeriod = comparePeriod ? undefined : runs.find((r) => r.period_start < latest.period_start);
+  const prevRun = comparePeriod ? pickRun(runsOf(comparePeriod.id)) : prevPeriod ? pickRun(runsOf(Number(prevPeriod.period_id))) : undefined;
+  // Trend (C5): the run of each period up to the one shown, oldest first, at most TREND_PERIODS.
+  const trendRuns = periodList.filter((p) => p.runs.length > 0 && p.startDate <= String(latest.period_start))
+    .slice(0, TREND_PERIODS).reverse()
+    .map((p) => (p.id === Number(latest.period_id) ? latest : pickRun(runsOf(p.id))))
+    .filter((r): r is typeof latest => !!r);
+  // In parallel: the run shown, the one compared, the trend, and the review counts for the step bar
+  // (so the Dashboard needs one request, not a second one for the whole run).
+  const [now, prev, trend, review] = await Promise.all([
+    summary(latest, true),
     prevRun ? summary(prevRun) : Promise.resolve(null),
+    Promise.all(trendRuns.map(async (r) => (r === latest ? null : summary(r)))),
     can(user.role, "runs.read_all") ? reviewCounts(Number(latest.id)) : Promise.resolve(null),
   ]);
   return {
@@ -841,7 +892,12 @@ async function dashboard(user: CurrentUser, params: URLSearchParams) {
     worst: now.ranked.slice(0, 8),
     best: now.ranked.slice(-8).reverse(),
     ranked: undefined,
-    previous: prev ? { run: prev.run, avgTotal: prev.avgTotal, grades: prev.grades, inScope: prev.inScope } : null,
+    previous: prev ? { run: prev.run, avgTotal: prev.avgTotal, grades: prev.grades, inScope: prev.inScope, metrics: prev.metrics, chosen: !!comparePeriod } : null,
+    trend: trendRuns.map((r, i) => {
+      const t = trend[i] ?? now;
+      return { period: r.period, version: r.version, status: r.status, runId: Number(r.id), avgTotal: t.avgTotal, metrics: t.metrics, inScope: t.inScope, grades: t.grades };
+    }),
+    filters: { groups: groupFilter, localImport: liParam ?? null, groupOptions },
     runsAvailable: runs.length,
     period,
     periods: periodList,

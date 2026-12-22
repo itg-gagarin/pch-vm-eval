@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { GET, POST } from "../api/runs";
 import { POST as settings } from "../api/settings";
 import { DEFAULT_PARAMETERS } from "../api/_lib/settings/parameters";
-import { AS, freshDatabase, req, signIn, sql } from "./helpers";
+import { AS, freshDatabase, req, signIn, sql, useReleaseOneDelivery } from "./helpers";
 import { TEST_DATABASE_URL } from "./setup-db";
 
 // Slice 9 (F-09; REQ-019, REQ-020, SPEC 3.11 and Q-40): the PCH report and the scorecard.
@@ -43,6 +43,7 @@ describe.skipIf(!TEST_DATABASE_URL)("Reports: PCH report and scorecard (/api/run
     expect((await set(evaluator, { action: "saveParameters", parameters: p })).status).toBe(200);
     const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
     await set(evaluator, { action: "chooseVariant", metric: "price", variantId: Number(price) });
+    await useReleaseOneDelivery(); // numbers below were written for the Release 1 Delivery formula
     const r = await post(evaluator, { action: "create", periodId: (await created.json()).period.id });
     expect(r.status, await r.clone().text()).toBe(201);
     return (await r.json()).runId as number;

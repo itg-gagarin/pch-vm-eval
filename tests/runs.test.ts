@@ -253,4 +253,24 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     const buyer = await signIn(AS.buyer);
     expect((await detail(runId, buyer)).status).toBe(200);
   });
+
+  it("slice 19 (A6): \"All POs, at the IDR amount SAP gives\" counts a USD PO by its IDR amount; a line without one stays out and listed", async () => {
+    await sql(`update po_line set line_total_idr = 1500000000 where purchase_order_id = (select id from purchase_order where po_no = 'PO-D2')`);
+    await purchase("VD", "PO-D4", "2027-05-04", 7_000, 0, "2027-05-04", "CNY"); // no IDR amount: left out
+    const general = (await (await settingsGet(req("/api/settings", { cookie: evaluator }))).json()).general;
+    const p = general.parameters;
+    expect(p.scope.poValue.currency).toBe("idr_only"); // Release 1 rule stays the default
+    p.scope.poValue.minIdr = 50_000_000;
+    p.scope.poValue.currency = "sap_idr";
+    expect((await setAction({ action: "saveParameters", parameters: p })).status).toBe(200);
+    expect((await setAction({ action: "saveParameters", parameters: { ...p, scope: { ...p.scope, poValue: { ...p.scope.poValue, currency: "EUR" } } } })).status).toBe(422); // settings problems answer 422
+    const id = (await post({ action: "create", periodId })).body.runId;
+    const d = await (await detail(id)).json();
+    const vd = d.suppliers.find((s: { vendorCode: string }) => s.vendorCode === "VD");
+    expect(vd).toMatchObject({ poValue: 1_510_000_000, inAnd: false, inOr: true }); // 10 M IDR + 1.5 bn from the USD PO
+    const issues = d.issues.filter((i: { type: string }) => i.type === "currency_not_converted");
+    expect(issues.map((i: { message: string }) => i.message)).toEqual([expect.stringMatching(/PO-D4 \(VD\) is in CNY and has lines without an IDR amount/)]);
+    // The earlier run keeps Release 1's rule (frozen settings).
+    expect((await (await detail(runId)).json()).suppliers.find((s: { vendorCode: string }) => s.vendorCode === "VD").poValue).toBe(10_000_000);
+  });
 });

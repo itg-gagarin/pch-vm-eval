@@ -8,7 +8,7 @@
 //   * With one test switched off, AND and OR give the same result (only the other test counts).
 //   * Score off for the vendor group: out of scope under both rules, with that reason.
 import type pg from "pg";
-import type { Parameters } from "../settings/parameters.js";
+import type { Parameters, PoValueCurrency } from "../settings/parameters.js";
 
 export type ScopeRule = "AND" | "OR";
 
@@ -56,10 +56,14 @@ export function decideScope(row: Pick<ActivityRow, "poValue" | "grpoLines" | "gr
 }
 
 /** PO value and receipt lines per supplier in the period. One query, grouped in the database. */
-export async function loadActivity(db: pg.ClientBase, start: string, end: string): Promise<ActivityRow[]> {
+export async function loadActivity(db: pg.ClientBase, start: string, end: string, currency: PoValueCurrency = "idr_only"): Promise<ActivityRow[]> {
+  // "sap_idr" (slice 19, A6): a PO in another currency counts by the IDR amount SAP gives per line.
+  const value = currency === "sap_idr"
+    ? "coalesce(sum(case when o.currency = 'IDR' then l.line_total else l.line_total_idr end), 0)"
+    : "coalesce(sum(l.line_total) filter (where o.currency = 'IDR'), 0)";
   const r = await db.query(
     `with po as (
-       select o.supplier_id, coalesce(sum(l.line_total) filter (where o.currency = 'IDR'), 0) as value
+       select o.supplier_id, ${value} as value
          from purchase_order o
          join po_line l on l.purchase_order_id = o.id and l.deleted_at is null
         where o.deleted_at is null and o.doc_status <> 'Cancelled' and o.po_date between $1 and $2
@@ -87,8 +91,11 @@ export async function loadActivity(db: pg.ClientBase, start: string, end: string
   }));
 }
 
-/** POs in the period in another currency: left out of the PO value (Q-05). */
-export async function loadNonIdrPos(db: pg.ClientBase, start: string, end: string) {
+/**
+ * POs in the period in another currency: left out of the PO value (Q-05). With "sap_idr" only those
+ * with a line that has no IDR amount from SAP (that line is left out).
+ */
+export async function loadNonIdrPos(db: pg.ClientBase, start: string, end: string, currency: PoValueCurrency = "idr_only") {
   const r = await db.query(
     `select o.id, o.po_no, o.currency, s.vendor_code, sum(l.line_total)::float8 as value
        from purchase_order o
@@ -96,6 +103,7 @@ export async function loadNonIdrPos(db: pg.ClientBase, start: string, end: strin
        join po_line l on l.purchase_order_id = o.id and l.deleted_at is null
       where o.deleted_at is null and o.doc_status <> 'Cancelled' and o.po_date between $1 and $2 and o.currency <> 'IDR'
       group by o.id, o.po_no, o.currency, s.vendor_code
+      ${currency === "sap_idr" ? "having bool_or(l.line_total_idr is null)" : ""}
       order by o.po_no`,
     [start, end],
   );

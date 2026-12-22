@@ -35,7 +35,18 @@ export interface Report {
   /** Optional values that could not be read: saved empty, the row is still saved (Release 1.1). */
   warnings?: RowError[];
   warningsTotal?: number;
+  /** Slice 19: every problem grouped by column and message (D2, D4); totals of the clean rows (D6); old vs new values (D3). */
+  errorGroups?: ProblemGroup[];
+  warningGroups?: ProblemGroup[];
+  totals?: FileTotals;
+  changes?: { key: string; fields: { field: string; old: string | null; new: string | null }[] }[];
   sample: Record<string, string | number | null>[];
+}
+interface ProblemGroup { column: string | null; message: string; count: number; rows: number[] }
+interface FileTotals {
+  rows: number; documents: { column: string; distinct: number } | null;
+  sums: { column: string; total: number; byCurrency?: Record<string, number> }[];
+  dates: { column: string; from: string | null; to: string | null }[];
 }
 interface RowError { rowNo: number; column: string | null; message: string }
 interface LogRow {
@@ -325,6 +336,8 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
           <Stat label="Rows with errors (not saved)" value={r.rowsError} tone="bad" />
         </div>
 
+        {r.totals && r.totals.rows > 0 && <Totals totals={r.totals} />}
+
         {Object.keys(r.tables).length > 0 && (
           <div className="rounded-lg border">
             <Table>
@@ -348,6 +361,8 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
           </div>
         )}
 
+        {(r.changes?.length ?? 0) > 0 && <Changes changes={r.changes!} saved={r.status === "saved"} />}
+
         {r.status === "preview" && !hideActions && (
           <div className="flex flex-wrap gap-2">
             <Button onClick={onSave} disabled={busy || r.rowsOk === 0}>
@@ -365,7 +380,11 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
             <p className="text-xs text-muted-foreground">{fromSource
               ? "Row numbers count the mapped rows, with the header as row 1, after repeated rows were merged. Fix the data in the other system (or the mapping) and fetch again; rows already saved stay unchanged."
               : "Row numbers are the spreadsheet's: the header is row 1. Fix these rows in the file and upload it again; rows already saved stay unchanged."}</p>
-            <div className="rounded-lg border"><ErrorTable errors={r.errors} /></div>
+            {r.errorGroups && r.errorGroups.length > 0 && <ProblemGroups groups={r.errorGroups} label="Row errors by kind" />}
+            <Collapsible defaultOpen={!r.errorGroups || r.errorGroups.length <= 1 && r.errors.length <= 10}>
+              <CollapsibleTrigger asChild><Button variant="ghost" size="sm" className="h-7 px-2 text-xs"><ChevronRight /> Every row error, one by one (searchable)</Button></CollapsibleTrigger>
+              <CollapsibleContent><div className="mt-2 rounded-lg border"><ErrorTable errors={r.errors} /></div></CollapsibleContent>
+            </Collapsible>
           </div>
         )}
 
@@ -375,7 +394,11 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
               Warnings: values left empty{(r.warningsTotal ?? 0) > r.warnings!.length ? ` (first ${num(r.warnings!.length)} of ${num(r.warningsTotal!)}; all are in the upload log)` : ` (${num(r.warnings!.length)})`}
             </h3>
             <p className="text-xs text-muted-foreground">These rows are saved. Only the value named could not be read (for example a date with year 0202), so it is left empty. The original value stays in the original record.</p>
-            <div className="rounded-lg border"><ErrorTable errors={r.warnings!} label="Warnings" /></div>
+            {r.warningGroups && r.warningGroups.length > 0 && <ProblemGroups groups={r.warningGroups} label="Warnings by kind" />}
+            <Collapsible>
+              <CollapsibleTrigger asChild><Button variant="ghost" size="sm" className="h-7 px-2 text-xs"><ChevronRight /> Every warning, one by one (searchable)</Button></CollapsibleTrigger>
+              <CollapsibleContent><div className="mt-2 rounded-lg border"><ErrorTable errors={r.warnings!} label="Warnings" /></div></CollapsibleContent>
+            </Collapsible>
           </div>
         )}
 
@@ -402,6 +425,75 @@ export function PreviewReport({ report: r, busy, onSave, onDiscard, fromSource =
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** Problems grouped by column and message, biggest first, with a few row numbers each (D2, D4). */
+function ProblemGroups({ groups, label }: { groups: ProblemGroup[]; label: string }) {
+  return (
+    <div className="rounded-lg border">
+      <Table aria-label={label}>
+        <TableHeader><TableRow><TableHead className="w-20 text-right">Rows</TableHead><TableHead className="w-40">Column</TableHead><TableHead>Problem</TableHead><TableHead className="w-48">For example rows</TableHead></TableRow></TableHeader>
+        <TableBody>
+          {groups.slice(0, 30).map((g) => (
+            <TableRow key={`${g.column}-${g.message}`}>
+              <TableCell className="text-right tabular-nums font-medium">{num(g.count)}</TableCell>
+              <TableCell className="font-mono text-xs">{g.column ?? "–"}</TableCell>
+              <TableCell className="whitespace-normal text-sm">{g.message}</TableCell>
+              <TableCell className="text-xs tabular-nums text-muted-foreground">{g.rows.join(", ")}{g.count > g.rows.length ? " …" : ""}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {groups.length > 30 && <p className="px-3 py-2 text-xs text-muted-foreground">{num(groups.length - 30)} more kinds: see every row below or in the upload log.</p>}
+    </div>
+  );
+}
+
+const amount = (v: number) => v.toLocaleString("id-ID", { maximumFractionDigits: 2 });
+
+/** Totals of the clean rows, to hold against SAP before saving (D6). */
+function Totals({ totals: t }: { totals: FileTotals }) {
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium">Totals to compare with SAP</h3>
+      <p className="text-xs text-muted-foreground">Clean rows only (rows with errors are left out). If a figure differs from SAP for the same dates, check the file or the feed before saving.</p>
+      <div className="grid gap-x-6 gap-y-1 rounded-lg border px-3 py-2 text-sm sm:grid-cols-2">
+        <span className="text-muted-foreground">Rows</span><span className="nums">{num(t.rows)}</span>
+        {t.documents && <><span className="text-muted-foreground">Different <code className="text-xs">{t.documents.column}</code></span><span className="nums">{num(t.documents.distinct)}</span></>}
+        {t.sums.map((x) => (
+          <span key={x.column} className="contents">
+            <span className="text-muted-foreground">Total <code className="text-xs">{x.column}</code></span>
+            <span className="nums">{x.byCurrency ? Object.entries(x.byCurrency).map(([c, v]) => `${c} ${amount(v)}`).join(" · ") : amount(x.total)}</span>
+          </span>
+        ))}
+        {t.dates.map((x) => (
+          <span key={x.column} className="contents">
+            <span className="text-muted-foreground"><code className="text-xs">{x.column}</code> from – to</span>
+            <span className="nums">{x.from} – {x.to}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Old vs new values of the first changed records (D3), from the original records. */
+function Changes({ changes, saved }: { changes: NonNullable<Report["changes"]>; saved: boolean }) {
+  const rows = changes.flatMap((c) => c.fields.map((f) => ({ key: c.key, ...f })));
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium">{saved ? "What changed" : "What saving would change"}: old and new values{changes.length >= 50 ? " (first 50 changed records)" : ""}</h3>
+      <p className="text-xs text-muted-foreground">Field by field, as the file or feed sent them, against the version kept before. The old version stays in the original record.</p>
+      <DataTable rows={rows} rowKey={(_, i) => i} label="Old and new values" empty="No change." maxHeight="20rem"
+        search={(x) => `${x.key} ${x.field} ${x.old ?? ""} ${x.new ?? ""}`} searchPlaceholder="Search changes"
+        columns={[
+          { id: "k", header: "Record", className: "w-40", cell: (x) => <span className="font-mono text-xs">{x.key}</span> },
+          { id: "f", header: "Field", className: "w-48", cell: (x) => <span className="text-xs">{x.field}</span> },
+          { id: "o", header: "Old", wrap: true, cell: (x) => <span className="text-xs text-tone-bad">{x.old ?? "(empty)"}</span> },
+          { id: "n", header: "New", wrap: true, cell: (x) => <span className="text-xs text-tone-good">{x.new ?? "(empty)"}</span> },
+        ]} />
+    </div>
   );
 }
 

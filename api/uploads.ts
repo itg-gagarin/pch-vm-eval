@@ -32,6 +32,7 @@ import { checkMapping, guessMapping, toCsv, type MappedFile, type Mapping } from
 import { recordFetch, saveMapping, sourceForFetch, type SourceView } from "./_lib/sources/store.js";
 import { timingSafeEqual } from "node:crypto";
 import { LOAD_ORDER } from "./_lib/uploads/templates.js";
+import { fileTotals, groupProblems } from "./_lib/uploads/summary.js";
 
 /** How many row errors one answer carries; the rest are in the log (GET ?id=). */
 const ERRORS_SHOWN = 200;
@@ -142,6 +143,13 @@ function report(batchId: number, status: string, file: FileInput, check: CheckRe
     errorsTotal: check.errors.length,
     warnings: check.warnings.slice(0, ERRORS_SHOWN),
     warningsTotal: check.warnings.length,
+    // Slice 19 (D2, D4): every problem grouped by column and message, biggest first.
+    errorGroups: groupProblems(check.errors),
+    warningGroups: groupProblems(check.warnings),
+    // D6: totals of the clean rows, to compare with SAP before saving.
+    totals: fileTotals(file.dataType, check.rows),
+    // D3: old vs new values of the first changed records (from the original records).
+    changes: check.changes ?? [],
     sample: check.rows.slice(0, SAMPLE_ROWS),
   };
 }

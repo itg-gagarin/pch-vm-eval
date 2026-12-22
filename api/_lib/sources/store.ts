@@ -84,6 +84,8 @@ export async function upsertSource(user: CurrentUser, body: Record<string, unkno
   if (body.mapping !== undefined) {
     if (typeof body.mapping !== "object" || body.mapping === null) throw new HttpError(400, "The field mapping is not valid.");
     for (const [t, m] of Object.entries(body.mapping)) {
+      // Lead times stopped being loaded on 22 Dec 2026 (slice 17): a mapping saved before is dropped quietly.
+      if (t === "lead_time") continue;
       if (!isDataType(t)) throw new HttpError(400, `"${t}" is not a kind of data the app loads.`);
       mapping[t] = checkMapping(t, m);
     }

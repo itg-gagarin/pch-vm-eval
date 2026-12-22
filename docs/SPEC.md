@@ -51,12 +51,23 @@ TO-BE flow from FD section 3.
 - Each test can be switched on or off; the two are combined with AND or OR.
 - The AND / OR switch on the run screen shows both results side by side: suppliers, PO value covered, grade counts, and the suppliers only OR adds. The rule chosen at approval is saved with the run.
 - Out-of-scope suppliers are listed with the reason.
+- **Which POs count in the PO value** (setting since 22 Dec 2026, slice 19): "POs in IDR only" (default, Release 1 rule, Q-05) or "All POs, at the IDR amount SAP gives" (PO Line Total (LC) per line; a line in another currency without it is left out and listed). Finding on the SAP export of 22 Dec 2026, Nov-Dec 2026: with "IDR only" none of the 43 Import suppliers is in scope (their POs are in USD and CNY, about IDR 23 bn); with "All POs" 8 are. Owner to choose (Q-05).
 - Vendor groups: each of the 9 groups has two switches, **Show** (appears in lists and reports) and **Score** (gets a score). Default: all on, including V. Local Timber and V. Import Timber.
 - Reference, H1 2026, all groups: AND = 119 suppliers, 73.1% of PO value; OR = 254 suppliers, 97.6%.
 
 ### 3.4 Delivery score (F-04; REQ-010)
-**Changing (user, 22 Dec 2026; owner to confirm, built in Release 1.1 slice 17, see docs/PLAN.md):** Delivery splits by Local / Import (the vendor group's country type). **Local:** SAP ETA on the PO line vs ATA = MRReg arrival. **Import:** SAP ETD on the PO line vs ATD from Spreadsheet P1 (not in SAP). **No lead time** anywhere: no Delivery spreadsheet lead times, no estimate from receipts. Each score's formula must be editable in Settings, and dedicated formulas per score will be added later. Open points: Q-46 to Q-53. Until slice 17 is built, the rule below still runs.
+**Since 22 Dec 2026 (Release 1.1 slice 17, formula "Due vs actual date", DELIVERY_DUE_VS_ACTUAL; user request, owner to confirm Q-46, Q-47, Q-50):** no lead time anywhere. Every choice below is a setting (Settings, Scoring tables, Delivery); the defaults are the interim answers in docs/DECISIONS.md.
+- Local / Import comes from the vendor group name ("Import" in the name = Import).
+- **Local:** due = ETA on the PO line in SAP (default the first ETA; option latest, or the PO line delivery date); came = arrival registered in MRReg (ATA; option GRPO).
+- **Import:** due = ETD on the PO line, else on the PO header (Q-50; default first; option latest, or the PO line delivery date); came = departure in Spreadsheet P1 (ATD; option MRReg arrival or GRPO). A P1 row without quantity, or for the whole PO, counts as the full line.
+- A line has **come** on the date its quantity, added up over its deliveries oldest first, first reaches 95 % of the quantity ordered. Cancelled MRRegs and GRPOs are left out; GRPO counts the good quantity (received − returned).
+- **Days late** = came − due (calendar days). After the tolerance (default 0 days) the band table gives the points (default: up to 0 days late = 100, later = 0).
+- A line belongs to the period by its due date. **Delivery = average points of the lines counted.**
+- **Not counted** (listed with the reason): no due date (default; option: use the PO line delivery date) — such lines show when their PO is dated in the period, and each supplier with any gets a data issue; not come yet (default even when past due, so a feed not loaded yet costs no points; option: count as late with the days so far); ordered quantity 0; PO Cancelled.
+- Each run freezes the formula, its settings and the formula in words; later edits change the next run only (slice 18).
+- On the SAP export of 22 Dec 2026 (local copy, Nov-Dec 2026): 1,910 Local lines came and were counted (average 57.8 points), 2,519 Local and 170 Import lines had no ETA / ETD; no Spreadsheet P1 is loaded yet, so no Import line can be counted.
 
+**Release 1 rule (formula DELIVERY_ON_TIME_COMPLETE; inactive since 22 Dec 2026, kept only for runs made with it):**
 - Score = PO lines on time and complete ÷ PO lines due in the period × 100.
 - A line counts only when it has **at least one GRPO and its PO is Closed** in SAP. Other lines are listed as "not counted yet".
 - Due date = the later of (a) the PO line delivery date (PR required date) and (b) PO date + lead time.
@@ -238,7 +249,7 @@ From FD 5.1. **The database design is now `docs/ERD.md`** (draft v1, 14 Dec 2026
 | grpo_receipt | grpo_no, grpo_date | GRPO document and date | text, date | yes | 270000010, 2026-02-18 | no |
 | | po_no, line_no | PO line received | text, integer | yes | 260000001, 0 | no |
 | | qty, returned_qty | Qty received and returned | numeric | yes | 95, 0 | no |
-| lead_time | vendor_code, item_code | Supplier, and item (optional) | text | vendor yes, item no | V-0001, ITM-1001 | no |
+| lead_time | vendor_code, item_code | Supplier, and item (optional). Unused since 22 Dec 2026 (slice 17): no upload, no list, not read by the scoring; the table and its rows are kept | text | vendor yes, item no | V-0001, ITM-1001 | no |
 | | lead_time_days, valid_from | Agreed lead time and start date | integer, date | yes | 21, 2026-01-01 | no |
 | ncf | ncf_no, status | NCF number and status (VOID ignored) | text | yes | DUMMY-001/I/2027, CLOSED | no |
 | | vendor_code, po_no | Supplier and PO | text | yes | V-0001, 260000001 | no |
@@ -302,7 +313,7 @@ Added during extraction:
 - **Q-02 Company login:** which provider (Google Workspace, Microsoft Entra ID, other)? *Interim (14 Dec 2026): a dummy development login is used until this is answered; it is refused in production (DECISIONS).*
 - **Q-03 People:** builder, reviewer(s), PMO Manager, DX lead and the handover owner are not named.
 - **Q-04 MIS direction:** PRD 9.1 says Supplier Evaluation → MIS (locked results); FD section 6 says MIS → Supplier Evaluation (master and transaction data). Which one?
-- **Q-05 Currency:** PO lines carry a currency. How are non-IDR lines converted for the Rp 50,000,000 scope test, PO value and the PCH report? Is Price compared only within one currency?
+- **Q-05 Currency:** PO lines carry a currency. How are non-IDR lines converted for the Rp 50,000,000 scope test, PO value and the PCH report? Is Price compared only within one currency? **Since 22 Dec 2026 (slice 19):** SAP gives the IDR amount per PO line, and the scope test can use it (Settings, Scope, "Which POs count"); the default stays "IDR only" until the owner chooses. Price still compares IDR lines only.
 - **Q-06 Period date basis:** which date puts a line in the period for each test: PO date for PO value, GRPO date for receipt lines, due date for Delivery, PO date for Price?
 - **Q-07 Lead-time estimate above 150 days:** what if the median is over 150 days: keep the actual value or cap at 150?
 - **Q-08 "POs of the item" in Quality:** count of distinct POs of that supplier and item in the period?

@@ -11,6 +11,24 @@ import type { DataType } from "./templates.js";
 
 export type RawRecord = Record<string, string | string[]>;
 
+/** One changed record, field by field (D3: old vs new values in the preview). */
+export interface ValueChange { key: string; fields: { field: string; old: string | null; new: string | null }[] }
+
+/** How many changed records the preview shows field by field. */
+export const CHANGES_SHOWN = 50;
+
+const show = (v: string | string[] | undefined) => (v === undefined ? null : Array.isArray(v) ? v.join(" | ") : v);
+
+/** The fields that differ between two versions of a record. */
+export function diffRecords(before: RawRecord, after: RawRecord): ValueChange["fields"] {
+  const out: ValueChange["fields"] = [];
+  for (const k of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+    const a = show(before[k]), b = show(after[k]);
+    if (a !== b) out.push({ field: k, old: a, new: b });
+  }
+  return out;
+}
+
 /** Field names that hold personal data. Matched on the name, case and punctuation ignored. */
 const PERSONAL = /(contact|phone|telp|telephone|mobile|whatsapp|e-?mail|address|alamat|tax|npwp|ktp|\bfax\b|\bhp\b)/i;
 
@@ -53,6 +71,8 @@ const CHUNK = 2000;
  */
 export async function saveRawRecords(
   db: pg.ClientBase, type: DataType, records: Map<string, RawRecord>, batchId: number, sourceId: number | null, user: string,
+  /** Filled with the first CHANGES_SHOWN changed records, field by field, when given. */
+  changes?: ValueChange[],
 ): Promise<{ new: number; changed: number; unchanged: number }> {
   const counts = { new: 0, changed: 0, unchanged: 0 };
   const entries = [...records.entries()];
@@ -74,6 +94,21 @@ export async function saveRawRecords(
       add.push({ key, version: (prev?.version ?? 0) + 1, record, hash: h });
     }
     if (add.length === 0) continue;
+    // Old vs new values of the first changed records (before the new versions are written).
+    if (changes && changes.length < CHANGES_SHOWN) {
+      const want = add.filter((a) => a.version > 1).slice(0, CHANGES_SHOWN - changes.length);
+      if (want.length) {
+        const old = await db.query(
+          `select s.record_key, s.record from source_record s join unnest($2::text[], $3::int[]) as t(k, v) on s.record_key = t.k and s.version = t.v
+            where s.data_type = $1 and s.deleted_at is null`,
+          [type, want.map((a) => a.key), want.map((a) => a.version - 1)]);
+        const before = new Map<string, RawRecord>(old.rows.map((x) => [x.record_key, x.record]));
+        for (const a of want) {
+          const b = before.get(a.key);
+          if (b) changes.push({ key: a.key, fields: diffRecords(b, a.record) });
+        }
+      }
+    }
     await db.query(
       `insert into source_record (data_type, record_key, version, record, record_hash, import_batch_id, data_source_id, created_by, updated_by)
        select $1, t.k, t.v, t.r, t.h, $6, $7, $8, $8 from unnest($2::text[], $3::int[], $4::jsonb[], $5::text[]) as t(k, v, r, h)`,

@@ -5,6 +5,7 @@ import type pg from "pg";
 import { HttpError } from "../http.js";
 import { DEFAULT_FLAG_RULE, type Condition } from "./flags.js";
 import { DEFAULT_PARAMETERS, FORMULA_METRICS, checkParameters, missingForApproval, type FormulaMetric, type Parameters } from "./parameters.js";
+import { describeFormula } from "./formula-text.js";
 
 type Db = pg.Pool | pg.PoolClient;
 
@@ -126,6 +127,8 @@ export async function buildSnapshot(db: Db, setId: number) {
     approvedAt: d.approvedAt,
     parameters: d.parameters,
     variants: Object.fromEntries(FORMULA_METRICS.map((m) => [m, d.variants[m]?.code ?? null])),
+    // Each formula in plain sentences, frozen with the run (slice 18): the run shows what it computed.
+    formulaText: Object.fromEntries(FORMULA_METRICS.map((m) => [m, describeFormula(m, d.variants[m]?.code, d.parameters)])) as Record<string, string[]>,
     vendorGroups: d.vendorGroups.map((g) => ({ code: g.code, name: g.name, show: g.show, score: g.score })),
     flagRules: d.flagRules.filter((r) => r.active).map((r) => ({ id: r.id, name: r.name, target: r.target, condition: r.condition, action: r.action })),
   };

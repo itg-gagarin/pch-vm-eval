@@ -19,6 +19,10 @@ export interface RunSettings {
   gradeBands: GradeBands;
   weights: Record<"delivery" | "quality" | "price" | "responsiveness", number>;
   priceFormula: string | null;
+  /** The Delivery formula of the run (slice 17): DELIVERY_DUE_VS_ACTUAL, or the Release 1 lead-time one. */
+  deliveryFormula?: string | null;
+  /** Each score's formula in plain sentences, as frozen in the run (slice 18). */
+  formulas?: Record<string, string[]>;
 }
 
 export interface SupplierRow {
@@ -52,6 +56,10 @@ export interface DeliveryLine extends Partial<LineReview> {
   qtyOrdered: number; qtyByDue: number | null; pctByDue: number | null; reason?: string;
   /** The receipts (GRPO lines) behind the line, kept with runs from slice 9 on. */
   receipts?: { grpoNo?: string; date: string; qty?: number; returnedQty?: number; goodQty: number }[];
+  /** Formula "Due vs actual date" (slice 17): what the line was due on and when it came. */
+  localImport?: "Local" | "Import"; dueBasis?: string; actualBasis?: string; actualDate?: string | null;
+  daysLate?: number; linePoints?: number; qtyCome?: number; pctCome?: number | null;
+  deliveries?: { doc: string; date: string | null; qty: number | null }[];
   vendorCode?: string; name?: string; supplierId?: number;
 }
 /** An item with NCF returns (slice 6, Quality). */
@@ -169,14 +177,22 @@ export function ItemCell({ code, name, uom }: { code: string; name?: string | nu
 }
 
 export function deliveryText(l: DeliveryLine): string {
-  return l.status !== "counted" ? "Not counted yet" : l.points === 1 ? "On time and complete" : "Late or short";
+  if (l.status !== "counted") return "Not counted yet";
+  if (l.dueBasis !== undefined) {
+    // "Due vs actual date" (slice 17): points per band of days late.
+    const late = l.daysLate ?? 0;
+    if (l.points === 1) return late > 0 ? `On time (${late} d late, within tolerance)` : "On time";
+    return `${late} day${late === 1 ? "" : "s"} late · ${fmt(l.linePoints ?? 0, 0)} pts`;
+  }
+  return l.points === 1 ? "On time and complete" : "Late or short";
 }
 export function deliveryTone(l: DeliveryLine): Tone {
-  return l.status !== "counted" ? "neutral" : l.points === 1 ? "good" : "bad";
+  return l.status !== "counted" ? "neutral" : l.points === 1 ? "good" : (l.points ?? 0) > 0 ? "warn" : "bad";
 }
 export function DeliveryResult({ line }: { line: DeliveryLine }) {
   if (line.status !== "counted") return <Pill tone="neutral" icon={<Clock />} title={line.reason}>{deliveryText(line)}</Pill>;
-  return line.points === 1 ? <Pill tone="good" icon={<CircleCheck />}>{deliveryText(line)}</Pill> : <Pill tone="bad" icon={<CircleX />}>{deliveryText(line)}</Pill>;
+  const tone = deliveryTone(line);
+  return <Pill tone={tone} icon={tone === "good" ? <CircleCheck /> : <CircleX />} title={line.reason}>{deliveryText(line)}</Pill>;
 }
 
 export function replyText(line: ReplyLine, top: number): string {
@@ -246,7 +262,15 @@ export function priceLegend(p: Parameters["price"]): LegendItem[] {
 }
 
 /** The Delivery results. */
-export function deliveryLegend(d: Parameters["delivery"]): LegendItem[] {
+export function deliveryLegend(d: Parameters["delivery"], formula?: string | null): LegendItem[] {
+  if (formula === "DELIVERY_DUE_VS_ACTUAL") {
+    const top = d.bands[0];
+    return [
+      { term: <Pill tone="good" icon={<CircleCheck />}>On time</Pill>, text: <>{d.onTimeQtyPct}% of the ordered quantity came by the due date{d.toleranceDays ? ` plus ${d.toleranceDays} days` : ""}. Local: due on the ETA, came on the arrival registered in MRReg (ATA). Import: due on the ETD, came on the departure in Spreadsheet P1 (ATD). {top ? `${fmt(top.points, 0)} points.` : ""}</> },
+      { term: <Pill tone="bad" icon={<CircleX />}>3 days late · 0 pts</Pill>, text: <>Came later than that; the points per band of days late are set in Settings (later than the last band: {fmt(d.laterPoints, 0)} points).{d.notArrived === "late" ? " A line past its due date that has not come by the run date counts as late so far." : ""}</> },
+      { term: <Pill tone="neutral" icon={<Clock />}>Not counted yet</Pill>, text: <>No due date on the line (no ETA for Local, no ETD for Import), or not come yet{d.notArrived === "late" ? " and still within its due date" : ""}. Hover for the reason. No lead time is used.</> },
+    ];
+  }
   return [
     { term: <Pill tone="good" icon={<CircleCheck />}>On time and complete</Pill>, text: <>At least {d.onTimeQtyPct}% of the ordered quantity was received by the due date{d.toleranceDays ? ` (plus ${d.toleranceDays} days)` : ""}. The due date is the PO date plus the lead time, or the required date on the PO if that is later. 1 point.</> },
     { term: <Pill tone="bad" icon={<CircleX />}>Late or short</Pill>, text: "Less than that was received by the due date. 0 points." },
@@ -261,7 +285,7 @@ export function supplierReviewLegend(): LegendItem[] {
     { term: <Pill tone="info" icon={<Flag />}>2</Pill>, text: "Open flags to check. They do not change the score." },
     { term: <Pill tone="neutral">1 excl.</Pill>, text: "Lines the evaluator left out of the score, each with a reason." },
     { term: <Pill tone="warn" icon={<TriangleAlert />}>3</Pill>, text: "Non-standard price lines: prices far from the item's median, not scored. See the Non-standard prices tab." },
-    { term: <Pill tone="neutral">4 waiting</Pill>, text: "Delivery lines not counted yet (due after the period, or no lead time)." },
+    { term: <Pill tone="neutral">4 waiting</Pill>, text: "Delivery lines not counted yet (no due date on the line, or not come yet and still within its due date)." },
   ];
 }
 

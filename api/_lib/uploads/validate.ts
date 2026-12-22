@@ -3,7 +3,7 @@
 // that are not in the database yet (codes come from SAP; the app never creates its own).
 import type pg from "pg";
 import { TEMPLATES, normalizeHeader, type Column, type DataType } from "./templates.js";
-import { mergeRecords, type RawRecord } from "./raw.js";
+import { mergeRecords, type RawRecord, type ValueChange } from "./raw.js";
 import { defaultNumberFormat, parseCsv, parseDate, parseInteger, parseNumber, type Delimiter, type NumberFormat } from "./parse.js";
 
 export type Value = string | number | null;
@@ -39,6 +39,8 @@ export interface CheckResult {
   warnings: RowError[];
   /** The original record of each clean row, by the row's key (A1); null when nothing was kept. */
   raw: Map<string, RawRecord> | null;
+  /** Filled by saveRows: the first changed records, old vs new value per field (D3). */
+  changes?: ValueChange[];
 }
 
 // SAP B1 writes document status as O / C (open / closed); a cancelled document is a separate flag.
@@ -231,9 +233,6 @@ function checkRowRules(type: DataType, row: Row, errors: RowError[]): void {
       if (k in row && typeof row[k] === "number" && (row[k] as number) < 0) err(k, `"${k}" cannot be below 0.`);
     }
   }
-  if (type === "lead_time" && typeof row.lead_time_days === "number" && row.lead_time_days <= 0) {
-    err("lead_time_days", "The lead time must be at least 1 day.");
-  }
 }
 
 /** The fields that identify a row; the same key twice in one file is an error on every copy. */
@@ -244,7 +243,6 @@ export const KEYS: Record<DataType, string[]> = {
   mrreg: ["mrreg_no", "line_no"],
   grpo: ["grpo_no", "line_no"],
   p1: ["po_no", "po_line_no", "reference"],
-  lead_time: ["vendor_code", "item_code", "valid_from"],
   holiday: ["date"],
 };
 
@@ -253,7 +251,7 @@ function checkDuplicates(type: DataType, rows: Row[], errors: RowError[]): void 
   for (const r of rows) {
     const parts = KEYS[type].map((k) => r[k]);
     // A key with a required part missing is already an error; item_code may be empty on purpose.
-    if (parts.some((p, i) => p === null && !(type === "lead_time" && KEYS[type][i] === "item_code"))) continue;
+    if (parts.some((p) => p === null)) continue;
     const key = JSON.stringify(parts);
     seen.set(key, [...(seen.get(key) ?? []), r.rowNo]);
   }
@@ -329,8 +327,8 @@ async function checkAgainstDatabase(db: pg.ClientBase, type: DataType, rows: Row
     }
   };
 
-  if (type === "po" || type === "grpo" || type === "lead_time" || type === "mrreg") await unknown("supplier", "vendor_code", "vendor code", "Suppliers");
-  if (type === "po" || type === "lead_time" || type === "mrreg") await unknown("item", "item_code", "item code", "Items");
+  if (type === "po" || type === "grpo" || type === "mrreg") await unknown("supplier", "vendor_code", "vendor code", "Suppliers");
+  if (type === "po" || type === "mrreg") await unknown("item", "item_code", "item code", "Items");
 
   if (type === "po" || type === "grpo" || type === "mrreg") {
     // A DocEntry already saved on another document. An MRReg keeps its DocEntry on each line.

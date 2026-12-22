@@ -198,7 +198,7 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
       {/* The four scores */}
       <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
         <ScoreTile label="Delivery" icon={<PackageCheck />} value={s.delivery} prev={prev ? { period: prev.period, value: prev.delivery } : null} st={st} reason={na("delivery")}
-          sub={`${on} of ${s.deliveryCounted} lines on time and complete${s.deliveryWaiting ? ` · ${s.deliveryWaiting} not counted yet` : ""}`} />
+          sub={`${on} of ${s.deliveryCounted} lines on time (full points)${s.deliveryWaiting ? ` · ${s.deliveryWaiting} not counted yet` : ""}`} />
         <ScoreTile label="Quality" icon={<ShieldCheck />} value={s.quality} prev={prev ? { period: prev.period, value: prev.quality } : null} st={st} reason={na("quality")}
           sub={rate !== undefined ? `Weighted reject rate ${fmt(rate)}%` : "Goods received, no NCF return"} />
         <ScoreTile label="Responsiveness" icon={<MessageSquareReply />} value={s.responsiveness} prev={prev ? { period: prev.period, value: prev.responsiveness } : null} st={st} reason={na("responsiveness")}
@@ -264,7 +264,7 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
       <Card>
         <CardHeader>
           <CardTitle>Delivery by due month</CardTitle>
-          <CardDescription>Share of counted lines on time and complete, per month of the due date. Lines not counted yet are left out.</CardDescription>
+          <CardDescription>Share of counted lines on time (full points), per month of the due date. Lines not counted yet are left out.</CardDescription>
         </CardHeader>
         <CardContent><DeliveryChart lines={parts.delivery} /></CardContent>
       </Card>
@@ -290,6 +290,25 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
                   ))}
                 </div>
               )}
+              {st.deliveryFormula === "DELIVERY_DUE_VS_ACTUAL" ? (
+              <DataTable dense rows={parts.delivery} rowKey={lineKey} label="Delivery lines" empty="No Delivery line in this run."
+                search={(l) => `${l.poNo} ${l.itemCode} ${l.itemName ?? ""}`} searchPlaceholder="Search PO or item"
+                expand={(l) => (opened.has(lineKey(l)) ? <Deliveries line={l} /> : null)}
+                columns={[
+                  { id: "po", header: "PO / line", sort: (l) => l.poNo, cell: (l) => (
+                    <button type="button" className="inline-flex items-center gap-1 font-mono text-xs hover:underline" aria-expanded={opened.has(lineKey(l))}
+                      title="Show the deliveries behind this line" onClick={() => toggle(lineKey(l))}>
+                      {opened.has(lineKey(l)) ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}{l.poNo}/{l.lineNo}
+                    </button>) },
+                  { id: "item", header: "Item", sort: (l) => l.itemCode, filter: itemFilter, cell: (l) => <ItemCell code={l.itemCode} name={l.itemName} /> },
+                  { id: "li", header: "Local / Import", secondary: true, filter: (l) => l.localImport ?? "", cell: (l) => <span className="text-xs">{l.localImport}</span> },
+                  { id: "due", header: "Due", sort: (l) => l.dueDate, cell: (l) => <span className="nums leading-tight">{l.dueDate ?? "–"}<span className="block text-xs text-muted-foreground">{l.dueBasis}</span></span> },
+                  { id: "came", header: "Came", sort: (l) => l.actualDate ?? null, cell: (l) => <span className="nums leading-tight">{l.actualDate ?? "–"}<span className="block text-xs text-muted-foreground">{l.actualBasis?.split(":")[0]} · {fmt(l.pctCome ?? 0, 1)}% of {fmt(l.qtyOrdered)}</span></span> },
+                  { id: "late", header: "Days late", align: "right", sort: (l) => l.daysLate ?? null, cell: (l) => <span className="nums">{l.daysLate === undefined ? "–" : l.daysLate}</span> },
+                  { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), filter: deliveryText, cell: (l) => <DeliveryResult line={l} /> },
+                  { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), filter: reviewTags, cell: reviewCell },
+                ]} rowClassName={(l) => (l.exclusion ? "opacity-60" : "")} />
+              ) : (
               <DataTable dense rows={parts.delivery} rowKey={lineKey} label="Delivery lines" empty="No Delivery line in this run."
                 search={(l) => `${l.poNo} ${l.itemCode} ${l.itemName ?? ""}`} searchPlaceholder="Search PO or item"
                 expand={(l) => (opened.has(lineKey(l)) ? <Receipts line={l} /> : null)}
@@ -308,8 +327,9 @@ export function SupplierScreen({ role, runId, supplierId, base = "runs" }: { rol
                   { id: "result", header: "Result", sort: (l) => (l.status === "counted" ? l.points ?? 0 : -1), filter: deliveryText, cell: (l) => <DeliveryResult line={l} /> },
                   { id: "review", header: "Review", sort: (l) => (l.exclusion ? 1 : 0), filter: reviewTags, cell: reviewCell },
                 ]} rowClassName={(l) => (l.exclusion ? "opacity-60" : "")} />
-              <p className="text-xs text-muted-foreground">Open a PO line to see the receipts (GRPO lines) behind it.{reviewWhy && ` Excluding lines: ${reviewWhy}`}</p>
-              <Legend items={[...deliveryLegend(st.delivery), ...lineReviewLegend()]} />
+              )}
+              <p className="text-xs text-muted-foreground">Open a PO line to see the {st.deliveryFormula === "DELIVERY_DUE_VS_ACTUAL" ? "deliveries (MRReg, P1 or GRPO) behind it" : "receipts (GRPO lines) behind it"}.{reviewWhy && ` Excluding lines: ${reviewWhy}`}</p>
+              <Legend items={[...deliveryLegend(st.delivery, st.deliveryFormula), ...lineReviewLegend()]} />
             </CardContent>
           </Card>
         </TabsContent>
@@ -404,6 +424,31 @@ function printPdf() {
 }
 
 /** The receipts behind one Delivery line: what came in, when, and what counted by the due date. */
+/** The deliveries behind a line under "Due vs actual date": MRReg arrivals, P1 departures or GRPO receipts. */
+function Deliveries({ line }: { line: DeliveryLine }) {
+  const rows = line.deliveries ?? [];
+  if (rows.length === 0) return <p className="text-xs text-muted-foreground">Nothing has come yet ({line.actualBasis}).</p>;
+  return (
+    <div className="space-y-2">
+      <table className="text-xs" aria-label={`Deliveries of PO ${line.poNo}/${line.lineNo}`}>
+        <thead className="text-muted-foreground">
+          <tr><th className="pr-6 text-left font-medium">Document</th><th className="pr-6 text-left font-medium">Date</th><th className="text-right font-medium">Quantity</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={`${r.doc}-${i}`}>
+              <td className="pr-6 font-mono">{r.doc || "–"}</td>
+              <td className={`nums pr-6 ${line.dueDate && r.date && r.date > line.dueDate ? "text-tone-bad" : ""}`}>{r.date ?? "no date"}</td>
+              <td className="nums text-right">{r.qty === null ? "whole line" : fmt(r.qty)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-xs text-muted-foreground">{line.actualBasis}. Due {line.dueDate ?? "–"} ({line.dueBasis}); a date in red is after it. The line came when {fmt(line.qtyOrdered)} × the completeness % in Settings was reached{line.actualDate ? `: ${line.actualDate}` : ""}.</p>
+    </div>
+  );
+}
+
 function Receipts({ line }: { line: DeliveryLine }) {
   if (!line.receipts) return <p className="text-xs text-muted-foreground">This run was made before receipts were kept with each line. A new run shows them.</p>;
   if (line.receipts.length === 0) return <p className="text-xs text-muted-foreground">No receipt (GRPO) yet.</p>;
@@ -484,7 +529,7 @@ function Attention({ s, late, replies, prices }: { s: SupplierRow; late: number;
   const open = replies.filter((r) => r.status !== "counted").length;
   const noReply = replies.filter((r) => r.status === "counted" && r.points === 0).length;
   const items: { tone: Tone; icon: ReactNode; text: string }[] = [];
-  if (late) items.push({ tone: "bad", icon: <CircleX />, text: `${late} Delivery line${late === 1 ? "" : "s"} late or short` });
+  if (late) items.push({ tone: "bad", icon: <CircleX />, text: `${late} Delivery line${late === 1 ? "" : "s"} late or short (less than full points)` });
   if (noReply) items.push({ tone: "bad", icon: <MessageSquareReply />, text: `${noReply} NCF${noReply === 1 ? "" : "s"} with no or a slow reply (0 points)` });
   if (s.priceNonStandard) items.push({ tone: "warn", icon: <Flag />, text: `${s.priceNonStandard} non-standard price line${s.priceNonStandard === 1 ? "" : "s"} on the review list` });
   const above = prices.filter((p) => p.status === "counted" && (p.changePct ?? 0) > (p.allowancePct ?? 0)).length;
@@ -564,7 +609,7 @@ function DeliveryChart({ lines }: { lines: DeliveryLine[] }) {
     return [...m].sort(([a], [b]) => a.localeCompare(b)).map(([k, r]) => ({ month: monthLabel(k), pct: Math.round((r.on / r.n) * 1000) / 10, on: r.on, n: r.n }));
   }, [lines]);
   if (rows.length === 0) return <p className="py-8 text-center text-sm text-muted-foreground">No counted Delivery line yet.</p>;
-  const config = { pct: { label: "On time and complete", color: "var(--chart-1)" } } satisfies ChartConfig;
+  const config = { pct: { label: "On time", color: "var(--chart-1)" } } satisfies ChartConfig;
   return (
     <ChartContainer config={config} className="aspect-auto h-56 w-full">
       <BarChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>

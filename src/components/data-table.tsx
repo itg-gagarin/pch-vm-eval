@@ -14,7 +14,7 @@
 //   * views (17 Dec 2026): with the views prop, a row of saved views sits above the table; a view
 //     keeps the search, sort, column filters, rows per page and the table's own toolbar filters.
 import { Fragment, useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Filter, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Filter, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -404,5 +404,30 @@ export function RangePanel({ type, lo, hi, min, max, onChange, onClear }: {
       {lo && <p className="text-muted-foreground">Values run from {lo} to {hi}.</p>}
       <Button variant="ghost" size="sm" className="h-6 self-end px-2 text-xs" onClick={onClear} disabled={!min && !max}>Clear</Button>
     </div>
+  );
+}
+
+/**
+ * A toolbar filter that takes one value or several (17 Dec 2026): the button names what is picked,
+ * the panel lists every value with how many suppliers carry it ("Only" picks just one).
+ */
+export function MultiFilter({ label, picked, onChange, options }: {
+  label: string; picked: string[]; onChange: (v: string[]) => void; options: [string, number][];
+}) {
+  const text = picked.length === 0 ? "all" : picked.length === 1 ? picked[0].replace(/^V\. /, "") : `${picked.length} picked`;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm" aria-label={`${label}: ${picked.length === 0 ? "all" : picked.join(", ")}`}
+          className={cn("h-8 max-w-60 justify-between gap-1.5 bg-card font-normal", picked.length > 0 && "border-primary text-primary")}>
+          <span className="truncate"><span className={picked.length > 0 ? "" : "text-muted-foreground"}>{label}:</span> {text}</span>
+          <ChevronDown className="opacity-50" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-64 p-0" align="end">
+        <div className="border-b px-3 py-2 text-xs font-medium">{label}: tick one or several</div>
+        <ValuesPanel options={options} picked={picked} onChange={onChange} />
+      </PopoverContent>
+    </Popover>
   );
 }

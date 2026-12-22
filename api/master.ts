@@ -1,6 +1,6 @@
 // /api/master (F-01 follow-up; user request 15 Dec 2026): read-only master data screens.
 //
-// GET ?type=suppliers|items|groups|po|mrreg|grpo|p1|evaluation|lead_times|holidays (evaluation: also &summary=suppliers, &export=1)&q=&group=&filters=&offset=&limit=
+// GET ?type=suppliers|items|groups|po|mrreg|grpo|p1|evaluation|holidays (evaluation: also &summary=suppliers, &export=1)&q=&group=&filters=&offset=&limit=
 //      one page of a list, newest or by code, with a search over codes and names.
 //      filters (16 Dec 2026): JSON {"<name>": {"in": ["a","b"]} | {"min": "...", "max": "..."}}, names
 //      from the list's own filter set below (any other name is refused, so nothing reaches the SQL
@@ -8,7 +8,7 @@
 // GET ?type=<list>&facet=<filter name>&q=&filters=
 //      the values of one filter with how many rows carry each, given the other filters (at most 200)
 // GET ?type=supplier&id=ID
-//      one supplier's profile: details, totals, recent PO lines and receipts, lead times, and its
+//      one supplier's profile: details, totals, recent PO lines and receipts, and its
 //      scores in every run this role may see
 //
 // Everything here comes from the uploads (SAP is the source of every code, CLAUDE.md section 6),
@@ -77,7 +77,7 @@ const LISTS: Record<string, ListDef> = {
   },
   po: {
     select: `l.id, o.po_no, l.line_no, to_char(o.po_date, 'YYYY-MM-DD') as po_date, x.id as supplier_id, x.vendor_code, x.name,
-             i.item_code, l.qty::float8 as qty, l.uom, l.line_total::float8 as line_total, o.currency, o.doc_status,
+             i.item_code, l.qty::float8 as qty, l.uom, l.line_total::float8 as line_total, o.currency, l.line_total_idr::float8 as line_total_idr, o.doc_status,
              to_char(l.required_date, 'YYYY-MM-DD') as required_date,
              (select coalesce(sum(gl.qty), 0) from grpo_line gl where gl.po_line_id = l.id and gl.deleted_at is null)::float8 as received`,
     from: `po_line l join purchase_order o on o.id = l.purchase_order_id join supplier x on x.id = o.supplier_id
@@ -183,20 +183,6 @@ const LISTS: Record<string, ListDef> = {
       returned: { label: "Returned", expr: "case when gl.returned_qty > 0 then 'Has a return' else 'No return' end", kind: "values" },
     },
   },
-  lead_times: {
-    select: `t.id, x.id as supplier_id, x.vendor_code, x.name, i.item_code, t.lead_time_days, to_char(t.valid_from, 'YYYY-MM-DD') as valid_from`,
-    from: `lead_time t join supplier x on x.id = t.supplier_id join vendor_group g on g.id = x.vendor_group_id
-           left join item i on i.id = t.item_id where t.deleted_at is null`,
-    search: "(x.vendor_code ilike $1 or x.name ilike $1 or i.item_code ilike $1)",
-    group: "g.code = $2",
-    order: "x.vendor_code, i.item_code nulls first, t.valid_from desc",
-    filters: {
-      group: GROUP,
-      covers: { label: "Covers", expr: "case when t.item_id is null then 'All items' else 'One item' end", kind: "values" },
-      days: { label: "Days", expr: "t.lead_time_days", kind: "range", type: "number" },
-      validFrom: { label: "Valid from", expr: "t.valid_from", kind: "range", type: "date" },
-    },
-  },
   holidays: {
     select: "h.id, to_char(h.day, 'YYYY-MM-DD') as day, h.name",
     from: "holiday h where h.deleted_at is null",
@@ -230,7 +216,7 @@ export const GET = handle(async (request) => {
          from purchase_order o join po_line l on l.purchase_order_id = o.id
         where o.supplier_id = $1 and o.deleted_at is null and l.deleted_at is null`, [id],
     )).rows[0];
-    const list = async (key: "po" | "grpo" | "lead_times", limit: number) => (await db.query(
+    const list = async (key: "po" | "grpo", limit: number) => (await db.query(
       `select ${LISTS[key].select} from ${LISTS[key].from} and x.id = $1 order by ${LISTS[key].order} limit ${limit}`, [id],
     )).rows;
     const runs = (await db.query(
@@ -251,7 +237,6 @@ export const GET = handle(async (request) => {
       },
       poLines: (await list("po", 500)).map(camel),
       receipts: (await list("grpo", 500)).map(camel),
-      leadTimes: (await list("lead_times", 500)).map(camel),
       runs: runs.map((r) => ({ ...camel(r), runId: Number(r.run_id) })),
     });
   }

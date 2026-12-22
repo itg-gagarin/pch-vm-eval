@@ -9,12 +9,10 @@
 // "Download for Excel" saves the filtered rows as a CSV file. A row opens the supplier's scorecard.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { defaultPeriod, pickRun } from "../../api/_lib/run-choice";
-import { ChevronDown, Download, FileSpreadsheet, Flag } from "lucide-react";
+import { Download, FileSpreadsheet, Flag } from "lucide-react";
 import { api } from "../api";
 import { Message, PageHeader, when } from "@/components/page";
-import { DataTable, ValuesPanel } from "@/components/data-table";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { cn } from "@/lib/utils";
+import { DataTable, MultiFilter } from "@/components/data-table";
 import { Legend } from "@/components/legend";
 import { GradePill, Pill, ScorePill, type GradeBands } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -198,27 +196,3 @@ export function PchReport({ runId, base, embedded = false }: { runId: number; ba
   );
 }
 
-/**
- * A toolbar filter that takes one value or several (17 Dec 2026): the button names what is picked,
- * the panel lists every value with how many suppliers carry it ("Only" picks just one).
- */
-function MultiFilter({ label, picked, onChange, options }: {
-  label: string; picked: string[]; onChange: (v: string[]) => void; options: [string, number][];
-}) {
-  const text = picked.length === 0 ? "all" : picked.length === 1 ? picked[0].replace(/^V\. /, "") : `${picked.length} picked`;
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" aria-label={`${label}: ${picked.length === 0 ? "all" : picked.join(", ")}`}
-          className={cn("h-8 max-w-60 justify-between gap-1.5 bg-card font-normal", picked.length > 0 && "border-primary text-primary")}>
-          <span className="truncate"><span className={picked.length > 0 ? "" : "text-muted-foreground"}>{label}:</span> {text}</span>
-          <ChevronDown className="opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-64 p-0" align="end">
-        <div className="border-b px-3 py-2 text-xs font-medium">{label}: tick one or several</div>
-        <ValuesPanel options={options} picked={picked} onChange={onChange} />
-      </PopoverContent>
-    </Popover>
-  );
-}

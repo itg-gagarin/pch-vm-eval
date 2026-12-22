@@ -60,3 +60,13 @@ export async function sql(text: string, params: unknown[] = []) {
     await client.end();
   }
 }
+
+/**
+ * Test-only: the general settings use the Release 1 Delivery formula (lead times), which the
+ * screens can no longer choose since slice 17 (migration 0018). Tests of review, reports and the
+ * old engine were written with its numbers; runs made with it still compute it.
+ */
+export async function useReleaseOneDelivery() {
+  await sql(`update setting_variant v set formula_variant_id = (select id from formula_variant where code = 'DELIVERY_ON_TIME_COMPLETE')
+               from setting_set s where s.id = v.setting_set_id and s.period_id is null and v.metric = 'delivery' and v.deleted_at is null`);
+}

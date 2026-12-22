@@ -88,7 +88,13 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
       { header: "Qty · received", align: "right", cell: (r) => (
         <span className="leading-tight"><span className="block">{n(r.qty)} <span className="text-xs text-muted-foreground">{String(r.uom)}</span></span><span className="block text-xs text-muted-foreground">received {n(r.received)}</span></span>
       ) },
-      { header: "Line total", align: "right", value: (r) => Number(r.lineTotal), cell: (r) => <span className="nums">{fmt(Number(r.lineTotal))} <span className="text-xs text-muted-foreground">{String(r.currency)}</span></span> },
+      // A6 (slice 19): the IDR amount SAP gives (PO Line Total (LC)) under the amount in the PO currency.
+      { header: "Line total · IDR (SAP)", align: "right", value: (r) => Number(r.lineTotal), cell: (r) => (
+        <span className="leading-tight nums">
+          <span className="block whitespace-nowrap">{fmt(Number(r.lineTotal))} <span className="text-xs text-muted-foreground">{String(r.currency)}</span></span>
+          {r.lineTotalIdr !== null && r.lineTotalIdr !== undefined && r.currency !== "IDR" && <span className="block whitespace-nowrap text-xs text-muted-foreground">IDR {fmt(Number(r.lineTotalIdr))}</span>}
+        </span>
+      ) },
       { header: "Required", value: (r) => (r.requiredDate ? String(r.requiredDate) : null), cell: (r) => date(r.requiredDate) },
       { header: "Status", value: (r) => String(r.docStatus), cell: (r) => <Pill tone={r.docStatus === "Closed" ? "good" : r.docStatus === "Cancelled" ? "neutral" : "info"}>{String(r.docStatus)}</Pill> },
     ],
@@ -162,15 +168,6 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
       { header: "Reference", value: (r) => String(r.reference ?? ""), cell: (r) => (r.reference ? mono(r.reference) : <span className="text-muted-foreground">–</span>) },
       { header: "Qty", align: "right", value: (r) => (r.qty === null ? null : Number(r.qty)), cell: (r) => (r.qty === null ? <span className="text-muted-foreground">–</span> : n(r.qty)) },
       { header: "Matched to", value: (r) => String(r.linked), cell: (r) => <Pill tone={r.linked === "Not loaded" ? "warn" : "good"}>{String(r.linked)}</Pill> },
-    ],
-  },
-  lead_times: {
-    label: "Lead times", group: true, help: "Lead time per supplier (and item), in days. No item = it covers all the supplier's items. The ones loaded so far are the Excel prototype's estimates (\"Lead time estimate (days)\" on Data_PO_Lines), not agreed lead times: the agreed ones are to come from the Delivery spreadsheet (SPEC 3.4, OPEN-7).",
-    cols: [
-      { header: "Supplier", cell: supplierLink },
-      { header: "Item", value: (r) => (r.itemCode ? String(r.itemCode) : "All items"), cell: (r) => (r.itemCode ? mono(r.itemCode) : <span className="text-muted-foreground">All items</span>) },
-      { header: "Days", align: "right", value: (r) => Number(r.leadTimeDays), cell: (r) => n(r.leadTimeDays, 0) },
-      { header: "Valid from", value: (r) => String(r.validFrom ?? ""), cell: (r) => date(r.validFrom) },
     ],
   },
   holidays: {
@@ -404,7 +401,7 @@ function ServerFilterButton({ meta, value, onChange, loadValues }: {
 interface Profile {
   supplier: { id: number; vendorCode: string; name: string; groupCode: string; groupName: string; countryType: string };
   stats: { pos: number; poLines: number; poValueIdr: number; firstPo: string | null; lastPo: string | null; items: number; receipts: number; returnedQty: number };
-  poLines: Row[]; receipts: Row[]; leadTimes: Row[];
+  poLines: Row[]; receipts: Row[];
   runs: { runId: number; period: string; version: number; status: "draft" | "submitted" | "locked"; inScope: boolean; delivery: number | null; quality: number | null; price: number | null; responsiveness: number | null; total: number | null; grade: string | null; action: string | null }[];
 }
 
@@ -418,7 +415,7 @@ function SupplierProfile({ role, id }: { role: Role; id: number }) {
   const s = p.supplier;
   const openRuns = canOpen(role, "runs");
   const latest = p.runs[0];
-  const table = (key: "po" | "grpo" | "lead_times", rows: Row[], label: string) => (
+  const table = (key: "po" | "grpo", rows: Row[], label: string) => (
     <DataTable rows={rows} rowKey={(r) => r.id} label={label} empty="Nothing loaded."
       columns={LISTS[key]!.cols.filter((c) => c.header !== "Supplier").map((c, i) => ({ id: String(i), header: c.header, cell: c.cell, align: c.align, sort: c.value }))} />
   );
@@ -450,12 +447,11 @@ function SupplierProfile({ role, id }: { role: Role; id: number }) {
         <Fact label="PO value (IDR)" value={rp(p.stats.poValueIdr)} sub={`${num(p.stats.pos)} POs · ${num(p.stats.poLines)} lines`} />
         <Fact label="Items bought" value={num(p.stats.items)} sub={p.stats.firstPo ? `${p.stats.firstPo} to ${p.stats.lastPo}` : "No PO"} />
         <Fact label="Receipt lines" value={num(p.stats.receipts)} sub={`${fmt(p.stats.returnedQty)} returned in SAP`} />
-        <Fact label="Lead times" value={num(p.leadTimes.length)} sub="agreed, per item or for all items" />
       </div>
 
       <Tabs defaultValue="scores" className="gap-4">
         <PillTabsList>
-          {([["scores", `Scores by run`, p.runs.length], ["po", "PO lines", p.poLines.length], ["grpo", "Receipts", p.receipts.length], ["lt", "Lead times", p.leadTimes.length]] as const).map(([v, l, c]) => (
+          {([["scores", `Scores by run`, p.runs.length], ["po", "PO lines", p.poLines.length], ["grpo", "Receipts", p.receipts.length]] as const).map(([v, l, c]) => (
             <PillTab key={v} value={v} count={c}>{l}</PillTab>
           ))}
         </PillTabsList>
@@ -478,7 +474,6 @@ function SupplierProfile({ role, id }: { role: Role; id: number }) {
         </TabsContent>
         <TabsContent value="po"><Card><CardContent>{table("po", p.poLines, "PO lines")}<p className="mt-2 text-xs text-muted-foreground">The latest 500 lines. All lines: Master data, PO lines, search the vendor code.</p></CardContent></Card></TabsContent>
         <TabsContent value="grpo"><Card><CardContent>{table("grpo", p.receipts, "Receipts")}</CardContent></Card></TabsContent>
-        <TabsContent value="lt"><Card><CardContent>{table("lead_times", p.leadTimes, "Lead times")}</CardContent></Card></TabsContent>
       </Tabs>
     </>
   );

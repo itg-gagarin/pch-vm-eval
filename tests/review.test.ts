@@ -3,7 +3,7 @@ import { GET, POST } from "../api/runs";
 import { POST as settings } from "../api/settings";
 import { actionFor, gradeFor, totalScore } from "../api/_lib/runs/total";
 import { DEFAULT_PARAMETERS } from "../api/_lib/settings/parameters";
-import { AS, freshDatabase, req, signIn, sql } from "./helpers";
+import { AS, freshDatabase, req, signIn, sql, useReleaseOneDelivery } from "./helpers";
 import { TEST_DATABASE_URL } from "./setup-db";
 
 // Slice 8 (F-08, F-11; REQ-016 to REQ-019, REQ-023; SPEC 3.8 to 3.10). All codes and values are made up.
@@ -88,6 +88,7 @@ describe.skipIf(!TEST_DATABASE_URL)("Review, submit, approve and lock (/api/runs
     await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "saveParameters", parameters: p } }));
     const price = (await sql("select id from formula_variant where code = 'PRICE_POINTS_DIV_2'")).rows[0].id;
     await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: { action: "chooseVariant", metric: "price", variantId: Number(price) } }));
+    await useReleaseOneDelivery(); // numbers below were written for the Release 1 Delivery formula
     const rule = await settings(req("/api/settings", { method: "POST", cookie: evaluator, body: {
       action: "saveFlagRule",
       rule: { name: "Watch VB", condition: { type: "listed_suppliers", codes: ["VB"] }, action: "hold_from_scoring", active: true },
@@ -230,5 +231,29 @@ describe.skipIf(!TEST_DATABASE_URL)("Review, submit, approve and lock (/api/runs
     expect(b.periods.map((p: { code: string }) => p.code)).toEqual(["2027-H1"]);
     const missing = await GET(req("/api/runs?dashboard=1&period=2027-H2", { cookie: buyer }));
     expect(missing.status).toBe(404);
+  });
+
+  it("slice 19 (C5, C6): Dashboard filters by vendor group and Local / Import, compares with a chosen period, and gives a trend", async () => {
+    const dash = async (q: string) => (await GET(req(`/api/runs?dashboard=1${q}`, { cookie: evaluator }))).json();
+    const all = await dash("");
+    expect(all.inScope).toBeGreaterThan(0);
+    expect(all.filters).toMatchObject({ groups: [], localImport: null, groupOptions: [{ code: "G10", name: "V. Local Material", localImport: "Local" }] });
+    // Local = everything here (the one group has no "Import" in its name); Import = nobody.
+    expect((await dash("&li=Local")).inScope).toBe(all.inScope);
+    const imp = await dash("&li=Import");
+    expect(imp).toMatchObject({ inScope: 0, avgTotal: null, filters: { localImport: "Import" } });
+    expect(imp.worst).toEqual([]);
+    expect((await dash("&groups=G10")).avgTotal).toBe(all.avgTotal);
+    expect((await dash("&groups=NOPE")).inScope).toBe(0);
+    expect((await GET(req("/api/runs?dashboard=1&li=Elsewhere", { cookie: evaluator }))).status).toBe(400);
+    // Compare with a chosen period: it must have a run; 2027-H2 has none.
+    const cmp = await dash("&compare=2027-H1");
+    expect(cmp.previous).toMatchObject({ run: { period: "2027-H1" }, chosen: true });
+    expect(cmp.previous.metrics).toEqual(cmp.metrics);
+    expect((await GET(req("/api/runs?dashboard=1&compare=2027-H2", { cookie: evaluator }))).status).toBe(404);
+    // Trend: one row per period with a run, oldest first; here only 2027-H1, the run shown.
+    expect(all.trend).toHaveLength(1);
+    expect(all.trend[0]).toMatchObject({ period: "2027-H1", runId: all.run.id, avgTotal: all.avgTotal, inScope: all.inScope });
+    expect((await dash("&li=Import")).trend[0]).toMatchObject({ inScope: 0, avgTotal: null });
   });
 });
