@@ -400,17 +400,39 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
     expect((await call({ action: "explode" })).status).toBe(400);
   });
 
-  it("22 Dec 2026 (Q-44): a SAP group code for a group known by its name keeps that group, no duplicate", async () => {
-    // Groups loaded without a code use their name as the code (as on production).
+  it("22 Dec 2026 (Q-44, switch to SAP codes): a group known by its name takes SAP's code in place; rules and later files follow", async () => {
+    // Groups loaded without a code use their name as the code (as on production since migration 0014).
     await load("supplier", "vendor_code;name;vendor_group_name\nVQ001;PT Uji Q Satu;V. Test Expedition");
-    const before = (await sql("select id from vendor_group where code = 'V. Test Expedition' and deleted_at is null")).rows;
-    expect(before).toHaveLength(1);
-    // The feed now sends SAP's code "910" for the same group, plus a group the app does not know yet.
-    const r = await load("supplier", "vendor_code;name;vendor_group_code;vendor_group_name\nVQ001;PT Uji Q Satu;910;V. Test Expedition\nVQ002;PT Uji Q Dua;910;V. Test Expedition\nVQ003;PT Uji Q Tiga;920;V. Test Brand New");
-    expect(r.tables.vendor_group).toEqual({ new: 1, changed: 0, unchanged: 1 });
-    const groups = await sql("select code, name from vendor_group where name like 'V. Test %' and deleted_at is null order by name");
-    expect(groups.rows).toEqual([{ code: "920", name: "V. Test Brand New" }, { code: "V. Test Expedition", name: "V. Test Expedition" }]);
+    const g = (await sql("select id from vendor_group where code = 'V. Test Expedition' and deleted_at is null")).rows;
+    expect(g).toHaveLength(1);
+    // A flag rule in the general settings lists the group by its old code.
+    const set = (await sql("select id from setting_set where period_id is null and deleted_at is null order by id limit 1")).rows[0]?.id
+      ?? (await sql("insert into setting_set (period_id, created_by, updated_by) values (null, 't', 't') returning id")).rows[0].id;
+    await sql(`insert into flag_rule (setting_set_id, name, target, condition, action, created_by, updated_by)
+               values ($1, 'Test group rule', 'vendor_group', '{"type":"listed_vendor_groups","codes":["V. Test Expedition","OTHER"]}', 'mark', 't', 't')`, [set]);
+
+    // A preview shows the change but saves nothing.
+    const content = "vendor_code;name;vendor_group_code;vendor_group_name\nVQ001;PT Uji Q Satu;910;V. Test Expedition\nVQ002;PT Uji Q Dua;910;V. Test Expedition\nVQ003;PT Uji Q Tiga;920;V. Test Brand New";
+    const p = await preview("supplier", content);
+    expect(p.body.tables.vendor_group).toEqual({ new: 1, changed: 0, unchanged: 1 });
+    expect((await sql("select code from vendor_group where id = $1", [g[0].id])).rows[0].code).toBe("V. Test Expedition");
+
+    const s = await saveFile(p.body.batchId, "supplier", content);
+    expect(s.status).toBe(200);
+    const groups = await sql("select id, code, name from vendor_group where name like 'V. Test %' and deleted_at is null order by name");
+    expect(groups.rows.map((x) => [x.code, x.name])).toEqual([["920", "V. Test Brand New"], ["910", "V. Test Expedition"]]);
+    expect(groups.rows[1].id).toBe(g[0].id); // the same group, recoded in place
     const sup = await sql("select s.vendor_code, g.code from supplier s join vendor_group g on g.id = s.vendor_group_id where s.vendor_code like 'VQ%' order by 1");
-    expect(sup.rows).toEqual([{ vendor_code: "VQ001", code: "V. Test Expedition" }, { vendor_code: "VQ002", code: "V. Test Expedition" }, { vendor_code: "VQ003", code: "920" }]);
+    expect(sup.rows).toEqual([{ vendor_code: "VQ001", code: "910" }, { vendor_code: "VQ002", code: "910" }, { vendor_code: "VQ003", code: "920" }]);
+    const rule = await sql("select condition -> 'codes' as codes from flag_rule where name = 'Test group rule'");
+    expect(rule.rows[0].codes).toEqual(["910", "OTHER"]);
+    const audit = await sql("select before, after from audit_log where action = 'vendor_group.recode' and entity_id = $1", [String(g[0].id)]);
+    expect(audit.rows).toEqual([{ before: { code: "V. Test Expedition" }, after: { code: "910" } }]);
+
+    // A file without the code afterwards finds the group by name: no name-coded group comes back.
+    const later = await load("supplier", "vendor_code;name;vendor_group_name\nVQ004;PT Uji Q Empat;V. Test Expedition");
+    expect(later.tables.vendor_group).toEqual({ new: 0, changed: 0, unchanged: 1 });
+    expect((await sql("select g.code from supplier s join vendor_group g on g.id = s.vendor_group_id where s.vendor_code = 'VQ004'")).rows[0].code).toBe("910");
+    expect(Number((await sql("select count(*) from vendor_group where name = 'V. Test Expedition' and deleted_at is null")).rows[0].count)).toBe(1);
   });
 });

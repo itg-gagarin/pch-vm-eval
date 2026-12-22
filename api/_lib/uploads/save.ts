@@ -86,29 +86,63 @@ async function upsert(ctx: Ctx, sql: string, params: unknown[], sent: number): P
 }
 
 /**
- * 22 Dec 2026 (SPEC Q-44): the vendor groups in the app still use their SAP name as their code,
- * because SAP's group codes had not arrived. A supplier feed that now sends the SAP code ("110")
- * for a group the app knows by name ("V. Expedition") would create a second "V. Expedition" and
- * move its suppliers there, splitting group settings, flag rules and filters. Until the switch to
- * SAP codes is decided, such a row keeps the existing group: its code becomes the group name.
- * A code the app already has, or a group name it does not know yet, is left as sent.
+ * Switch to SAP vendor group codes (SPEC Q-44, decided by the user 22 Dec 2026).
+ * Since migration 0014 a group's code was its SAP name ("V. Expedition"), until SAP's codes came.
+ * When a supplier load sends SAP's code ("110") for a group the app knows by name, that group
+ * takes the code in place: same group, so its Show / Score switches, its suppliers and past runs
+ * stay with it. Flag rules that list the old code (draft settings) follow; the change is audited.
+ * After the switch, a row without a code (a file without vendor_group_code) finds its group by
+ * name instead of making a name-coded group again. A name shared by several groups is left as sent.
  */
-async function keepGroupsKnownByName(ctx: Ctx, rows: Row[]): Promise<Row[]> {
-  const sent = rows.filter((r) => typeof r.vendor_group_code === "string" && typeof r.vendor_group_name === "string" && r.vendor_group_code !== r.vendor_group_name);
-  if (sent.length === 0) return rows;
-  const r = await ctx.db.query(
-    `select code, name from vendor_group where deleted_at is null and (code = any($1::text[]) or (code = name and name = any($2::text[])))`,
-    [[...new Set(sent.map((x) => x.vendor_group_code as string))], [...new Set(sent.map((x) => x.vendor_group_name as string))]],
+async function adoptSapGroupCodes(ctx: Ctx, rows: Row[]): Promise<Row[]> {
+  const named = rows.filter((r) => typeof r.vendor_group_code === "string" && typeof r.vendor_group_name === "string");
+  if (named.length === 0) return rows;
+  const found = await ctx.db.query(
+    `select id, code, name from vendor_group where deleted_at is null and (name = any($1::text[]) or code = any($2::text[]))`,
+    [[...new Set(named.map((r) => r.vendor_group_name as string))], [...new Set(named.map((r) => r.vendor_group_code as string))]],
   );
-  const codes = new Set(r.rows.map((g: { code: string }) => g.code));
-  const byName = new Set(r.rows.filter((g: { code: string; name: string }) => g.code === g.name).map((g: { name: string }) => g.name));
-  return rows.map((x) => typeof x.vendor_group_code === "string" && typeof x.vendor_group_name === "string"
-    && !codes.has(x.vendor_group_code) && byName.has(x.vendor_group_name)
-    ? { ...x, vendor_group_code: x.vendor_group_name } : x);
+  const groups = found.rows as { id: string; code: string; name: string }[];
+  const codes = new Set(groups.map((g) => g.code));
+  const onlyByName = (name: string) => {
+    const g = groups.filter((x) => x.name === name);
+    return g.length === 1 ? g[0] : null;
+  };
+  const renames = new Map<string, { id: string; from: string; to: string }>(); // by group name
+  for (const r of named) {
+    const code = r.vendor_group_code as string, name = r.vendor_group_name as string;
+    if (code === name || codes.has(code) || renames.has(name)) continue;
+    const g = onlyByName(name);
+    if (g && g.code === g.name) renames.set(name, { id: g.id, from: g.code, to: code });
+  }
+  for (const x of renames.values()) {
+    await ctx.db.query(`update vendor_group set code = $2, updated_by = $3 where id = $1`, [x.id, x.to, ctx.user]);
+    await ctx.db.query(
+      `update flag_rule f
+          set condition = jsonb_set(f.condition, '{codes}', (
+                select jsonb_agg(case when c.v = $1 then $2 else c.v end order by c.o)
+                  from jsonb_array_elements_text(f.condition -> 'codes') with ordinality c(v, o))),
+              updated_by = $3
+        where f.deleted_at is null and f.condition ->> 'type' = 'listed_vendor_groups'
+          and not exists (select 1 from setting_set s where s.id = f.setting_set_id and s.status = 'approved')
+          and f.condition -> 'codes' ? $1`,
+      [x.from, x.to, ctx.user]);
+    await ctx.db.query(
+      `insert into audit_log (user_email, action, entity, entity_id, before, after, created_by, updated_by)
+       values ($1, 'vendor_group.recode', 'vendor_group', $2, jsonb_build_object('code', $3::text), jsonb_build_object('code', $4::text), $1, $1)`,
+      [ctx.user, x.id, x.from, x.to]);
+    codes.add(x.to);
+    for (const g of groups) if (g.id === x.id) g.code = x.to;
+  }
+  // A row whose code is its group name (no code sent) uses the group's SAP code once it has one.
+  return rows.map((r) => {
+    if (typeof r.vendor_group_code !== "string" || r.vendor_group_code !== r.vendor_group_name || codes.has(r.vendor_group_code)) return r;
+    const g = onlyByName(r.vendor_group_name as string);
+    return g ? { ...r, vendor_group_code: g.code } : r;
+  });
 }
 
 async function saveSuppliers(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
-  rows = await keepGroupsKnownByName(ctx, rows);
+  rows = await adoptSapGroupCodes(ctx, rows);
   const groups = firstPer(rows, "vendor_group_code");
   const vendor_group = await upsert(ctx, `
     insert into vendor_group (code, name, created_by, updated_by)

@@ -42,7 +42,7 @@ export const TEMPLATES: Record<DataType, Template> = {
     columns: [
       col("vendor_code", true, "text", "SAP vendor code (CardCode)", "V00123"),
       col("name", true, "text", "Supplier name", "PT Contoh Abadi"),
-      col("vendor_group_code", false, "text", "SAP vendor group code. Empty: the group name stands in until SAP sends the code (SPEC Q-44)", "101"),
+      col("vendor_group_code", false, "text", "SAP vendor group code (GroupCode). A group the app still knows by its name takes this code. Empty: the group is found by its name (SPEC Q-44)", "101"),
       col("vendor_group_name", true, "text", "SAP vendor group name. A name with \"Import\" makes the group Import, otherwise Local.", "Raw Material Import"),
     ],
   },
