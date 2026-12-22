@@ -85,7 +85,30 @@ async function upsert(ctx: Ctx, sql: string, params: unknown[], sent: number): P
   return { new: n, changed, unchanged: sent - n - changed };
 }
 
+/**
+ * 22 Dec 2026 (SPEC Q-44): the vendor groups in the app still use their SAP name as their code,
+ * because SAP's group codes had not arrived. A supplier feed that now sends the SAP code ("110")
+ * for a group the app knows by name ("V. Expedition") would create a second "V. Expedition" and
+ * move its suppliers there, splitting group settings, flag rules and filters. Until the switch to
+ * SAP codes is decided, such a row keeps the existing group: its code becomes the group name.
+ * A code the app already has, or a group name it does not know yet, is left as sent.
+ */
+async function keepGroupsKnownByName(ctx: Ctx, rows: Row[]): Promise<Row[]> {
+  const sent = rows.filter((r) => typeof r.vendor_group_code === "string" && typeof r.vendor_group_name === "string" && r.vendor_group_code !== r.vendor_group_name);
+  if (sent.length === 0) return rows;
+  const r = await ctx.db.query(
+    `select code, name from vendor_group where deleted_at is null and (code = any($1::text[]) or (code = name and name = any($2::text[])))`,
+    [[...new Set(sent.map((x) => x.vendor_group_code as string))], [...new Set(sent.map((x) => x.vendor_group_name as string))]],
+  );
+  const codes = new Set(r.rows.map((g: { code: string }) => g.code));
+  const byName = new Set(r.rows.filter((g: { code: string; name: string }) => g.code === g.name).map((g: { name: string }) => g.name));
+  return rows.map((x) => typeof x.vendor_group_code === "string" && typeof x.vendor_group_name === "string"
+    && !codes.has(x.vendor_group_code) && byName.has(x.vendor_group_name)
+    ? { ...x, vendor_group_code: x.vendor_group_name } : x);
+}
+
 async function saveSuppliers(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
+  rows = await keepGroupsKnownByName(ctx, rows);
   const groups = firstPer(rows, "vendor_group_code");
   const vendor_group = await upsert(ctx, `
     insert into vendor_group (code, name, created_by, updated_by)

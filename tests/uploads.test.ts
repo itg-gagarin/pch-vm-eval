@@ -399,4 +399,18 @@ describe.skipIf(!TEST_DATABASE_URL)("upload API (/api/uploads)", () => {
     expect((await call({ action: "discard", batchId: Number(saved) })).status).toBe(409);
     expect((await call({ action: "explode" })).status).toBe(400);
   });
+
+  it("22 Dec 2026 (Q-44): a SAP group code for a group known by its name keeps that group, no duplicate", async () => {
+    // Groups loaded without a code use their name as the code (as on production).
+    await load("supplier", "vendor_code;name;vendor_group_name\nVQ001;PT Uji Q Satu;V. Test Expedition");
+    const before = (await sql("select id from vendor_group where code = 'V. Test Expedition' and deleted_at is null")).rows;
+    expect(before).toHaveLength(1);
+    // The feed now sends SAP's code "910" for the same group, plus a group the app does not know yet.
+    const r = await load("supplier", "vendor_code;name;vendor_group_code;vendor_group_name\nVQ001;PT Uji Q Satu;910;V. Test Expedition\nVQ002;PT Uji Q Dua;910;V. Test Expedition\nVQ003;PT Uji Q Tiga;920;V. Test Brand New");
+    expect(r.tables.vendor_group).toEqual({ new: 1, changed: 0, unchanged: 1 });
+    const groups = await sql("select code, name from vendor_group where name like 'V. Test %' and deleted_at is null order by name");
+    expect(groups.rows).toEqual([{ code: "920", name: "V. Test Brand New" }, { code: "V. Test Expedition", name: "V. Test Expedition" }]);
+    const sup = await sql("select s.vendor_code, g.code from supplier s join vendor_group g on g.id = s.vendor_group_id where s.vendor_code like 'VQ%' order by 1");
+    expect(sup.rows).toEqual([{ vendor_code: "VQ001", code: "V. Test Expedition" }, { vendor_code: "VQ002", code: "V. Test Expedition" }, { vendor_code: "VQ003", code: "920" }]);
+  });
 });

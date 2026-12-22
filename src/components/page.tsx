@@ -1,6 +1,6 @@
 // Small building blocks shared by every screen: the page title and the success / error messages.
 import type { ReactNode } from "react";
-import { CircleAlert, CircleCheck } from "lucide-react";
+import { CircleAlert, CircleCheck, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
@@ -15,14 +15,15 @@ export function PageHeader({ title, description, actions }: { title: string; des
   );
 }
 
-/** A message after an action: red for errors, green for success. Nothing when the text is empty. */
-export function Message({ kind, children }: { kind: "error" | "success"; children: ReactNode }) {
+/** A message after an action: red for errors, amber for warnings, green for success. Nothing when the text is empty. */
+export function Message({ kind, children }: { kind: "error" | "warn" | "success"; children: ReactNode }) {
   if (!children) return null;
-  const error = kind === "error";
+  if (kind === "error") return <Alert variant="destructive"><CircleAlert /><AlertDescription>{children}</AlertDescription></Alert>;
+  const tone = kind === "warn" ? "border-tone-warn-border bg-tone-warn-bg text-tone-warn" : "border-tone-good-border bg-tone-good-bg text-tone-good";
   return (
-    <Alert variant={error ? "destructive" : "default"} className={error ? "" : "border-tone-good-border bg-tone-good-bg text-tone-good"}>
-      {error ? <CircleAlert /> : <CircleCheck className="text-tone-good" />}
-      <AlertDescription className={error ? "" : "text-tone-good"}>{children}</AlertDescription>
+    <Alert className={tone}>
+      {kind === "warn" ? <TriangleAlert className="text-tone-warn" /> : <CircleCheck className="text-tone-good" />}
+      <AlertDescription className={kind === "warn" ? "text-tone-warn" : "text-tone-good"}>{children}</AlertDescription>
     </Alert>
   );
 }

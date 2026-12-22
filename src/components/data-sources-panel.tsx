@@ -86,8 +86,9 @@ export function DataSourcesPanel() {
             <DataTable dense rows={sources} rowKey={(s) => s.id} label="Data sources" empty="No data source yet. Add the address and key from the other system."
               columns={[
                 { id: "name", header: "Source", cell: (s) => <button className="text-left font-medium underline-offset-4 hover:underline" onClick={() => setOpenId(s.id)}>{s.name}</button> },
-                { id: "url", header: "Address", filter: false, cell: (s) => <span className="font-mono text-xs text-muted-foreground"><span className="font-semibold text-foreground">GET</span> {s.url}</span> },
-                { id: "key", header: "Key", filter: (s) => (s.hasKey ? "Stored" : "None"), cell: (s) => s.hasKey
+                { id: "url", header: "Address", filter: false, wrap: true, cell: (s) => <span className="leading-tight"><span className="block font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]"><span className="font-semibold text-foreground">GET</span> {s.url}</span>
+                  {isN8nTestUrl(s.url) && <Pill tone="warn" className="mt-1" title="n8n test address: answers only while the workflow is listening in the n8n editor. Use the /webhook/ address of the active workflow."><TriangleAlert className="size-3.5" /> Test address</Pill>}</span> },
+                { id: "key", header: "Key", nowrap: true, filter: (s) => (s.hasKey ? "Stored" : "None"), cell: (s) => s.hasKey
                   ? <span className="inline-flex items-center gap-1 text-xs"><KeyRound className="size-3.5 text-muted-foreground" /><span className="font-mono">{s.headerName}</span> <span className="text-muted-foreground">…{s.keyHint || "••••"}</span></span>
                   : <span className="text-xs text-muted-foreground">none</span> },
                 { id: "auto", header: "Every night", filter: (s) => (s.autoFetch ? "On" : "Off"), cell: (s) => s.autoFetch
@@ -234,7 +235,11 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
       const r = await api<Fetched>("/api/uploads", { method: "POST", body: { action: "sourceFetch", sourceId: source.id } });
       setFetched(r);
       // Start from the mapping saved on the source; otherwise from the guess by field names.
-      setMappings(Object.fromEntries(LOAD_ORDER.map((t) => [t, source.mapping[t] && Object.keys(source.mapping[t]!).length ? source.mapping[t] : r.guesses[t]])));
+      const start = Object.fromEntries(LOAD_ORDER.map((t) => [t, source.mapping[t] && Object.keys(source.mapping[t]!).length ? source.mapping[t] : r.guesses[t]])) as Partial<Record<DataType, Mapping>>;
+      setMappings(start);
+      // Open the tab this feed seems to carry (22 Dec 2026): one source per table is the usual case.
+      const first = LOAD_ORDER.find((t) => Object.keys(start[t] ?? {}).length > 0);
+      if (first) setType(first);
     } catch (e) { setError((e as Error).message); } finally { setBusy(""); onChanged(); }
   }
 
@@ -312,6 +317,9 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
     });
   };
   const mappedCount = (t: DataType) => Object.keys(mappings[t] ?? {}).length;
+  // Kinds whose mapping passed a preview: what "Load all" and the nightly load use.
+  const passed = LOAD_ORDER.filter((t) => source.mapping[t] && Object.keys(source.mapping[t]!).length);
+  const noneYet = "Nothing has passed a preview yet. Map the tab this feed carries, press its Preview button, then Save.";
 
   return (
     <Card>
@@ -321,16 +329,17 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
           <CardDescription className="font-mono text-xs [overflow-wrap:anywhere]">GET {source.url}{source.hasKey && <> · {source.headerName}: …{source.keyHint || "••••"}</>}</CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => void previewAll()} disabled={busy !== ""} title="Fetch once and preview every kind of data whose mapping passed a preview, together, in load order; then save them all at once">
+          <Button variant="outline" onClick={() => void previewAll()} disabled={busy !== "" || passed.length === 0} title={passed.length ? "Fetch once and preview every kind of data whose mapping passed a preview, together, in load order; then save them all at once" : noneYet}>
             {busy === "previewAll" ? "Previewing…" : "Preview all mapped"}
           </Button>
-          <Button variant="outline" onClick={() => void loadAll()} disabled={busy !== ""} title="Fetch once and save every kind of data whose mapping passed a preview, without a preview (what the nightly load does)">
+          <Button variant="outline" onClick={() => void loadAll()} disabled={busy !== "" || passed.length === 0} title={passed.length ? "Fetch once and save every kind of data whose mapping passed a preview, without a preview (what the nightly load does)" : noneYet}>
             {busy === "all" ? "Loading…" : "Load all mapped now"}
           </Button>
           <Button onClick={() => void fetchNow()} disabled={busy !== ""}><CloudDownload /> {busy === "fetch" ? "Fetching…" : fetched ? "Fetch again" : "Fetch"}</Button>
         </div>
       </CardHeader>
       <CardContent className="space-y-6">
+        <N8nTestUrlWarning url={source.url} />
         <Message kind="error">{error}</Message>
         <Message kind="success">{notice}</Message>
         {allReports && (
@@ -388,8 +397,12 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
             <div className="space-y-3">
               <div>
                 <h3 className="text-sm font-medium">Fill the app's columns from these fields</h3>
-                <p className="text-xs text-muted-foreground">Load in this order: suppliers and items first, then PO lines, then GRPO receipts, because later data looks up codes from earlier data.
-                  One feed can fill several: a PO-line feed also carries its suppliers and items (repeated rows are merged).</p>
+                <p className="text-xs text-muted-foreground"><span className="font-medium text-foreground">One source per table is fine:</span> map only the tab this feed carries and leave the other tabs as they are.
+                  A <span className="text-tone-bad">*</span> marks a column needed for that tab's data only. One feed can also fill several tabs (a PO-line feed also carries its suppliers and items; repeated rows are merged).
+                  Load suppliers and items before PO lines, and PO lines before GRPO receipts, because later data looks up codes from earlier data.</p>
+                <p className="mt-1 text-xs">{passed.length
+                  ? <>Passed a preview, used by "Load all" and the nightly load: <span className="font-medium">{passed.map((t) => TEMPLATES[t].label).join(", ")}</span>.</>
+                  : <span className="text-tone-warn">{noneYet}</span>}</p>
               </div>
               <Tabs value={type} onValueChange={(v) => { setType(v as DataType); setReport(null); }}>
                 <PillTabsList className="w-auto flex-wrap">
@@ -419,6 +432,24 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
         {report && <PreviewReport report={report} busy={busy !== ""} onSave={() => void save()} onDiscard={() => void discard()} fromSource />}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * n8n's test address (/webhook-test/) answers only while someone has the workflow open and listening
+ * in the n8n editor, so the nightly load fails with 404. The production address (/webhook/) works
+ * whenever the workflow is active. (22 Dec 2026)
+ */
+export function isN8nTestUrl(url: string): boolean {
+  return /\/webhook-test\//i.test(url);
+}
+function N8nTestUrlWarning({ url }: { url: string }) {
+  if (!isN8nTestUrl(url)) return null;
+  return (
+    <Message kind="warn">
+      This is an n8n <span className="font-mono">/webhook-test/</span> address: it answers only while the workflow is open in n8n and listening for a test call, so the nightly load gets "404 not registered".
+      In n8n, switch the workflow to Active and use its production address (the same with <span className="font-mono">/webhook/</span>), then edit this source.
+    </Message>
   );
 }
 
@@ -476,7 +507,7 @@ function MappingTable({ type, fields, first, mapping, onChange }: {
                     <Select value={value} onValueChange={(v) => onChange(c.name, v === NONE ? null : v === FIXED ? { fixed: "fixed" in (src ?? {}) ? (src as { fixed: string }).fixed : "" } : { field: v.slice(2) })}>
                       <SelectTrigger className="w-full" aria-label={`Fill ${c.name} from`}><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value={NONE}>{c.required ? "Not mapped (needed)" : "Leave empty"}</SelectItem>
+                        <SelectItem value={NONE}>{c.required ? `Not mapped (needed for ${TEMPLATES[type].label})` : "Leave empty"}</SelectItem>
                         <SelectItem value={FIXED}>Same value for every row…</SelectItem>
                         {sorted.map((f) => <SelectItem key={f} value={`f:${f}`}>{f}</SelectItem>)}
                       </SelectContent>
