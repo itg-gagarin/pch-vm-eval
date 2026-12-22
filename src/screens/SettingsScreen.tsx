@@ -100,6 +100,7 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
   const mayEdit = can(role, "settings.edit");
 
   const [variants, setVariants] = useState<Variant[]>([]);
+  const [currenciesInUse, setCurrenciesInUse] = useState<{ currency: string; pos: number; latestPo: string | null }[]>([]);
   const [detail, setDetail] = useState<SetDetail | null>(null);
   const [form, setForm] = useState<Parameters | null>(null);
   const [problems, setProblems] = useState<Problem[]>([]);
@@ -121,8 +122,8 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
   }
 
   useEffect(() => {
-    api<{ general: SetDetail; variants: Variant[] }>("/api/settings")
-      .then((r) => { setVariants(r.variants); show(r.general); })
+    api<{ general: SetDetail; variants: Variant[]; currenciesInUse?: { currency: string; pos: number; latestPo: string | null }[] }>("/api/settings")
+      .then((r) => { setVariants(r.variants); setCurrenciesInUse(r.currenciesInUse ?? []); show(r.general); })
       .catch((e) => setError(e.message));
   }, []);
   // A new section starts without the last section's messages.
@@ -325,7 +326,7 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
                     onChange={(v) => change("scope.poValue.minIdr", v)} hint={form.scope.poValue.minIdr ? `Rp ${num(form.scope.poValue.minIdr)}` : undefined} {...field("scope.poValue.minIdr")} />
                   <ChoiceField id="s-po-cur" label="Which POs count" value={form.scope.poValue.currency ?? "idr_only"} disabled={!editable || !form.scope.poValue.on}
                     onChange={(v) => change("scope.poValue.currency", v)} options={PO_VALUE_CURRENCIES.map((k) => [k, PO_VALUE_CURRENCY_LABELS[k]])} {...field("scope.poValue.currency")} />
-                  <p className="text-xs text-muted-foreground">With "IDR only", Import suppliers (POs in USD, CNY…) have no PO value, so they pass the scope only by receipt lines (OR rule) or not at all. "All POs" uses the IDR amount SAP gives per PO line (PO Line Total (LC)).</p>
+                  <p className="text-xs text-muted-foreground">"Converted at our rates": a PO in USD, CNY… counts at the rate below; a currency without a rate counts at the IDR amount SAP gives (PO Line Total (LC)) and the run lists it. "IDR only" leaves Import suppliers without a PO value.</p>
                 </div>
                 <div className="space-y-3">
                   <SwitchRow id="s-grpo" label="GRPO receipt lines in the period" checked={form.scope.grpoLines.on} disabled={!editable} onChange={(v) => change("scope.grpoLines.on", v)} />
@@ -333,6 +334,13 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
                     onChange={(v) => change("scope.grpoLines.min", v)} {...field("scope.grpoLines.min")} />
                 </div>
                 <div className="sm:col-span-2"><FieldProblems messages={problems.filter((p) => p.field === "scope").map((p) => p.message)} /></div>
+                <div className="space-y-2 sm:col-span-2">
+                  <Label>Currency rates (IDR for 1 unit)</Label>
+                  <p className="text-xs text-muted-foreground">Used when "Which POs count" is "converted at our rates". Each run keeps the rates it was made with; a change counts from the next run.</p>
+                  <CurrencyRates rates={form.currencyRates ?? []} inUse={currenciesInUse} disabled={!editable || form.scope.poValue.currency !== "own_rate"}
+                    onChange={(rates) => change("currencyRates", rates)} />
+                  <FieldProblems messages={problemFor("currencyRates")} />
+                </div>
               </CardContent>
             </Card>
 
@@ -587,6 +595,56 @@ function SwitchRow({ id, label, checked, disabled, onChange }: { id: string; lab
     <div className="flex items-center gap-2">
       <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} />
       <Label htmlFor={id}>{label}</Label>
+    </div>
+  );
+}
+
+/**
+ * The rate per foreign currency (user request 22 Dec 2026). Lists the currencies of the loaded POs
+ * that still have no rate, each with a button to add it.
+ */
+function CurrencyRates({ rates, inUse, disabled, onChange }: {
+  rates: { currency: string; idrPerUnit: number | null }[]; inUse: { currency: string; pos: number; latestPo: string | null }[];
+  disabled: boolean; onChange: (rates: { currency: string; idrPerUnit: number | null }[]) => void;
+}) {
+  const set = (i: number, patch: Partial<{ currency: string; idrPerUnit: number | null }>) => onChange(rates.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const missing = inUse.filter((c) => !rates.some((r) => r.currency.trim().toUpperCase() === c.currency));
+  return (
+    <div className="max-w-xl space-y-2">
+      <Table aria-label="Currency rates">
+        <TableHeader><TableRow><TableHead className="w-32">Currency</TableHead><TableHead>IDR for 1 unit</TableHead><TableHead className="w-40">POs loaded</TableHead>{!disabled && <TableHead className="w-10" />}</TableRow></TableHeader>
+        <TableBody>
+          {rates.map((r, i) => {
+            const used = inUse.find((c) => c.currency === r.currency.trim().toUpperCase());
+            return (
+              <TableRow key={i}>
+                <TableCell className="py-1"><Input aria-label={`Currency, row ${i + 1}`} className="h-8 font-mono uppercase" maxLength={3} value={r.currency} disabled={disabled}
+                  onChange={(e) => set(i, { currency: e.target.value.toUpperCase() })} /></TableCell>
+                <TableCell className="py-1"><Input aria-label={`IDR for 1 ${r.currency || "unit"}`} inputMode="decimal" className="h-8 tabular-nums" value={r.idrPerUnit ?? ""} disabled={disabled}
+                  onChange={(e) => set(i, { idrPerUnit: toNumber(e.target.value) })} />
+                  {/* Shown as read, so "16.250" typed as a thousands separator (read 16,25) is seen at once. */}
+                  {r.idrPerUnit !== null && Number.isFinite(r.idrPerUnit) && (
+                    <span className={cn("mt-0.5 block text-[11px] tabular-nums", r.idrPerUnit < 100 ? "text-tone-warn" : "text-muted-foreground")}>
+                      1 {r.currency || "unit"} = Rp {r.idrPerUnit.toLocaleString("id-ID", { maximumFractionDigits: 4 })}{r.idrPerUnit < 100 ? " — check: type 16250, not 16.250" : ""}
+                    </span>
+                  )}</TableCell>
+                <TableCell className="py-1 text-xs text-muted-foreground">{used ? `${num(used.pos)} POs, newest ${used.latestPo ?? "–"}` : "none loaded"}</TableCell>
+                {!disabled && <TableCell className="py-1"><Button variant="ghost" size="icon-sm" aria-label={`Remove rate ${i + 1}`} onClick={() => onChange(rates.filter((_, j) => j !== i))}><X /></Button></TableCell>}
+              </TableRow>
+            );
+          })}
+          {rates.length === 0 && <TableRow><TableCell colSpan={4} className="py-2 text-xs text-muted-foreground">No rate yet: POs in other currencies count at SAP's IDR amount.</TableCell></TableRow>}
+        </TableBody>
+      </Table>
+      {missing.length > 0 && (
+        <p className="flex flex-wrap items-center gap-1.5 text-xs text-tone-warn">
+          No rate yet for: {missing.map((c) => (
+            <Button key={c.currency} variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={disabled}
+              onClick={() => onChange([...rates, { currency: c.currency, idrPerUnit: null }])}><Plus /> {c.currency} ({num(c.pos)} POs)</Button>
+          ))}
+        </p>
+      )}
+      {!disabled && <Button variant="outline" size="sm" onClick={() => onChange([...rates, { currency: "", idrPerUnit: null }])}><Plus /> Add a currency</Button>}
     </div>
   );
 }

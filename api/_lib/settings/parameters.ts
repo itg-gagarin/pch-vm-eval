@@ -21,11 +21,15 @@ export interface Parameters {
   gradeBands: Record<(typeof GRADES)[number], number | null>;
   /** Scope tests (SPEC 3.3). */
   /**
-   * poValue.currency (slice 19, A6): "idr_only" = only POs in IDR count (Release 1, SPEC Q-05);
-   * "sap_idr" = every PO counts, a PO in another currency by the IDR amount SAP gives on its lines
-   * (PO Line Total (LC)); a line without that amount is still left out and listed.
+   * poValue.currency (slice 19, A6; user decision 22 Dec 2026, Q-05): "idr_only" = only POs in IDR
+   * count (Release 1); "sap_idr" = every PO counts, a PO in another currency by the IDR amount SAP
+   * gives on its lines (PO Line Total (LC)); "own_rate" (default) = every PO counts, converted at the
+   * rates in currencyRates; a currency without a rate falls back to SAP's IDR amount (listed), and a
+   * line with neither is left out (listed).
    */
   scope: { poValue: { on: boolean; minIdr: number; currency: PoValueCurrency }; grpoLines: { on: boolean; min: number } };
+  /** IDR for 1 unit of each foreign currency, set by Purchasing (user request 22 Dec 2026). Frozen per run. */
+  currencyRates: CurrencyRate[];
   /**
    * Delivery (SPEC 3.4; Release 1.1 slice 17). Formula "Due vs actual date": which date a line is due
    * and which date it really came, per Local / Import; the points per band of days late. The last
@@ -67,12 +71,14 @@ export interface Parameters {
 
 /** Which date a line is due on (slice 17, B4). ETD falls back to the PO header's when the line has none (Q-50). */
 /** Which POs count in a supplier's PO value for the scope test (slice 19, A6). */
-export const PO_VALUE_CURRENCIES = ["idr_only", "sap_idr"] as const;
+export const PO_VALUE_CURRENCIES = ["own_rate", "sap_idr", "idr_only"] as const;
 export type PoValueCurrency = (typeof PO_VALUE_CURRENCIES)[number];
 export const PO_VALUE_CURRENCY_LABELS: Record<PoValueCurrency, string> = {
-  idr_only: "POs in IDR only (Release 1)",
+  own_rate: "All POs, converted at our rates",
   sap_idr: "All POs, at the IDR amount SAP gives",
+  idr_only: "POs in IDR only (Release 1)",
 };
+export interface CurrencyRate { currency: string; idrPerUnit: number }
 
 export const DUE_DATES = ["eta_first", "eta_latest", "etd_first", "etd_latest", "required_first", "required_latest"] as const;
 export type DueDate = (typeof DUE_DATES)[number];
@@ -90,7 +96,8 @@ export const ACTUAL_DATE_LABELS: Record<ActualDate, string> = {
 export const DEFAULT_PARAMETERS: Parameters = {
   weights: { delivery: 35, quality: 35, price: 20, responsiveness: 10 },
   gradeBands: { A: null, B: null, C: null, D: null },
-  scope: { poValue: { on: true, minIdr: 50_000_000, currency: "idr_only" }, grpoLines: { on: true, min: 10 } },
+  scope: { poValue: { on: true, minIdr: 50_000_000, currency: "own_rate" }, grpoLines: { on: true, min: 10 } },
+  currencyRates: [],
   delivery: {
     onTimeQtyPct: 95, toleranceDays: 0,
     localDue: "eta_first", importDue: "etd_first", noDueDate: "not_counted",
@@ -160,10 +167,10 @@ export function checkParameters(input: unknown): { value: Parameters; problems: 
   const scope: Parameters["scope"] = {
     poValue: {
       on: bool("scope.poValue.on", s.poValue?.on), minIdr: num("scope.poValue.minIdr", s.poValue?.minIdr, 0, 1e15),
-      // Settings saved before slice 19 have no currency choice: Release 1's rule (IDR POs only).
-      currency: s.poValue?.currency === undefined ? "idr_only"
+      // Settings saved before slice 19 have no currency choice: the default (own rates).
+      currency: s.poValue?.currency === undefined ? DEFAULT_PARAMETERS.scope.poValue.currency
         : (PO_VALUE_CURRENCIES as readonly string[]).includes(s.poValue.currency) ? s.poValue.currency
-        : (bad("scope.poValue.currency", "Choose which POs count in the PO value."), "idr_only"),
+        : (bad("scope.poValue.currency", "Choose which POs count in the PO value."), DEFAULT_PARAMETERS.scope.poValue.currency),
     },
     grpoLines: { on: bool("scope.grpoLines.on", s.grpoLines?.on), min: num("scope.grpoLines.min", s.grpoLines?.min, 0, 1e6, { int: true }) },
   };
@@ -244,7 +251,21 @@ export function checkParameters(input: unknown): { value: Parameters; problems: 
   if (wk !== null && wk !== "mon-fri" && wk !== "mon-sat") bad("calendar.workingWeek", "Choose Mon-Fri or Mon-Sat.");
   const calendar: Parameters["calendar"] = { workingWeek: wk === "mon-fri" || wk === "mon-sat" ? wk : null };
 
-  return { value: { weights, gradeBands, scope, delivery, quality, responsiveness, price, calendar }, problems };
+  // Currency rates: a 3-letter code (not IDR), each once, and IDR for 1 unit above 0.
+  const rateRows = p.currencyRates === undefined ? [] : Array.isArray(p.currencyRates) ? p.currencyRates : (bad("currencyRates", "The currency rates are not a list."), []);
+  const seen = new Set<string>();
+  const currencyRates: CurrencyRate[] = rateRows.map((r, i) => {
+    const code = typeof r?.currency === "string" ? r.currency.trim().toUpperCase() : "";
+    if (!/^[A-Z]{3}$/.test(code)) bad(`currencyRates.${i}.currency`, "Use the 3-letter currency code, for example USD.");
+    else if (code === "IDR") bad(`currencyRates.${i}.currency`, "IDR needs no rate.");
+    else if (seen.has(code)) bad(`currencyRates.${i}.currency`, `${code} is listed twice.`);
+    seen.add(code);
+    const idrPerUnit = num(`currencyRates.${i}.idrPerUnit`, r?.idrPerUnit, 0, 10_000_000);
+    if (isNum(r?.idrPerUnit) && r.idrPerUnit <= 0) bad(`currencyRates.${i}.idrPerUnit`, "The rate must be above 0.");
+    return { currency: code, idrPerUnit };
+  });
+
+  return { value: { weights, gradeBands, scope, currencyRates, delivery, quality, responsiveness, price, calendar }, problems };
 }
 
 /** What still has to be filled in before the Div. Head can approve (open owner decisions). */

@@ -322,8 +322,10 @@ async function computeScope(
   client: import("pg").PoolClient, runId: number, snapshot: Snapshot, rule: ScopeRule, start: string, end: string, by: string,
 ) {
   const scored = new Map(snapshot.vendorGroups.map((g) => [g.code, g.score]));
+  // Runs frozen before slice 19 have no currency choice: they kept Release 1's rule (IDR only).
   const currency = snapshot.parameters.scope.poValue.currency ?? "idr_only";
-  const activity = await loadActivity(client, start, end, currency);
+  const rates = snapshot.parameters.currencyRates ?? [];
+  const activity = await loadActivity(client, start, end, currency, rates);
   const decided = activity.map((a) => ({ a, d: decideScope(a, snapshot.parameters.scope, scored.get(a.groupCode) ?? true) }));
   if (decided.length) {
     // One insert for every supplier (about 600 a period).
@@ -339,14 +341,12 @@ async function computeScope(
       ],
     );
   }
-  const nonIdr = await loadNonIdrPos(client, start, end, currency);
+  const nonIdr = await loadNonIdrPos(client, start, end, currency, rates);
   for (const po of nonIdr) {
     await client.query(
       `insert into data_issue (score_run_id, issue_type, entity_table, entity_id, message, created_by, updated_by)
-       values ($1, 'currency_not_converted', 'purchase_order', $2, $3, $4, $4)`,
-      [runId, po.id, currency === "sap_idr"
-        ? `PO ${po.poNo} (${po.vendorCode}) is in ${po.currency} and has lines without an IDR amount from SAP: those lines are left out of the PO value.`
-        : `PO ${po.poNo} (${po.vendorCode}) is in ${po.currency}: left out of the PO value (Settings, Scope: POs in IDR only; SPEC Q-05).`, by],
+       values ($1, 'currency_not_converted', 'purchase_order', $2, $3, $4, $4)`, // entity_id null = a summary per currency
+      [runId, po.id, po.message, by],
     );
   }
   return {
@@ -399,7 +399,7 @@ async function supplierRows(runId: number, groups: Map<string, GroupSwitch>, sup
 /** The parts of a run's approved settings the screens show: scope tests, rules, grade bands for colouring. */
 function runSettings(snapshot: Snapshot) {
   return {
-    approvedBy: snapshot.approvedBy, approvedAt: snapshot.approvedAt, scope: snapshot.parameters.scope,
+    approvedBy: snapshot.approvedBy, approvedAt: snapshot.approvedAt, scope: snapshot.parameters.scope, currencyRates: snapshot.parameters.currencyRates ?? [],
     delivery: snapshot.parameters.delivery, price: snapshot.parameters.price, quality: snapshot.parameters.quality,
     responsiveness: snapshot.parameters.responsiveness, gradeBands: snapshot.parameters.gradeBands, weights: snapshot.parameters.weights,
     priceFormula: snapshot.variants.price ?? null, deliveryFormula: snapshot.variants.delivery ?? null,

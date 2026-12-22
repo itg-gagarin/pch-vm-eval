@@ -933,7 +933,12 @@ function CoverageLine({ period, c }: { period: PeriodItem; c: Coverage }) {
  */
 function ScopeToggle({ detail, why, busy, onPick }: { detail: RunDetail; why: string; busy: Rule | null; onPick: (r: Rule) => void }) {
   const s = detail.run.settings.scope;
-  const tests = [s.poValue.on && `PO value ≥ ${rp(s.poValue.minIdr)}`, s.grpoLines.on && `receipt lines ≥ ${s.grpoLines.min}`].filter(Boolean);
+  // Which POs made the PO value (22 Dec 2026): IDR only, SAP's IDR amount, or our rates frozen in the run.
+  const rates = detail.run.settings.currencyRates ?? [];
+  const basis = !s.poValue.currency || s.poValue.currency === "idr_only" ? "POs in IDR only"
+    : s.poValue.currency === "sap_idr" ? "all POs at SAP's IDR amount"
+    : `all POs, ${rates.length ? rates.map((r) => `${r.currency} at ${rp(r.idrPerUnit)}`).join(", ") : "no rate set"}; other currencies at SAP's IDR amount`;
+  const tests = [s.poValue.on && `PO value ≥ ${rp(s.poValue.minIdr)} (${basis})`, s.grpoLines.on && `receipt lines ≥ ${s.grpoLines.min}`].filter(Boolean);
   return (
     <div className="inline-flex rounded-lg border bg-muted p-0.5" role="group" aria-label="Scope rule">
       {(["AND", "OR"] as const).map((r) => {

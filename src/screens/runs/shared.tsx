@@ -11,7 +11,8 @@ export type RunStatus = "draft" | "submitted" | "locked";
 
 export interface RunSettings {
   approvedBy: string | null; approvedAt: string | null;
-  scope: { poValue: { on: boolean; minIdr: number }; grpoLines: { on: boolean; min: number } };
+  scope: { poValue: { on: boolean; minIdr: number; currency?: string }; grpoLines: { on: boolean; min: number } };
+  currencyRates?: { currency: string; idrPerUnit: number }[];
   delivery: Parameters["delivery"];
   price: Parameters["price"];
   quality: Parameters["quality"];

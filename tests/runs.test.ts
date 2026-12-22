@@ -259,7 +259,7 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     await purchase("VD", "PO-D4", "2027-05-04", 7_000, 0, "2027-05-04", "CNY"); // no IDR amount: left out
     const general = (await (await settingsGet(req("/api/settings", { cookie: evaluator }))).json()).general;
     const p = general.parameters;
-    expect(p.scope.poValue.currency).toBe("idr_only"); // Release 1 rule stays the default
+    expect(p.scope.poValue.currency).toBe("own_rate"); // default since 22 Dec 2026 (user decision, Q-05)
     p.scope.poValue.minIdr = 50_000_000;
     p.scope.poValue.currency = "sap_idr";
     expect((await setAction({ action: "saveParameters", parameters: p })).status).toBe(200);
@@ -272,5 +272,47 @@ describe.skipIf(!TEST_DATABASE_URL)("runs and scope (/api/runs)", () => {
     expect(issues.map((i: { message: string }) => i.message)).toEqual([expect.stringMatching(/PO-D4 \(VD\) is in CNY and has lines without an IDR amount/)]);
     // The earlier run keeps Release 1's rule (frozen settings).
     expect((await (await detail(runId)).json()).suppliers.find((s: { vendorCode: string }) => s.vendorCode === "VD").poValue).toBe(10_000_000);
+  });
+
+  it("22 Dec 2026 (Q-05): \"converted at our rates\" uses the rate set per currency; without one, SAP's IDR amount (listed); amounts already in IDR are not converted twice", async () => {
+    const p = (await (await settingsGet(req("/api/settings", { cookie: evaluator }))).json()).general.parameters;
+    p.scope.poValue.currency = "own_rate";
+    // Bad rates are refused with the row named.
+    for (const bad of [[{ currency: "IDR", idrPerUnit: 1 }], [{ currency: "USD", idrPerUnit: 2 }, { currency: "usd", idrPerUnit: 3 }], [{ currency: "USD", idrPerUnit: 0 }], [{ currency: "DOLLAR", idrPerUnit: 1 }]]) {
+      const r = await setAction({ action: "saveParameters", parameters: { ...p, currencyRates: bad } });
+      expect(r.status, JSON.stringify(bad)).toBe(422);
+      expect(JSON.stringify(r.body)).toMatch(/currencyRates\./);
+    }
+    const vd = (d: { suppliers: { vendorCode: string; poValue: number }[] }) => d.suppliers.find((s) => s.vendorCode === "VD")!.poValue;
+    const issues = (d: { issues: { type: string; message: string }[] }) => d.issues.filter((i) => i.type === "currency_not_converted").map((i) => i.message);
+    // Made-up rates. PO-D2: 99,000,000 USD, SAP gives Rp 1.5 bn; at 15 it counts Rp 1,485,000,000 (close to SAP: not listed).
+    // PO-D4: 7,000 CNY, no CNY rate and no SAP amount: left out and listed.
+    expect((await setAction({ action: "saveParameters", parameters: { ...p, currencyRates: [{ currency: "usd", idrPerUnit: 15 }] } })).status).toBe(200);
+    const saved = (await (await settingsGet(req("/api/settings", { cookie: evaluator }))).json());
+    expect(saved.general.parameters.currencyRates).toEqual([{ currency: "USD", idrPerUnit: 15 }]);
+    expect(saved.currenciesInUse.map((c: { currency: string }) => c.currency).sort()).toEqual(["CNY", "USD"]);
+    const d1 = await (await detail((await post({ action: "create", periodId })).body.runId)).json();
+    expect(vd(d1)).toBe(10_000_000 + 1_485_000_000);
+    expect(d1.run.settings.currencyRates).toEqual([{ currency: "USD", idrPerUnit: 15 }]);
+    expect(issues(d1)).toEqual([expect.stringMatching(/PO-D4 \(VD\) is in CNY, which has no rate in Settings and no IDR amount from SAP: left out/)]);
+    // CNY with SAP's IDR amount but no rate: SAP's amount is used, and listed.
+    await sql(`update po_line set line_total_idr = 30000000 where purchase_order_id = (select id from purchase_order where po_no = 'PO-D4')`);
+    const d2 = await (await detail((await post({ action: "create", periodId })).body.runId)).json();
+    expect(vd(d2)).toBe(10_000_000 + 1_485_000_000 + 30_000_000);
+    expect(issues(d2)).toEqual([expect.stringMatching(/PO-D4 .*no rate in Settings: SAP's IDR amount is used/)]);
+    // A USD PO whose amount is already in IDR (equal to SAP's): counted as sent, not × 15; summed up once.
+    await purchase("VD", "PO-D5", "2027-05-05", 50_000_000, 0, "2027-05-05", "USD");
+    await sql(`update po_line set line_total_idr = line_total where purchase_order_id = (select id from purchase_order where po_no = 'PO-D5')`);
+    // With a CNY rate our rate wins over SAP's amount (7,000 × 4,000 = 28 M, close to SAP's 30 M: not listed).
+    expect((await setAction({ action: "saveParameters", parameters: { ...p, currencyRates: [{ currency: "USD", idrPerUnit: 15 }, { currency: "CNY", idrPerUnit: 4000 }] } })).status).toBe(200);
+    const d3 = await (await detail((await post({ action: "create", periodId })).body.runId)).json();
+    expect(vd(d3)).toBe(10_000_000 + 1_485_000_000 + 28_000_000 + 50_000_000);
+    expect(issues(d3)).toEqual([expect.stringMatching(/^1 PO in USD came with amounts already in IDR .* our USD rate is not applied/)]);
+    // A rate far from SAP's own conversion is listed (USD at 2: Rp 198 M against SAP's Rp 1.5 bn).
+    expect((await setAction({ action: "saveParameters", parameters: { ...p, currencyRates: [{ currency: "USD", idrPerUnit: 2 }, { currency: "CNY", idrPerUnit: 4000 }] } })).status).toBe(200);
+    const d4 = await (await detail((await post({ action: "create", periodId })).body.runId)).json();
+    expect(issues(d4)).toContainEqual(expect.stringMatching(/PO-D2 \(VD\) is in USD: at our rate \(Rp 2\) it counts Rp 198\.000\.000, SAP gives Rp 1\.500\.000\.000/));
+    // The earlier runs keep their rates.
+    expect(vd(await (await detail(d1.run.id)).json())).toBe(1_495_000_000);
   });
 });

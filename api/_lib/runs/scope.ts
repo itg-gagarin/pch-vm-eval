@@ -8,7 +8,7 @@
 //   * With one test switched off, AND and OR give the same result (only the other test counts).
 //   * Score off for the vendor group: out of scope under both rules, with that reason.
 import type pg from "pg";
-import type { Parameters, PoValueCurrency } from "../settings/parameters.js";
+import type { CurrencyRate, Parameters, PoValueCurrency } from "../settings/parameters.js";
 
 export type ScopeRule = "AND" | "OR";
 
@@ -55,17 +55,31 @@ export function decideScope(row: Pick<ActivityRow, "poValue" | "grpoLines" | "gr
   };
 }
 
+/** A foreign-currency line whose amount is already in IDR: it equals the IDR amount SAP gives. */
+const ALREADY_IDR = "(l.line_total_idr is not null and l.line_total = l.line_total_idr)";
+
 /** PO value and receipt lines per supplier in the period. One query, grouped in the database. */
-export async function loadActivity(db: pg.ClientBase, start: string, end: string, currency: PoValueCurrency = "idr_only"): Promise<ActivityRow[]> {
+export async function loadActivity(
+  db: pg.ClientBase, start: string, end: string, currency: PoValueCurrency = "idr_only", rates: CurrencyRate[] = [],
+): Promise<ActivityRow[]> {
   // "sap_idr" (slice 19, A6): a PO in another currency counts by the IDR amount SAP gives per line.
-  const value = currency === "sap_idr"
-    ? "coalesce(sum(case when o.currency = 'IDR' then l.line_total else l.line_total_idr end), 0)"
-    : "coalesce(sum(l.line_total) filter (where o.currency = 'IDR'), 0)";
+  // "own_rate" (22 Dec 2026): by our rate for its currency, else by SAP's IDR amount. A line whose
+  // amount equals SAP's IDR amount is already in IDR (the SAP export of 22 Dec 2026 sends "Line Total"
+  // in IDR for every PO), so it is not converted a second time.
+  const value = currency === "own_rate"
+    ? `coalesce(sum(case when upper(o.currency) = 'IDR' then l.line_total
+                         when ${ALREADY_IDR} then l.line_total
+                         when r.rate is not null then l.line_total * r.rate
+                         else l.line_total_idr end), 0)`
+    : currency === "sap_idr"
+      ? "coalesce(sum(case when upper(o.currency) = 'IDR' then l.line_total else l.line_total_idr end), 0)"
+      : "coalesce(sum(l.line_total) filter (where upper(o.currency) = 'IDR'), 0)";
   const r = await db.query(
     `with po as (
        select o.supplier_id, ${value} as value
          from purchase_order o
          join po_line l on l.purchase_order_id = o.id and l.deleted_at is null
+         left join unnest($3::text[], $4::numeric[]) as r(cur, rate) on r.cur = upper(o.currency)
         where o.deleted_at is null and o.doc_status <> 'Cancelled' and o.po_date between $1 and $2
         group by o.supplier_id
      ), gr as (
@@ -83,7 +97,7 @@ export async function loadActivity(db: pg.ClientBase, start: string, end: string
        left join gr on gr.supplier_id = s.id
       where s.deleted_at is null and (po.supplier_id is not null or gr.supplier_id is not null)
       order by s.vendor_code`,
-    [start, end],
+    [start, end, rates.map((x) => x.currency), rates.map((x) => x.idrPerUnit)],
   );
   return r.rows.map((x) => ({
     supplierId: Number(x.id), vendorCode: x.vendor_code, name: x.name, groupCode: x.group_code, groupName: x.group_name,
@@ -92,22 +106,62 @@ export async function loadActivity(db: pg.ClientBase, start: string, end: string
 }
 
 /**
- * POs in the period in another currency: left out of the PO value (Q-05). With "sap_idr" only those
- * with a line that has no IDR amount from SAP (that line is left out).
+ * POs in the period in another currency that are not fully converted, with the message for the run's
+ * data issues (Q-05): with "idr_only" every one (left out); with "sap_idr" those with a line without
+ * SAP's IDR amount; with "own_rate" those whose currency has no rate (SAP's IDR amount used, or left
+ * out where SAP gives none).
  */
-export async function loadNonIdrPos(db: pg.ClientBase, start: string, end: string, currency: PoValueCurrency = "idr_only") {
+export async function loadNonIdrPos(
+  db: pg.ClientBase, start: string, end: string, currency: PoValueCurrency = "idr_only", rates: CurrencyRate[] = [],
+) {
   const r = await db.query(
-    `select o.id, o.po_no, o.currency, s.vendor_code, sum(l.line_total)::float8 as value
+    `select o.id, o.po_no, upper(o.currency) as currency, s.vendor_code, sum(l.line_total)::float8 as value,
+            bool_or(l.line_total_idr is null) as missing_idr, bool_and(l.line_total_idr is null) as no_idr,
+            bool_and(${ALREADY_IDR}) as already_idr, bool_or(${ALREADY_IDR}) as some_already_idr,
+            sum(l.line_total) filter (where l.line_total_idr is not null and not ${ALREADY_IDR})::float8 as foreign_with_idr,
+            sum(l.line_total_idr) filter (where l.line_total_idr is not null and not ${ALREADY_IDR})::float8 as sap_idr_of_foreign
        from purchase_order o
        join supplier s on s.id = o.supplier_id
        join po_line l on l.purchase_order_id = o.id and l.deleted_at is null
-      where o.deleted_at is null and o.doc_status <> 'Cancelled' and o.po_date between $1 and $2 and o.currency <> 'IDR'
+      where o.deleted_at is null and o.doc_status <> 'Cancelled' and o.po_date between $1 and $2 and upper(o.currency) <> 'IDR'
       group by o.id, o.po_no, o.currency, s.vendor_code
-      ${currency === "sap_idr" ? "having bool_or(l.line_total_idr is null)" : ""}
       order by o.po_no`,
     [start, end],
   );
-  return r.rows.map((x) => ({ id: Number(x.id), poNo: x.po_no as string, currency: x.currency as string, vendorCode: x.vendor_code as string, value: Number(x.value) }));
+  const rate = new Map(rates.map((x) => [x.currency, x.idrPerUnit]));
+  const out: { id: number | null; poNo: string; currency: string; vendorCode: string; value: number; message: string }[] = [];
+  const alreadyIdr = new Map<string, number>();
+  for (const x of r.rows) {
+    const po = `PO ${x.po_no} (${x.vendor_code}) is in ${x.currency}`;
+    let message: string | null = null;
+    if (currency === "idr_only") message = `${po}: left out of the PO value (Settings, Scope: POs in IDR only; SPEC Q-05).`;
+    else if (currency === "sap_idr") message = x.missing_idr ? `${po} and has lines without an IDR amount from SAP: those lines are left out of the PO value.` : null;
+    else {
+      if (x.some_already_idr) alreadyIdr.set(x.currency, (alreadyIdr.get(x.currency) ?? 0) + 1);
+      const ours = rate.get(x.currency);
+      if (x.already_idr) message = null; // counted in IDR as sent; summed up once per currency below
+      else if (ours === undefined) {
+        message = x.no_idr ? `${po}, which has no rate in Settings and no IDR amount from SAP: left out of the PO value. Add a ${x.currency} rate in Settings, Scope.`
+          : x.missing_idr ? `${po}, which has no rate in Settings: SAP's IDR amount is used where SAP gives one, the other lines are left out. Add a ${x.currency} rate in Settings, Scope.`
+          : `${po}, which has no rate in Settings: SAP's IDR amount is used. Add a ${x.currency} rate in Settings, Scope.`;
+      } else if (x.foreign_with_idr && x.sap_idr_of_foreign) {
+        // Our rate against SAP's own conversion: listed when they differ by more than a quarter.
+        const oursIdr = x.foreign_with_idr * ours;
+        const ratio = oursIdr / x.sap_idr_of_foreign;
+        if (ratio > 1.25 || ratio < 0.8) {
+          message = `${po}: at our rate (Rp ${ours.toLocaleString("id-ID")}) it counts Rp ${Math.round(oursIdr).toLocaleString("id-ID")}, SAP gives Rp ${Math.round(x.sap_idr_of_foreign).toLocaleString("id-ID")}. Check the ${x.currency} rate in Settings, Scope.`;
+        }
+      }
+    }
+    if (message) out.push({ id: Number(x.id), poNo: x.po_no, currency: x.currency, vendorCode: x.vendor_code, value: Number(x.value), message });
+  }
+  for (const [cur, n] of alreadyIdr) {
+    out.push({
+      id: null, poNo: "", currency: cur, vendorCode: "", value: 0,
+      message: `${n} PO${n === 1 ? "" : "s"} in ${cur} came with amounts already in IDR (the same as SAP's IDR amount), so they count as sent and our ${cur} rate is not applied. To convert at our rate, the feed must send the amount in ${cur} (in SAP B1 usually "Total (FC)"; this needs checking with the feed owner).`,
+    });
+  }
+  return out;
 }
 
 export interface ScopeSide {

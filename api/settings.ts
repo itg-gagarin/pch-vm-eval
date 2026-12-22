@@ -40,6 +40,12 @@ export const GET = handle(async (request) => {
   const variants = (await db.query(
     `select id, code, metric, name, description from formula_variant where active and deleted_at is null order by metric, id`,
   )).rows;
+  // Currencies of the loaded POs other than IDR, so the rate table can say which still need a rate.
+  const currencies = (await db.query(
+    `select upper(o.currency) as currency, count(distinct o.id)::int as pos, max(o.po_date)::text as latest_po
+       from purchase_order o where o.deleted_at is null and o.doc_status <> 'Cancelled' and upper(o.currency) <> 'IDR'
+      group by 1 order by 2 desc`,
+  )).rows;
   return json({
     general: await loadSet(db, general),
     periods: periods.map((p) => ({
@@ -50,6 +56,7 @@ export const GET = handle(async (request) => {
       })),
     })),
     variants: variants.map((v) => ({ id: Number(v.id), code: v.code, metric: v.metric, name: v.name, description: v.description })),
+    currenciesInUse: currencies.map((c) => ({ currency: c.currency, pos: c.pos, latestPo: c.latest_po })),
   });
 });
 
