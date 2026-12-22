@@ -10,6 +10,7 @@ import { HttpError } from "../http.js";
 import { TEMPLATES, type DataType } from "../uploads/templates.js";
 import type { SourceRow } from "./fetch.js";
 import { isPersonalField } from "../uploads/raw.js";
+import { KEYS } from "../uploads/validate.js";
 
 export type ColumnSource = { field: string } | { fixed: string };
 export type Mapping = Record<string, ColumnSource>;
@@ -66,6 +67,8 @@ export function toCsv(type: DataType, fields: string[], rows: SourceRow[], mappi
   const missingFields = [...new Set(columns.map((c) => mapping[c.name]).flatMap((s) => ("field" in s && !known.has(s.field) ? [s.field] : [])))];
   const lines: string[] = [];
   const sourceRows: SourceRow[][] = [];
+  // Key columns mapped to a feed field (a fixed value never makes a key empty).
+  const keyIndex = columns.flatMap((c, i) => (KEYS[type].includes(c.name) && "field" in mapping[c.name] ? [i] : []));
   const seen = new Map<string, number>();
   let repeatsMerged = 0, emptySkipped = 0;
   for (const r of rows) {
@@ -75,6 +78,9 @@ export function toCsv(type: DataType, fields: string[], rows: SourceRow[], mappi
       return c.kind === "date" ? cleanDate(v) : v;
     });
     if (values.every((v, i) => v.trim() === "" || "fixed" in mapping[columns[i].name])) { emptySkipped++; continue; }
+    // A flat export repeats each PO line with its MRReg and GRPO columns empty when nothing arrived
+    // yet: a record with every key column empty is not a row of this kind, so it is skipped, not an error.
+    if (keyIndex.length > 0 && keyIndex.every((i) => values[i].trim() === "")) { emptySkipped++; continue; }
     const line = values.map(quote).join(",");
     const at = seen.get(line);
     if (at !== undefined) { repeatsMerged++; sourceRows[at].push(r); continue; }

@@ -13,6 +13,8 @@ Write each entry in plain words, describing what users will notice.
 - The Dashboard, the PCH report and Runs and review now open **the same run**: the period's final run, or its newest draft if none is final (marked "draft: not final yet").
 - A period that has no run yet says so, shows how many POs, MRReg lines, receipts and NCFs are loaded for its dates, and offers a Run button.
 - The "How this dashboard works" box is closed until you open it.
+- New **Evaluation data** tab in Master data: one row per PO line with every date the scores use (required date, ETA or ETD, arrival in MRReg, departure in Spreadsheet P1, GRPO), first and latest, the quantities ordered, registered and received, and the data problems found (for example "No ETA (Local)" or "Received, no ATD (Import)"). Click a problem to see only those lines, open **problems per supplier**, filter by vendor group, Local / Import, PO date or line status, and **download** everything to Excel.
+- Data sources: a row of a flat SAP export whose MRReg or GRPO columns are all empty (nothing arrived yet) is now skipped instead of reported as an error. Data sources may now send up to 24 MB per kind (a full year of PO lines is about 7 MB); files uploaded by hand stay at 4 MB.
 - The preview of a data source lists the fields that no column uses (kept only in the original record) and the personal-data fields that are not kept at all.
 
 ## Showcase update, 15 Dec 2026 (not a release: not yet reviewed)

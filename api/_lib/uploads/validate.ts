@@ -237,7 +237,7 @@ function checkRowRules(type: DataType, row: Row, errors: RowError[]): void {
 }
 
 /** The fields that identify a row; the same key twice in one file is an error on every copy. */
-const KEYS: Record<DataType, string[]> = {
+export const KEYS: Record<DataType, string[]> = {
   supplier: ["vendor_code"],
   item: ["item_code"],
   po: ["po_no", "line_no"],

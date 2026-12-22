@@ -20,7 +20,7 @@ import { requirePermission, type CurrentUser } from "./_lib/auth.js";
 import { inTransaction, writeAudit } from "./_lib/audit.js";
 import { getPool } from "./_lib/db.js";
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
-import { MAX_FILE_CHARS, TEMPLATES, isDataType, type DataType } from "./_lib/uploads/templates.js";
+import { MAX_FILE_CHARS, MAX_SOURCE_CHARS, TEMPLATES, isDataType, type DataType } from "./_lib/uploads/templates.js";
 import { checkFile, type CheckResult, type RowError } from "./_lib/uploads/validate.js";
 import { saveRows, type TableCounts } from "./_lib/uploads/save.js";
 import type { NumberFormat } from "./_lib/uploads/parse.js";
@@ -345,8 +345,8 @@ async function mappedFile(sourceId: unknown, dataType: DataType, mappingFrom: "b
   }
   await recordFetch(source.id, `${got.httpStatus} OK, ${got.rows.length.toLocaleString("en")} records`);
   const mapped = toCsv(dataType, got.fields, got.rows, mapping, source.numberFormat);
-  if (mapped.content.length > MAX_FILE_CHARS) {
-    throw new HttpError(413, `The mapped ${TEMPLATES[dataType].label} come to more than 4 MB. Ask for a smaller feed (for example one month at a time).`);
+  if (mapped.content.length > MAX_SOURCE_CHARS) {
+    throw new HttpError(413, `The mapped ${TEMPLATES[dataType].label} come to more than 24 MB. Ask for a smaller feed (for example one year at a time).`);
   }
   const file: FileInput = {
     dataType, fileName: `${source.name} · ${TEMPLATES[dataType].label}`.slice(0, 200), content: mapped.content,
@@ -412,9 +412,9 @@ async function fetchOnce(source: { id: number; url: string; headerName: string |
 /** One kind of data from a fetched feed, checked as a file would be (inside the caller's transaction). */
 async function checkKind(db: pg.ClientBase, source: { mapping: Partial<Record<DataType, Mapping>>; numberFormat: "en" | "id" }, got: Fetched, t: DataType) {
   const mapped = toCsv(t, got.fields, got.rows, source.mapping[t]!, source.numberFormat);
-  const tooBig = mapped.content.length > MAX_FILE_CHARS;
+  const tooBig = mapped.content.length > MAX_SOURCE_CHARS;
   const check = await checkFile(db, t, tooBig ? "" : mapped.content, source.numberFormat, mapped.sourceRows);
-  if (tooBig) check.errors.unshift({ rowNo: 1, column: null, message: "The mapped data is larger than 4 MB; ask for a smaller feed (for example one month at a time)." });
+  if (tooBig) check.errors.unshift({ rowNo: 1, column: null, message: "The mapped data is larger than 24 MB; ask for a smaller feed (for example one year at a time)." });
   const failed = check.missingColumns.length > 0 || check.rows.length === 0;
   return { mapped, check, failed };
 }

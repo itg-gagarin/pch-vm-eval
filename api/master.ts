@@ -1,6 +1,6 @@
 // /api/master (F-01 follow-up; user request 15 Dec 2026): read-only master data screens.
 //
-// GET ?type=suppliers|items|groups|po|mrreg|grpo|p1|lead_times|holidays&q=&group=&filters=&offset=&limit=
+// GET ?type=suppliers|items|groups|po|mrreg|grpo|p1|evaluation|lead_times|holidays (evaluation: also &summary=suppliers, &export=1)&q=&group=&filters=&offset=&limit=
 //      one page of a list, newest or by code, with a search over codes and names.
 //      filters (16 Dec 2026): JSON {"<name>": {"in": ["a","b"]} | {"min": "...", "max": "..."}}, names
 //      from the list's own filter set below (any other name is refused, so nothing reaches the SQL
@@ -22,7 +22,11 @@ import { canSeeRun, type RunStatus } from "./_lib/permissions.js";
 const MAX_LIMIT = 200;
 
 /** A filter a list offers: a fixed SQL expression, picked from (values) or bounded (range). */
-interface FilterDef { label: string; expr: string; kind: "values" | "range"; type?: "date" | "number" }
+interface FilterDef {
+  label: string; expr: string; kind: "values" | "range"; type?: "date" | "number";
+  /** expr is a text[]: a row matches when it holds any picked value; "(empty)" = an empty list. */
+  array?: true;
+}
 
 interface ListDef {
   /** select ... from ... where <filters>: $1 = search pattern or null, $2 = group code or null. */
@@ -32,7 +36,12 @@ interface ListDef {
   group?: string;
   order: string;
   filters?: Record<string, FilterDef>;
+  /** Columns for the Excel download (export=1), when the list offers one; pages of up to EXPORT_LIMIT. */
+  exportSelect?: string;
 }
+
+// 2,000 evaluation lines come to about 2.2 MB of JSON; Vercel stops a response at 4.5 MB.
+const EXPORT_LIMIT = 2000;
 
 const EMPTY = "(empty)";
 const GROUP: FilterDef = { label: "Vendor group", expr: "g.name", kind: "values" };
@@ -101,6 +110,46 @@ const LISTS: Record<string, ListDef> = {
       open: { label: "Open", expr: "case when m.open_qty_reg is null then 'Not given' when m.open_qty_reg > 0 then 'Still open' else 'Fully received' end", kind: "values" },
       itemGroup: { label: "Item group", expr: "i.item_group", kind: "values" },
     },
+  },
+  // Evaluation line (slice 16, B1-B6): one row per PO line with all its dates, totals and problems.
+  evaluation: {
+    select: `e.po_line_id as id, e.po_no, e.line_no, to_char(e.po_date, 'YYYY-MM-DD') as po_date, e.supplier_id, e.vendor_code, e.supplier_name as name,
+             e.group_name, e.local_import, e.item_code, e.item_name, e.ordered_qty::float8 as ordered_qty, e.uom,
+             e.arrived_qty::float8 as arrived_qty, e.received_qty::float8 as received_qty, e.returned_qty::float8 as returned_qty,
+             to_char(e.required_date_first, 'YYYY-MM-DD') as required_date_first, to_char(e.required_date, 'YYYY-MM-DD') as required_date,
+             to_char(e.eta_first, 'YYYY-MM-DD') as eta_first, to_char(e.eta, 'YYYY-MM-DD') as eta,
+             to_char(e.etd_first, 'YYYY-MM-DD') as etd_first, to_char(e.etd, 'YYYY-MM-DD') as etd, e.etd_from_header,
+             to_char(e.arrival_first, 'YYYY-MM-DD') as arrival_first, to_char(e.arrival_last, 'YYYY-MM-DD') as arrival_last, e.arrivals,
+             to_char(e.atd_first, 'YYYY-MM-DD') as atd_first, to_char(e.atd_last, 'YYYY-MM-DD') as atd_last,
+             to_char(e.receipt_first, 'YYYY-MM-DD') as receipt_first, to_char(e.receipt_last, 'YYYY-MM-DD') as receipt_last, e.receipts,
+             e.arrival_detail, e.receipt_detail, e.departure_detail, e.dq_flags`,
+    from: `evaluation_line e where true`,
+    search: "(e.po_no ilike $1 or e.vendor_code ilike $1 or e.supplier_name ilike $1 or e.item_code ilike $1 or e.item_name ilike $1 or e.pr_no ilike $1)",
+    group: "e.group_code = $2",
+    order: "e.po_date desc, e.po_no desc, e.line_no",
+    filters: {
+      group: { label: "Vendor group", expr: "e.group_name", kind: "values" },
+      localImport: { label: "Local / Import", expr: "e.local_import", kind: "values" },
+      poDate: { label: "PO date", expr: "e.po_date", kind: "range", type: "date" },
+      flag: { label: "Data problem", expr: "e.dq_flags", kind: "values", array: true },
+      status: { label: "PO line status", expr: "e.line_status", kind: "values" },
+    },
+    exportSelect: `e.po_no as "PO No.", e.line_no as "PO Line", to_char(e.po_date, 'YYYY-MM-DD') as "PO Date", e.doc_status as "PO Status", e.line_status as "Line Status",
+             e.vendor_code as "Vendor Code", e.supplier_name as "Vendor Name", e.group_name as "Vendor Group", e.local_import as "Local / Import",
+             e.item_code as "Item No.", e.item_name as "Item Name", e.ordered_qty::float8 as "Ordered Qty", e.uom as "UoM",
+             e.line_total::float8 as "Line Total", e.currency as "Currency", e.line_total_idr::float8 as "Line Total (IDR, SAP)",
+             e.pr_no as "PR No.", to_char(e.pr_date, 'YYYY-MM-DD') as "PR Date", to_char(e.pr_required_date, 'YYYY-MM-DD') as "PR Required Date",
+             to_char(e.required_date_first, 'YYYY-MM-DD') as "Required Date (first)", to_char(e.required_date, 'YYYY-MM-DD') as "Required Date (latest)",
+             to_char(e.etd_first, 'YYYY-MM-DD') as "ETD (first)", to_char(e.etd, 'YYYY-MM-DD') as "ETD (latest)", e.etd_from_header as "ETD from PO header",
+             to_char(e.eta_first, 'YYYY-MM-DD') as "ETA (first)", to_char(e.eta, 'YYYY-MM-DD') as "ETA (latest)",
+             to_char(e.arrival_first, 'YYYY-MM-DD') as "ATA / MRReg (first)", to_char(e.arrival_last, 'YYYY-MM-DD') as "ATA / MRReg (last)",
+             e.arrivals as "MRReg lines", e.arrived_qty::float8 as "Registered Qty",
+             to_char(e.atd_first, 'YYYY-MM-DD') as "ATD / P1 (first)", to_char(e.atd_last, 'YYYY-MM-DD') as "ATD / P1 (last)",
+             to_char(e.receipt_first, 'YYYY-MM-DD') as "GRPO (first)", to_char(e.receipt_last, 'YYYY-MM-DD') as "GRPO (last)",
+             e.receipts as "GRPO lines", e.received_qty::float8 as "Received Qty", e.returned_qty::float8 as "Returned Qty",
+             array_to_string(e.dq_flags, '; ') as "Data problems",
+             (select string_agg((x->>'mrreg') || ' ' || coalesce(x->>'date', '') || ' qty ' || ((x->>'qty')::numeric)::float8, '; ') from jsonb_array_elements(e.arrival_detail) x) as "MRReg deliveries",
+             (select string_agg((x->>'grpo') || ' ' || (x->>'date') || ' qty ' || ((x->>'qty')::numeric)::float8, '; ') from jsonb_array_elements(e.receipt_detail) x) as "GRPO deliveries"`,
   },
   // Spreadsheet P1 (slice 15): the PO may not be loaded yet, so the supplier and group can be empty.
   p1: {
@@ -209,10 +258,12 @@ export const GET = handle(async (request) => {
 
   const def = LISTS[type];
   if (!def) throw new HttpError(400, `Choose a list: ${Object.keys(LISTS).join(", ")}.`);
+  const exporting = url.searchParams.get("export") === "1";
+  if (exporting && !def.exportSelect) throw new HttpError(400, "This list has no download.");
   const q = (url.searchParams.get("q") ?? "").trim();
   const group = (url.searchParams.get("group") ?? "").trim();
   const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0) || 0);
-  const limit = Math.min(MAX_LIMIT, Math.max(1, Number(url.searchParams.get("limit") ?? 50) || 50));
+  const limit = Math.min(exporting ? EXPORT_LIMIT : MAX_LIMIT, Math.max(1, Number(url.searchParams.get("limit") ?? 50) || 50));
   const facet = url.searchParams.get("facet");
   const args: unknown[] = [q ? `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%` : null, group || null];
   const conditions = [q ? def.search : null, group && def.group ? def.group : null];
@@ -226,9 +277,32 @@ export const GET = handle(async (request) => {
   // Unused $1 / $2 still need a type, so they are named in a no-op condition.
   const typed = " and ($1::text is null or true) and ($2::text is null or true)";
 
+  // Evaluation data (B5): lines with a data problem per supplier, and per problem, for the same filters.
+  if (type === "evaluation" && url.searchParams.get("summary") === "suppliers") {
+    const [bySupplier, byFlag] = await Promise.all([
+      db.query(`select e.supplier_id, e.vendor_code, e.supplier_name as name, e.group_name, count(*)::int as lines,
+                       count(*) filter (where cardinality(e.dq_flags) > 0)::int as with_problem
+                  from ${def.from}${where}${typed} group by e.supplier_id, e.vendor_code, e.supplier_name, e.group_name
+                 order by with_problem desc, lines desc limit 100`, args),
+      db.query(`select f as flag, count(*)::int as n from (select unnest(e.dq_flags) as f from ${def.from}${where}${typed}) t group by f order by n desc`, args),
+    ]);
+    return json({ suppliers: bySupplier.rows.map(camel), flags: byFlag.rows });
+  }
+
+  if (exporting) {
+    const r = await db.query(`select ${def.exportSelect} from ${def.from}${where}${typed} order by ${def.order} limit ${limit} offset ${offset}`, args);
+    return json({ type, rows: r.rows, offset, limit });
+  }
+
   if (facet !== null) {
     const f = def.filters?.[facet];
     if (!f || f.kind !== "values") throw new HttpError(400, `This list has no "${facet}" filter to list values for.`);
+    if (f.array) {
+      const values = await db.query(
+        `select v, count(*)::int as n from (select unnest(case when cardinality(${f.expr}) = 0 then array['${EMPTY}'] else ${f.expr} end) as v
+                from ${def.from}${where}${typed}) t group by v order by n desc limit 200`, args);
+      return json({ type, facet, values: values.rows.map((r) => [r.v, r.n]) });
+    }
     const values = await db.query(
       `select coalesce((${f.expr})::text, '${EMPTY}') as v, count(*)::int as n from ${def.from}${where}${typed} group by 1 order by 1 limit 200`, args);
     return json({ type, facet, values: values.rows.map((r) => [r.v, r.n]) });
@@ -241,6 +315,7 @@ export const GET = handle(async (request) => {
   return json({
     type, rows: rows.rows.map(camel), total: total.rows[0].n, offset, limit,
     filters: Object.entries(def.filters ?? {}).map(([name, f]) => ({ name, label: f.label, kind: f.kind, type: f.type ?? null })),
+    canExport: !!def.exportSelect,
   });
 });
 
@@ -271,6 +346,13 @@ function parseFilters(raw: string | null, def: ListDef): Record<string, FilterVa
 
 /** One filter as SQL; its values go into args as parameters, never into the text. */
 function filterSql(f: FilterDef, v: FilterValue, args: unknown[]): string {
+  if (f.kind === "values" && f.array) {
+    const picked = v.in ?? [];
+    args.push(picked.filter((x) => x !== EMPTY));
+    const parts = [`(${f.expr}) && $${args.length}::text[]`];
+    if (picked.includes(EMPTY)) parts.push(`cardinality(${f.expr}) = 0`);
+    return `(${parts.join(" or ")})`;
+  }
   if (f.kind === "values") {
     const picked = v.in ?? [];
     const real = picked.filter((x) => x !== EMPTY);

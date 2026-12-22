@@ -154,6 +154,12 @@ export const LOAD_ORDER: DataType[] = ["supplier", "item", "po", "mrreg", "grpo"
 
 /** Biggest file accepted, in characters. Vercel refuses request bodies above about 4.5 MB. */
 export const MAX_FILE_CHARS = 4_000_000;
+/**
+ * Data sources are fetched by the server, so the browser's 4.5 MB request limit does not apply. The
+ * SAP export of 22 Dec 2026 maps to 6.6 MB of PO lines and 4.7 MB of MRReg lines for one year;
+ * 24 MB leaves room for about three years. The fetch itself is capped at 30 MB (sources/fetch.ts).
+ */
+export const MAX_SOURCE_CHARS = 24_000_000;
 
 /** Header line for the template download: column names only, never sample data. */
 export function templateHeader(type: DataType, delimiter: ";" | ","): string {

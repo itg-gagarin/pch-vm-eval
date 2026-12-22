@@ -95,6 +95,15 @@ describe.skipIf(!TEST_DATABASE_URL)("Data sources (fetch from another system wit
     expect(reversed.sha256).toBe(m.sha256);
   });
 
+  it("a flat export row with every key column empty (a PO line with no MRReg yet) is skipped, not an error", () => {
+    // The SAP export of 22 Dec 2026 repeats each PO line; 4,004 had empty MRReg columns and came out as errors.
+    const rows = [{ mr: "MR-1", ln: "0", d: "2027-01-05", po: "P-1", it: "I-1", q: "5" }, { mr: "", ln: "", d: "", po: "P-2", it: "I-2", q: "" }];
+    const m = toCsv("mrreg", ["mr", "ln", "d", "po", "it", "q"], rows,
+      { mrreg_no: { field: "mr" }, line_no: { field: "ln" }, mrreg_date: { field: "d" }, po_no: { field: "po" }, item_code: { field: "it" }, qty_reg: { field: "q" } }, "en");
+    expect(m.content.trim().split("\r\n")).toHaveLength(2);
+    expect(m.emptySkipped).toBe(1);
+  });
+
   it("the MRReg feed's own field names map onto the MRReg template; its PO number is not taken for the MRReg number", () => {
     const fields = ["MRReg Entry", "No. MRReg", "MRReg Line", "Vendor Name", "Vendor Code", "PO No.", "Item No.", "Item Group", "Item Description", "Qty Reg", "Open Qty Reg"];
     expect(guessMapping("mrreg", fields)).toEqual({

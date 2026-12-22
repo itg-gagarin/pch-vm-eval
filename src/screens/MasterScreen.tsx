@@ -4,7 +4,7 @@
 // "Upload and preview" (#/master/upload) and, for Admin, "Data sources" (#/master/sources). Lists page on the server (PO lines and
 // receipts run to tens of thousands of rows).
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, CloudDownload, ListFilter, Search, Upload } from "lucide-react";
+import { ArrowDownToLine, ArrowLeft, ChevronLeft, ChevronRight, CloudDownload, ListFilter, Search, Upload } from "lucide-react";
 import { UploadScreen } from "./UploadScreen";
 import { DataSourcesPanel } from "@/components/data-sources-panel";
 import { api } from "../api";
@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { PillTab, PillTabsList } from "@/components/pill-tabs";
-import { Avatar, RunStatusPill, fmt, rp, supplierHref } from "./runs/shared";
+import { Avatar, RunStatusPill, fmt, rp, saveCsv, supplierHref } from "./runs/shared";
 
 type Row = Record<string, unknown> & { id: number };
 interface Col { header: string; cell: (r: Row) => ReactNode; align?: "right"; /** Value to sort and filter on, in the supplier profile tables. */ value?: (r: Row) => string | number | null }
@@ -34,6 +34,15 @@ const supplierLink = (r: Row) => (
     <span className="block truncate">{String(r.name)}</span><span className="block font-mono text-xs text-muted-foreground">{String(r.vendorCode)}</span>
   </a>
 );
+
+/** A date with its first value when it changed: "ETA 2026-11-20 (first 2026-11-12)". */
+function FirstLatest({ label, first, latest }: { label: string; first: unknown; latest: unknown }) {
+  if (!latest && !first) return <span className="block text-muted-foreground">{label} –</span>;
+  return <span className="block">{label} <span className="nums whitespace-nowrap">{String(latest ?? first)}</span>{!!first && !!latest && first !== latest && <span className="text-muted-foreground"> (first {String(first)})</span>}</span>;
+}
+/** Each delivery inside a line, for the hover text. */
+const deliveries = (detail: unknown, key: "mrreg" | "grpo") =>
+  ((detail as Record<string, unknown>[] | null) ?? []).map((d) => `${d[key]}  ${d.date ?? "no date"}  qty ${d.qty}`).join("\n");
 
 const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: boolean }> = {
   suppliers: {
@@ -73,7 +82,7 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
   po: {
     label: "PO lines", group: true, help: "Purchase order lines, newest first. Received = all GRPO quantity on the line.",
     cols: [
-      { header: "PO / line · date", value: (r) => String(r.poDate ?? ""), cell: (r) => <span className="leading-tight"><span className="block">{mono(`${r.poNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.poDate)}</span></span> },
+      { header: "PO / line · date", value: (r) => String(r.poDate ?? ""), cell: (r) => <span className="leading-tight"><span className="block whitespace-nowrap">{mono(`${r.poNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.poDate)}</span></span> },
       { header: "Supplier", cell: supplierLink },
       { header: "Item", value: (r) => String(r.itemCode), cell: (r) => mono(r.itemCode) },
       { header: "Qty · received", align: "right", cell: (r) => (
@@ -110,6 +119,38 @@ const LISTS: Record<string, { label: string; help: string; cols: Col[]; group?: 
       { header: "Item", value: (r) => String(r.itemCode), cell: (r) => mono(r.itemCode) },
       { header: "Qty", align: "right", value: (r) => Number(r.qty), cell: (r) => n(r.qty) },
       { header: "Returned", align: "right", value: (r) => (Number(r.returnedQty) > 0 ? "Has a return" : "No return"), cell: (r) => Number(r.returnedQty) > 0 ? <Pill tone="warn" className="nums">{fmt(Number(r.returnedQty))}</Pill> : n(r.returnedQty) },
+    ],
+  },
+  evaluation: {
+    label: "Evaluation data", group: true,
+    help: "One row per PO line with every date the scores use, first and latest: required date, ETA (SAP, Local) or ETD (SAP, Import; from the PO header when the line has none), arrival (MRReg, ATA), departure (Spreadsheet P1, ATD) and receipt (GRPO); the quantities ordered, registered and received; and any data problem. Cancelled MRRegs and GRPOs are left out. Hover a delivery count to see each delivery; the download has them all.",
+    cols: [
+      { header: "PO / line · date", cell: (r) => <span className="leading-tight"><span className="block whitespace-nowrap">{mono(`${r.poNo}/${r.lineNo}`)}</span><span className="block text-xs text-muted-foreground">{date(r.poDate)}</span></span> },
+      { header: "Supplier", cell: (r) => <span className="leading-tight">{supplierLink(r)}<span className="block text-xs text-muted-foreground">{String(r.localImport)}</span></span> },
+      { header: "Item", cell: (r) => <span className="block max-w-44 leading-tight" title={String(r.itemName)}><span className="block font-mono text-xs">{String(r.itemCode)}</span><span className="block truncate text-xs text-muted-foreground">{String(r.itemName)}</span></span> },
+      { header: "Due (first → latest)", cell: (r) => (
+        <span className="block text-xs leading-snug">
+          <FirstLatest label="Required" first={r.requiredDateFirst} latest={r.requiredDate} />
+          {r.localImport === "Import"
+            ? <FirstLatest label={r.etdFromHeader ? "ETD (header)" : "ETD"} first={r.etdFirst} latest={r.etd} />
+            : <FirstLatest label="ETA" first={r.etaFirst} latest={r.eta} />}
+        </span>
+      ) },
+      { header: "Actual", cell: (r) => (
+        <span className="block text-xs leading-snug">
+          {r.localImport === "Import" && <FirstLatest label="ATD" first={r.atdFirst} latest={r.atdLast} />}
+          <span className="block" title={deliveries(r.arrivalDetail, "mrreg")}>ATA {r.arrivalFirst ? <>{date(r.arrivalFirst)}{Number(r.arrivals) > 1 && <span className="text-muted-foreground"> +{Number(r.arrivals) - 1}</span>}</> : <span className="text-muted-foreground">–</span>}</span>
+          <span className="block" title={deliveries(r.receiptDetail, "grpo")}>GRPO {r.receiptFirst ? <>{date(r.receiptFirst)}{Number(r.receipts) > 1 && <span className="text-muted-foreground"> +{Number(r.receipts) - 1}</span>}</> : <span className="text-muted-foreground">–</span>}</span>
+        </span>
+      ) },
+      { header: "Qty ordered · arrived · received", align: "right", cell: (r) => (
+        <span className="leading-tight"><span className="block">{n(r.orderedQty)} <span className="text-xs text-muted-foreground">{String(r.uom)}</span></span>
+          <span className="block text-xs text-muted-foreground">{fmt(Number(r.arrivedQty))} · {fmt(Number(r.receivedQty))}{Number(r.returnedQty) > 0 && ` (returned ${fmt(Number(r.returnedQty))})`}</span></span>
+      ) },
+      { header: "Data problems", cell: (r) => {
+        const flags = (r.dqFlags as string[] | null) ?? [];
+        return flags.length ? <span className="flex flex-wrap gap-1">{flags.map((f) => <Pill key={f} tone="warn">{f}</Pill>)}</span> : <span className="text-xs text-muted-foreground">None</span>;
+      } },
     ],
   },
   p1: {
@@ -190,8 +231,9 @@ function ServerList({ type }: { type: string }) {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<Record<string, ServerFilter>>({});
   const [offset, setOffset] = useState(0);
-  const [data, setData] = useState<{ rows: Row[]; total: number; filters: FilterMeta[] } | null>(null);
+  const [data, setData] = useState<{ rows: Row[]; total: number; filters: FilterMeta[]; canExport?: boolean } | null>(null);
   const [error, setError] = useState("");
+  const [downloading, setDownloading] = useState("");
 
   // Search after a short pause in typing.
   useEffect(() => { const t = setTimeout(() => { setQuery(q.trim()); setOffset(0); }, 300); return () => clearTimeout(t); }, [q]);
@@ -202,7 +244,7 @@ function ServerList({ type }: { type: string }) {
     return p;
   };
   useEffect(() => {
-    api<{ rows: Row[]; total: number; filters: FilterMeta[] }>(`/api/master?${params({ offset: String(offset), limit: String(PAGE) })}`)
+    api<{ rows: Row[]; total: number; filters: FilterMeta[]; canExport?: boolean }>(`/api/master?${params({ offset: String(offset), limit: String(PAGE) })}`)
       .then(setData).catch((e) => setError(e.message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [type, query, filters, offset]);
@@ -217,6 +259,22 @@ function ServerList({ type }: { type: string }) {
   };
   const total = data?.total ?? 0;
   const active = Object.keys(filters).length;
+
+  /** Excel download of every row that matches the search and filters, fetched in pages of 2,000 (a Vercel response stops at 4.5 MB). */
+  async function download() {
+    setError("");
+    try {
+      const rows: Record<string, unknown>[] = [];
+      for (let at = 0; at < total; at += 2000) {
+        setDownloading(`${num(at)} of ${num(total)}…`);
+        const r = await api<{ rows: Record<string, unknown>[] }>(`/api/master?${params({ export: "1", offset: String(at), limit: "2000" })}`);
+        rows.push(...r.rows);
+      }
+      const header = rows.length ? Object.keys(rows[0]!) : [];
+      saveCsv(`${def.label.replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.csv`, header,
+        rows.map((r) => header.map((h) => { const v = r[h]; return v === null || v === undefined ? "" : typeof v === "number" ? v : String(v); })));
+    } catch (e) { setError((e as Error).message); } finally { setDownloading(""); }
+  }
   return (
     <Card>
       <CardHeader>
@@ -237,7 +295,13 @@ function ServerList({ type }: { type: string }) {
           ))}
           {active > 0 && <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => { setFilters({}); setOffset(0); }}>Clear filters</Button>}
           <span className="nums ml-auto text-sm text-muted-foreground">{data ? `${num(total)} record${total === 1 ? "" : "s"}` : "Loading…"}</span>
+          {data?.canExport && (
+            <Button variant="outline" size="sm" className="h-8" disabled={!!downloading || total === 0} onClick={() => void download()}>
+              <ArrowDownToLine /> {downloading ? `Downloading ${downloading}` : "Download (Excel)"}
+            </Button>
+          )}
         </div>
+        {type === "evaluation" && <EvaluationSummary query={params({}).toString()} picked={filters.flag?.in ?? []} onPick={(flag) => setFilter("flag", flag ? { in: [flag] } : null)} />}
         <div className="rounded-lg border bg-card">
           <Table aria-label={def.label}>
             <TableHeader>
@@ -263,6 +327,42 @@ function ServerList({ type }: { type: string }) {
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Data problems of the evaluation lines shown (B5): how many lines have each problem (click one to
+ * filter the list), and per supplier how many of its lines have any problem.
+ */
+function EvaluationSummary({ query, picked, onPick }: { query: string; picked: string[]; onPick: (flag: string | null) => void }) {
+  const [s, setS] = useState<{ suppliers: Row[]; flags: { flag: string; n: number }[] } | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    api<{ suppliers: Row[]; flags: { flag: string; n: number }[] }>(`/api/master?${query}&summary=suppliers`).then(setS).catch(() => setS(null));
+  }, [query]);
+  if (!s) return null;
+  return (
+    <div className="space-y-2 rounded-lg border bg-muted/30 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-1.5 text-sm">
+        <span className="mr-1 text-muted-foreground">Data problems:</span>
+        {s.flags.length === 0 && <span className="text-muted-foreground">none in these lines</span>}
+        {s.flags.map((f) => (
+          <Button key={f.flag} size="sm" variant={picked.includes(f.flag) ? "default" : "outline"} className="h-7 text-xs"
+            onClick={() => onPick(picked.includes(f.flag) ? null : f.flag)}>{f.flag} <span className="nums opacity-70">{num(f.n)}</span></Button>
+        ))}
+        <Button size="sm" variant="ghost" className="ml-auto h-7 text-xs" onClick={() => setOpen(!open)}>{open ? "Hide" : "Show"} problems per supplier</Button>
+      </div>
+      {open && (
+        <DataTable rows={s.suppliers} rowKey={(r) => Number(r.supplierId)} label="Problems per supplier" empty="No supplier." maxHeight="20rem"
+          search={(r) => `${r.vendorCode} ${r.name} ${r.groupName}`} searchPlaceholder="Search suppliers"
+          columns={[
+            { id: "s", header: "Supplier", cell: (r) => supplierLink(r) },
+            { id: "g", header: "Vendor group", cell: (r) => String(r.groupName), sort: (r) => String(r.groupName) },
+            { id: "l", header: "Lines", align: "right", sort: (r) => Number(r.lines), cell: (r) => <span className="nums">{num(Number(r.lines))}</span> },
+            { id: "p", header: "With a problem", align: "right", sort: (r) => Number(r.withProblem), cell: (r) => <span className="nums">{num(Number(r.withProblem))} <span className="text-xs text-muted-foreground">({Math.round((Number(r.withProblem) / Math.max(1, Number(r.lines))) * 100)}%)</span></span> },
+          ]} />
+      )}
+    </div>
   );
 }
 
