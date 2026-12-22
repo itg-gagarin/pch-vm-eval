@@ -20,6 +20,22 @@ Approved by the owner on 14 Dec 2026. The cut line and the questions below are s
 | 10 | Read-only feeds: Google Sheet lead times (NCF API moved to slice 6); SAP via n8n into this app's API (F-01 feeds; PRD 4.1-7) | Sync log | sync_log | slice 10 | planned |
 | 11 | Data migration (Jan-Dec 2026 history), H1 2026 recompute against the Excel prototype, restore test | (none) | all | slice 11 | planned |
 
+### Release 1.1: complete data and the new Delivery formula (proposed 22 Dec 2026, NOT approved yet)
+From `platform_improvement_list.md` (22 Dec 2026, items A1-D6) and the user's Delivery rule of 22 Dec 2026: **Local = SAP ETA (PO line) vs ATA (MRReg); Import = SAP ETD (PO line) vs ATD (Spreadsheet P1, not in SAP); no lead time; every score's formula editable, with new formulas to come.** Each slice waits for the owner's approval of this plan (CLAUDE.md section 8) and the decisions in SPEC Q-46 to Q-53.
+
+| # | Slice | Screens | Tables | Done when | Status |
+|---|---|---|---|---|---|
+| 12 | Stop losing data (A1, A2, A3, D1): keep each feed row's original record (personal-data fields dropped at intake, Q-49); a new version when a value changes (first and latest ETD, ETA, required date); an unreadable optional value saves the row with a warning; the preview lists fields no column stores | Upload and preview, Data sources | source_record (JSONB, versioned), import_row_error (warnings) | A PO line with ETD year 0202 is saved with a warning; first and latest ETA of a line both shown; nobody loads without seeing the fields left out | proposed |
+| 13 | Every period visible (C1-C4): period and run picker on the Dashboard, kept in the address; one rule "final run first, else newest draft marked Draft" on Dashboard and PCH report; one period picker on Runs and review drives the results, Run and Delete | Dashboard, Runs and review | (reads) | 2026-H1 opens after 2026-H2 has a run; Dashboard and PCH report open the same run; changing the period changes the results | proposed |
+| 14 | One nightly load in fixed order, fetched once (A4, A5, D5): suppliers, items, PO lines, MRReg, GRPO in one job; one fetch kept and previewed for all tables together; status stored, cancelled MRReg / GRPO left out of scoring | Data sources | import_batch, mrreg_line / grpo status | A PO of a brand-new supplier loads the same night; a GRPO cancelled in SAP leaves the next run | proposed |
+| 15 | Spreadsheet P1 (ATD for Import): load it by upload or data source, matched to the PO line | Upload, Master data (P1 tab) | shipment_line (new) | Every P1 row is linked to a PO line or listed as unmatched | proposed; blocked on Q-48 (owner, columns, keys) |
+| 16 | Evaluation line (B1, B2, B3, B5, B6): one row per PO line with all its dates (PR, PR required, PO, required, ETD, ETA, ATA, ATD, GRPO; first and latest), totals and the list of deliveries; tab "Evaluation data" with filters and Excel download | Master data | evaluation_line (view) | Row count = PO lines; ordered, registered and received totals equal the source tables | proposed |
+| 17 | Delivery split Local / Import, no lead time (B4): due and actual dates chosen per Local / Import in Settings (default: Local ETA vs ATA, Import ETD vs ATD); lead times leave the scoring, the upload and Master data (the table is kept, unused); lines without the dates listed as "not counted" with the reason | Settings, Run, drill-down | line_result | A Local line scores ETA vs ATA, an Import line ETD vs ATD; switching a date needs no code change; no lead time is read anywhere | proposed; blocked on Q-46, Q-47, Q-50 |
+| 18 | Editable formulas for every score: each score's formula is a definition in Settings (which inputs, points per band, how lines add up), frozen in each run; new formulas added later without changing the others | Settings | formula_definition (JSONB in settings) | Changing a Delivery band in Settings changes the next run only; a run keeps the formula it used | proposed; blocked on Q-51 |
+| 19 | Comfort (A6, C5-C7, D2-D4, D6): IDR amount from SAP beside the PO amount; compare any two periods and a trend; Dashboard filters; explanation closed by default; grouped row errors, old vs new values, problem rows first, totals to compare with SAP | Dashboard, Upload and preview | po_line (IDR amount) | As in the improvement list | proposed |
+
+Order: 12 → 13 → 14 → 16 → 17 → 18; 15 as soon as Q-48 is answered; 19 last. 13 is independent and can go first if the owner prefers.
+
 **Proposed cut line for 21 Dec 2026:** slices 1-9 and 11, with data by upload. Slice 10 after go-live, which matches the FD ("upload at go-live; feeds per OPEN-7, OPEN-8"). The owner decides.
 
 **Order:** slices 5, 6 and 7 can be built in parallel once 2 and 3 exist. Slice 8 needs 4-7. Slice 11's recompute is the real test of 4-8 and should start as soon as slice 5 is done, not at the end.
@@ -36,9 +52,14 @@ Approved by the owner on 14 Dec 2026. The cut line and the questions below are s
 - **n8n.** Not in the standard stack: needs a decision record and DX lead approval before slice 10 (CLAUDE.md section 10).
 - **No production owner after handover.** The FD lists no IT owner after 5 Feb 2027; the hosting accounts belong to the builder (CLAUDE.md section 4).
 
+- **SAP ETA and ETD exist only from late 2026.** [High confidence: counted in the SAP export of 22 Dec 2026, 38,298 PO lines] ETA (PO line) is empty on every Local PO line dated Jan-Oct 2026, filled on 49% in Nov and 65% in Dec. ETD is filled on 0 Import lines Jan-Sep, 6 of 253 in Oct, 144 of 338 in Nov, 157 of 180 in Dec. With the new rule, 2026-H1 cannot be scored on Delivery at all, and 2026-H2 only for Nov-Dec. See Q-46.
+- **The test oracle no longer fits Delivery.** CLAUDE.md "This app" asks for 0 mismatches against the Excel prototype on H1 2026. The prototype uses required date and lead time; the new rule uses ETA / ETD. The owner must narrow the oracle to scope, Quality, Responsiveness and Price, or keep the old Delivery formula for H1 2026 (Q-52).
+- **Original records hold personal data.** The SAP export carries Contact Person, Phone, Email, Vendor Address and Vendor Tax ID. Keeping "the complete original record" (A1) would store them; CLAUDE.md section 5 says to keep personal data only where needed. Slice 12 drops them at intake unless the owner says otherwise (Q-49).
+- **Neon storage with versions.** [Medium confidence: estimate] One full original copy of the 2026 export is about 45,659 rows × about 1.5 KB ≈ 70 MB; versions add only changed rows. Within the 1 GB free limit for a few years if nightly loads store only real changes; check after the first month.
 - **Vercel Hobby function limit.** [Medium confidence; needs verification] Hobby allows about 12 API functions per deployment. Each file in `api/` is one function (8 after slice 8: runs share `api/runs.ts`; master data is `api/master.ts`). Group endpoints per screen area (one file with GET / POST / PATCH) and switch to a single router file before the count nears the limit.
 
 ## Questions for the owner
+- **Approve Release 1.1 (slices 12-19) and its order?** Decisions needed first: SPEC Q-46 to Q-53.
 - Approve the cut line (feeds after go-live)?
 - Which date moves, or which slices are cut, if the 4-day window cannot hold the playbook's gates?
 - All open questions in `docs/SPEC.md` (OPEN-1 to OPEN-4, OPEN-7, OPEN-8, Q-01 to Q-12).
