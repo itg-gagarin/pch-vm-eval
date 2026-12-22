@@ -2,7 +2,7 @@
 Written: 22 Dec 2026 · Branch: claude/modest-fermi-m1dfua · Step: 4-5 (build and test) · Slice: Release 1.1, slices 12-19 all built
 
 ## Where we are
-All Release 1.1 slices (12-19) are built and their tests pass (264). Production (https://pch-vm-eval-gagarin.vercel.app, REAL data) runs slice 16 (commit ae01221, migration 0017). **Slices 17-19 (commit 187453e) are on the branch and its Vercel preview only** (pch-vm-eval-nh052ds13-gagarin.vercel.app, behind Vercel sign-in, own preview database; migration 0018 applied there). Publishing them to `main` (production) was stopped by a safety check, because 0018 switches the general Delivery formula: it waits for the user's go-ahead. Nothing is reviewed yet.
+All Release 1.1 slices (12-19) are built, their tests pass (264), and they are live on production (https://pch-vm-eval-gagarin.vercel.app, REAL data, behind Vercel sign-in): deploy of 081bec0 READY on 22 Dec 2026, migration 0018 applied (the general Delivery formula is now "Due vs actual date"). Published on the user's go-ahead ("Publish to production"). Nothing is reviewed yet.
 
 ## Done this session (22 Dec)
 - Slice 12-16 (already on production): original records and versions, warnings instead of rejecting rows, cancelled MRReg/GRPO left out, one nightly load in a fixed order, Spreadsheet P1, period/run picker, Evaluation data tab with flags and download.
@@ -12,12 +12,12 @@ All Release 1.1 slices (12-19) are built and their tests pass (264). Production 
 - Checked on a local copy of the real SAP export (personal columns removed, never committed).
 
 ## Not finished
-- Production still has slice 16; slices 17-19 need the go-ahead to publish to `main`.
-- After publishing: production runs made earlier keep the old Delivery formula; new runs use the new one. 2026-H1 has almost no ETA/ETD in SAP, so its Delivery would be n/a under the new formula.
+- Nobody has tried slices 17-19 on production yet (I cannot open it: Vercel sign-in).
+- Production runs made earlier keep the old Delivery formula; new runs use the new one. 2026-H1 has almost no ETA/ETD in SAP, so its Delivery would be n/a under the new formula.
 - No Spreadsheet P1 is loaded, so no Import line can be counted yet.
 
 ## Next steps (in order)
-1. User: say yes or no to publishing commit 187453e to `main` (production). Then check that the build log says "Applied 1 migration(s): 0018".
+1. User, as Admin on production: Settings, Formulas (Delivery in words) and Scoring tables (Delivery card); make a new run of a period with ETA/ETD (Oct-Dec 2026) and open a supplier's Delivery lines; try the Dashboard filters and an upload preview.
 2. User/owner: on the Settings, Scope card, choose "Which POs count". With "IDR only", 0 of 43 Import suppliers reach scope (Nov-Dec 2026 copy); with "All POs", 8 do (Q-05).
 3. Owner: confirm the interim Delivery choices Q-46, Q-47, Q-50 and the formula approach Q-51 (docs/DECISIONS.md, 22 Dec rows).
 4. Load a real Spreadsheet P1 and confirm its columns (Q-48).
