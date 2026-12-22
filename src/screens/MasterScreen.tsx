@@ -6,6 +6,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDownToLine, ArrowLeft, ChevronLeft, ChevronRight, CloudDownload, ListFilter, Search, Upload } from "lucide-react";
 import { UploadScreen } from "./UploadScreen";
+import { RemoveUploadedCard } from "@/components/remove-uploaded-card";
 import { DataSourcesPanel } from "@/components/data-sources-panel";
 import { api } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
@@ -207,7 +208,7 @@ export function MasterScreen({ role, tab, id }: { role: Role; tab: string; id: n
           </PillTabsList>
         </div>
         <TabsContent value={current}>
-          {current === "upload" ? <div className="flex flex-col gap-6"><UploadScreen canUpload={can(role, "data.upload")} embedded /></div>
+          {current === "upload" ? <div className="flex flex-col gap-6"><UploadScreen canUpload={can(role, "data.upload")} embedded />{can(role, "users.manage") && <RemoveUploadedCard />}</div>
             : current === "sources" ? <DataSourcesPanel />
               : <ServerList key={current} type={current} />}
         </TabsContent>

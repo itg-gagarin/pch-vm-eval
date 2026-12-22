@@ -26,6 +26,7 @@ import { saveRows, type TableCounts } from "./_lib/uploads/save.js";
 import type { NumberFormat } from "./_lib/uploads/parse.js";
 import { MAX_NCF_RECORDS, checkNcfRecords, saveNcfRecords } from "./_lib/ncf/sync.js";
 import { endShowcase } from "./_lib/uploads/end-showcase.js";
+import { removeUploaded } from "./_lib/uploads/remove-uploaded.js";
 import { can } from "./_lib/permissions.js";
 import { fetchSource } from "./_lib/sources/fetch.js";
 import { checkMapping, guessMapping, toCsv, type MappedFile, type Mapping } from "./_lib/sources/mapping.js";
@@ -79,6 +80,8 @@ export const POST = handle(async (request) => {
     case "ncfSync": return ncfSync(user, body);
     // One-off: removes what is left of the masked showcase copy (Admin only; api/_lib/uploads/end-showcase.ts).
     case "endShowcase": return json(await inTransaction((db) => endShowcase(db, user, body.confirm)));
+    // Data loaded from files, now that data sources carry everything (22 Dec 2026; api/_lib/uploads/remove-uploaded.ts).
+    case "removeUploaded": return json(await inTransaction((db) => removeUploaded(db, user, body)));
     case "sourceFetch": return sourceFetch(adminOnly(user), body);
     case "sourcePreview": return sourcePreview(adminOnly(user), body);
     case "sourceLoad": return sourceLoad(adminOnly(user), body);
