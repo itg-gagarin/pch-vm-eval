@@ -9,6 +9,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { HttpError } from "../http.js";
+import { getPool } from "../db.js";
 
 export const FETCH_TIMEOUT_MS = 45_000;
 /** Biggest answer read, in bytes; a longer feed must be split (for example by month). */
@@ -20,9 +21,27 @@ export interface Fetched { fields: string[]; rows: SourceRow[]; httpStatus: numb
 
 const localAllowed = () => process.env.DATA_SOURCE_ALLOW_LOCAL === "1" && process.env.VERCEL_ENV === undefined;
 
+/**
+ * SAP tables that n8n fills in this database (migration 0021), and the view that gives each one in the
+ * shape of an upload template. A data source with the address "sap:<table>" reads that view.
+ */
+export const SAP_TABLES: Record<string, string> = {
+  vms_suppliers: "feed_suppliers",
+  vms_items: "feed_items",
+  vms_po_lines: "feed_po",
+  vms_mrreg_lines: "feed_mrreg",
+  vms_grpo_lines: "feed_grpo",
+};
+
+export const isSapAddress = (url: string) => url.startsWith("sap:");
+
 /** Checks an address typed by the Admin; returns it cleaned or throws a 400 that says what is wrong. */
 export function checkUrl(raw: unknown): string {
   const text = typeof raw === "string" ? raw.trim() : "";
+  if (isSapAddress(text)) {
+    if (!SAP_TABLES[text.slice(4)]) throw new HttpError(400, `"${text}" is not an SAP table. Use one of: ${Object.keys(SAP_TABLES).map((t) => `sap:${t}`).join(", ")}.`);
+    return text;
+  }
   let url: URL;
   try {
     url = new URL(text);
@@ -89,7 +108,19 @@ function redact(text: string, key: string | null): string {
   return key && key.length >= 4 ? text.split(key).join("•••") : text;
 }
 
+/** Reads an SAP table's feed view: the same answer an n8n webhook would give, without leaving the database. */
+async function readSapTable(table: string): Promise<Fetched> {
+  const view = SAP_TABLES[table];
+  if (!view) throw new HttpError(400, `"sap:${table}" is not an SAP table.`);
+  const r = await getPool().query({ text: `select * from sap.${view} limit ${MAX_SOURCE_ROWS + 1}`, rowMode: "array" });
+  if (r.rows.length > MAX_SOURCE_ROWS) throw new HttpError(413, `sap.${table} has more than ${MAX_SOURCE_ROWS.toLocaleString("en")} rows. Ask for a shorter date range in the n8n query.`);
+  const fields = r.fields.map((f) => f.name);
+  const rows = r.rows.map((vals: unknown[]) => Object.fromEntries(fields.map((f, i) => [f, vals[i] === null || vals[i] === undefined ? "" : String(vals[i])])));
+  return { fields, rows, httpStatus: 200 };
+}
+
 export async function fetchSource(url: string, headerName: string | null, key: string | null): Promise<Fetched> {
+  if (isSapAddress(url)) return readSapTable(url.slice(4));
   const target = new URL(url);
   await checkResolved(target.hostname);
   const headers: Record<string, string> = { accept: "application/json" };

@@ -16,6 +16,7 @@ export interface ActivityRow {
   supplierId: number;
   vendorCode: string;
   name: string;
+  groupId: number;
   groupCode: string;
   groupName: string;
   poValue: number; // IDR, non-cancelled POs dated in the period
@@ -32,8 +33,10 @@ export interface ScopeDecision {
 const rp = (v: number) => `Rp ${Math.round(v).toLocaleString("id-ID")}`;
 
 /** Pure: the scope result for one supplier. */
-export function decideScope(row: Pick<ActivityRow, "poValue" | "grpoLines" | "groupName">, scope: Parameters["scope"], groupScored: boolean): ScopeDecision {
-  if (!groupScored) return { inAnd: false, inOr: false, reason: `Vendor group ${row.groupName}: Score is switched off` };
+export function decideScope(
+  row: Pick<ActivityRow, "poValue" | "grpoLines" | "groupName">, scope: Parameters["scope"], groupScored: boolean, offReason?: string | null,
+): ScopeDecision {
+  if (!groupScored) return { inAnd: false, inOr: false, reason: offReason ?? `Vendor group ${row.groupName}: Score is switched off` };
   const results: { pass: boolean; why: string }[] = [];
   if (scope.poValue.on) {
     results.push({
@@ -89,7 +92,7 @@ export async function loadActivity(
         where g.deleted_at is null and not is_cancelled(g.status) and g.grpo_date between $1 and $2
         group by g.supplier_id
      )
-     select s.id, s.vendor_code, s.name, vg.code as group_code, vg.name as group_name,
+     select s.id, s.vendor_code, s.name, vg.id as group_id, vg.code as group_code, vg.name as group_name,
             coalesce(po.value, 0)::float8 as po_value, coalesce(gr.lines, 0) as grpo_lines
        from supplier s
        join vendor_group vg on vg.id = s.vendor_group_id
@@ -100,7 +103,7 @@ export async function loadActivity(
     [start, end, rates.map((x) => x.currency), rates.map((x) => x.idrPerUnit)],
   );
   return r.rows.map((x) => ({
-    supplierId: Number(x.id), vendorCode: x.vendor_code, name: x.name, groupCode: x.group_code, groupName: x.group_name,
+    supplierId: Number(x.id), vendorCode: x.vendor_code, name: x.name, groupId: Number(x.group_id), groupCode: x.group_code, groupName: x.group_name,
     poValue: Number(x.po_value), grpoLines: x.grpo_lines,
   }));
 }

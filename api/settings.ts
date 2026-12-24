@@ -5,7 +5,7 @@
 // POST { action, ... } changes, each in one transaction with its audit entry (SPEC 3.2: "Setting
 //                     changes are in the audit trail"):
 //   createPeriod, updatePeriod, deletePeriod (Admin), saveParameters, chooseVariant,
-//   setVendorGroup, saveFlagRule, removeFlagRule, previewFlagRule   -> settings.edit (evaluator, Admin)
+//   setVendorGroup, setSupplier, saveFlagRule, removeFlagRule, previewFlagRule   -> settings.edit (evaluator, Admin)
 //
 // Since 16 Dec 2026 (user request, migration 0011): settings are general, not per period, and
 // there is no approval. Changes apply to the next run; each run freezes a copy of the settings it
@@ -216,6 +216,44 @@ const ACTIONS: Record<string, Action> = {
       await writeAudit(client, user, {
         action: "settings.vendor_group.update", entity: "setting_set", entityId: setId,
         before: { vendorGroup: g.code, ...before }, after: { vendorGroup: g.code, show: body.show, score: body.score },
+      });
+    });
+    return json({ set: await loadSet(getPool(), setId) });
+  },
+
+  /**
+   * Show and Score switches for one supplier (user request 24 Dec 2026). They win over the supplier's
+   * vendor group. "reset": true removes them, so the supplier follows its group again.
+   */
+  async setSupplier(user, body) {
+    const setId = await targetSet(body);
+    const supplierId = toId(body.supplierId, "supplierId");
+    const reset = body.reset === true;
+    if (!reset && (typeof body.show !== "boolean" || typeof body.score !== "boolean")) throw new HttpError(400, "Show and Score must each be on or off.");
+    await inTransaction(async (client) => {
+      await lockGeneral(client, setId);
+      const x = (await client.query("select id, vendor_code from supplier where id = $1 and deleted_at is null", [supplierId])).rows[0];
+      if (!x) throw new HttpError(404, "This supplier does not exist.");
+      const before = (await client.query(
+        "select show, score from supplier_setting where setting_set_id = $1 and supplier_id = $2 and deleted_at is null", [setId, supplierId],
+      )).rows[0] ?? null;
+      if (reset) {
+        await client.query(
+          "update supplier_setting set deleted_at = now(), updated_by = $3 where setting_set_id = $1 and supplier_id = $2 and deleted_at is null",
+          [setId, supplierId, user.email],
+        );
+      } else {
+        await client.query(
+          `insert into supplier_setting (setting_set_id, supplier_id, show, score, created_by, updated_by) values ($1, $2, $3, $4, $5, $5)
+           on conflict (setting_set_id, supplier_id) where deleted_at is null
+           do update set show = excluded.show, score = excluded.score, updated_by = excluded.updated_by`,
+          [setId, supplierId, body.show, body.score, user.email],
+        );
+      }
+      await writeAudit(client, user, {
+        action: reset ? "settings.supplier.reset" : "settings.supplier.update", entity: "setting_set", entityId: setId,
+        before: { supplier: x.vendor_code, ...(before ?? { followsGroup: true }) },
+        after: reset ? { supplier: x.vendor_code, followsGroup: true } : { supplier: x.vendor_code, show: body.show, score: body.score },
       });
     });
     return json({ set: await loadSet(getPool(), setId) });

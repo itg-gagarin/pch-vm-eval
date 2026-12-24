@@ -81,6 +81,7 @@ export const TEMPLATES: Record<DataType, Template> = {
       col("pr_date", false, "date", "Purchase request date", "02/01/2026"),
       col("pr_required_date", false, "date", "Date required on the purchase request", "20/01/2026"),
       col("line_total_idr", false, "number", "Line amount in IDR as SAP gives it (PO Line Total (LC))", "12.500.000,00"),
+      col("eta_original", false, "date", "The first ETA SAP gave (U_ST_ETA), before revisions. When given it is kept as the original ETA; eta is then the latest revision", "20/01/2026"),
     ],
   },
   mrreg: {

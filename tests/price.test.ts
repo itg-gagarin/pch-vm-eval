@@ -8,7 +8,11 @@ import { TEST_DATABASE_URL } from "./setup-db";
 
 // Slice 7 (F-07; REQ-013 to REQ-015; SPEC 3.7). All prices and codes are made up.
 
-const P = DEFAULT_PARAMETERS.price; // ±20%, more than 5, 6 months back, 0.5% a month, points 0 / 1 / 2
+// The rules before 24 Dec 2026 (more than 5 standard purchases; no base = not scored), which runs
+// frozen before still use: ±20%, more than 5, 6 months back, 0.5% a month, points 0 / 1 / 2.
+const P = { ...DEFAULT_PARAMETERS.price, minStandardPurchasesMoreThan: 5, noBaseFullPoints: false };
+// The rules since 24 Dec 2026 (SPEC Q-56): no purchase-count gate; no base = full points.
+const NEW = DEFAULT_PARAMETERS.price;
 const START = "2027-01-01";
 const END = "2027-06-30";
 let next = 1;
@@ -100,7 +104,44 @@ describe("Price rules (pure)", () => {
     const r = evaluatePrices([zero, line("Q", "2027-04-02", 100)], START, END, P);
     expect(byPo(r, zero)).toMatchObject({ status: "not_scored", detail: { reason: "No quantity or no value on the PO line" } });
     expect(priceNaReason(r)).toBe("No line could be scored: 1 line (item with too few standard purchases), 1 line (no quantity or value)");
-    expect(priceNaReason([])).toBe("No IDR PO line in the period");
+    expect(priceNaReason([])).toBe("No PO line in the period");
+  });
+});
+
+describe("Price rules since 24 Dec 2026 (SPEC Q-56)", () => {
+  it("the defaults have no purchase-count gate and give full points without a base", () => {
+    expect(NEW.minStandardPurchasesMoreThan).toBe(0);
+    expect(NEW.noBaseFullPoints).toBe(true);
+  });
+
+  it("an item bought once in the period, with a base, is scored", () => {
+    const base = line("N", "2027-01-10", 100);
+    const once = line("N", "2027-02-10", 99);
+    const r = evaluatePrices([base, once], START, END, NEW);
+    expect(byPo(r, once)).toMatchObject({ status: "counted", points: 2, detail: { baseMonth: "2027-01", monthsBack: 1 } });
+  });
+
+  it("a line with no purchase in the months before gets full points, in both variants", () => {
+    const a = line("M", "2027-03-01", 50);
+    const b = line("M", "2027-03-02", 50);
+    const r = evaluatePrices([a, b], START, END, NEW);
+    expect(byPo(r, a)).toMatchObject({ status: "counted", points: 2, detail: { noBase: true, changePct: 0, allowancePct: 0 } });
+    const counted = r.filter((x) => x.status === "counted").map((x) => ({ points: x.points!, detail: x.detail }));
+    expect(priceScore(counted, "PRICE_POINTS_DIV_2", NEW)).toBe(100);
+    expect(priceScore(counted, "PRICE_WITHIN_ALLOWANCE_100", NEW)).toBe(100);
+  });
+
+  it("a non-standard line still goes to the review list, not scored", () => {
+    const lines = [line("K", "2027-04-01", 100), line("K", "2027-04-02", 100), line("K", "2027-04-03", 100), line("K", "2027-04-04", 200)];
+    const r = evaluatePrices(lines, START, END, NEW);
+    expect(byPo(r, lines[3])).toMatchObject({ status: "non_standard", points: null });
+    expect(byPo(r, lines[0])).toMatchObject({ status: "counted", points: 2, detail: { noBase: true } });
+  });
+
+  it("a PO in another currency shows its currency and SAP's rate; the price is SAP's IDR amount", () => {
+    const usd = { ...line("C", "2027-05-01", 160_000), currency: "USD", sapRate: 16_000 };
+    const r = evaluatePrices([usd], START, END, NEW);
+    expect(byPo(r, usd)).toMatchObject({ status: "counted", detail: { currency: "USD", sapRate: 16_000, unitPrice: 160_000 } });
   });
 });
 
@@ -110,12 +151,12 @@ describe.skipIf(!TEST_DATABASE_URL)("Price in a run (/api/runs)", () => {
   let periodId = 0;
   let po = 0;
 
-  async function poLine(vendor: string, date: string, item: string, unit: number, currency = "IDR") {
+  async function poLine(vendor: string, date: string, item: string, unit: number, currency = "IDR", idrUnit: number | null = null) {
     po++;
     const id = (await sql(`insert into purchase_order (po_no, po_date, supplier_id, currency, doc_status, created_by, updated_by)
                            select $1, $2, id, $3, 'Open', 't', 't' from supplier where vendor_code = $4 returning id`, [`PO-P${po}`, date, currency, vendor])).rows[0].id;
-    await sql(`insert into po_line (purchase_order_id, line_no, item_id, qty, uom, line_total, created_by, updated_by)
-               select $1, 0, id, 10, 'PCS', $2, 't', 't' from item where item_code = $3`, [id, unit * 10, item]);
+    await sql(`insert into po_line (purchase_order_id, line_no, item_id, qty, uom, line_total, line_total_idr, created_by, updated_by)
+               select $1, 0, id, 10, 'PCS', $2, $4, 't', 't' from item where item_code = $3`, [id, unit * 10, item, idrUnit === null ? null : idrUnit * 10]);
   }
 
   beforeAll(async () => {
@@ -132,8 +173,10 @@ describe.skipIf(!TEST_DATABASE_URL)("Price in a run (/api/runs)", () => {
     for (const u of [990, 980, 1000, 995]) await poLine("VCHEAP", "2027-02-10", "RESIN", u); // cheaper ×3, equal ×1 → 7 of 8 points
     for (const u of [1050, 1030, 1020, 1100]) await poLine("VDEAR", "2027-02-11", "RESIN", u); // above the 1% allowance → 0
     await poLine("VDEAR", "2027-02-12", "RESIN", 1500); // 50% above the median: non-standard
-    await poLine("VDEAR", "2027-02-13", "RESIN", 9999, "USD"); // other currency: not compared (Q-05)
-    // VFEW buys TAPE only, 2 lines: too few standard purchases.
+    await poLine("VDEAR", "2027-02-13", "RESIN", 9999, "USD"); // USD without SAP's IDR amount: no value, not scored
+    // USD with SAP's IDR amount (decision 24 Dec 2026): compared at 995 IDR, cheaper than the base → 2 points.
+    await poLine("VCHEAP", "2027-02-14", "RESIN", 0.0625, "USD", 995);
+    // VFEW buys TAPE only, 2 lines, none before: full points since 24 Dec 2026 (SPEC Q-56).
     await poLine("VFEW", "2027-03-01", "TAPE", 50);
     await poLine("VFEW", "2027-03-02", "TAPE", 50);
 
@@ -154,10 +197,10 @@ describe.skipIf(!TEST_DATABASE_URL)("Price in a run (/api/runs)", () => {
     const id = (await r.json()).runId;
     const d = await (await GET(req(`/api/runs?run=${id}`, { cookie: evaluator }))).json();
     const by = (v: string) => d.suppliers.find((s: { vendorCode: string }) => s.vendorCode === v);
-    expect(by("VCHEAP").price).toBe(87.5); // 7 points ÷ (2 × 4)
+    expect(by("VCHEAP").price).toBe(90); // 9 points ÷ (2 × 5): the USD line counts at SAP's IDR amount
     expect(by("VDEAR")).toMatchObject({ price: 0, priceNonStandard: 1 });
-    expect(by("VFEW").price).toBeNull();
-    expect(by("VFEW").naReasons.price).toBe("No line could be scored: 2 lines (item with too few standard purchases)");
+    expect(by("VFEW").price).toBe(100); // no purchase before: full points
+    expect(by("VFEW").naReasons.price).toBeUndefined();
 
     const list = await (await GET(req(`/api/runs?run=${id}&lines=non_standard`, { cookie: evaluator }))).json();
     expect(list.lines).toHaveLength(1);
@@ -165,10 +208,11 @@ describe.skipIf(!TEST_DATABASE_URL)("Price in a run (/api/runs)", () => {
 
     const drill = await (await GET(req(`/api/runs?run=${id}&supplier=${by("VCHEAP").supplierId}`, { cookie: evaluator }))).json();
     const prices = drill.lines.filter((l: { metric: string }) => l.metric === "price");
-    expect(prices).toHaveLength(4);
-    expect(prices[0]).toMatchObject({ status: "counted", baseMonth: "2026-12", monthsBack: 2, basePrice: 1000, allowancePct: 1 });
+    expect(prices).toHaveLength(5);
+    expect(prices.find((l: { currency?: string }) => !l.currency)).toMatchObject({ status: "counted", baseMonth: "2026-12", monthsBack: 2, basePrice: 1000, allowancePct: 1 });
+    expect(prices.find((l: { currency?: string }) => l.currency === "USD")).toMatchObject({ status: "counted", points: 2, unitPrice: 995, sapRate: 15920 });
     // The supplier page gets the run, its settings (grade bands for the colours) and the supplier's own row.
-    expect(drill.supplier).toMatchObject({ vendorCode: "VCHEAP", price: 87.5, priceNonStandard: 0 });
+    expect(drill.supplier).toMatchObject({ vendorCode: "VCHEAP", price: 90, priceNonStandard: 0 });
     expect(drill.run).toMatchObject({ id, period: "2027-H1", status: "draft", settings: { gradeBands: { A: 90, B: 80, C: 70, D: 60 } } });
     expect((await GET(req(`/api/runs?run=${id}&supplier=999999`, { cookie: evaluator }))).status).toBe(404);
 

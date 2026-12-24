@@ -2,6 +2,12 @@
 Write each entry in plain words, describing what users will notice.
 
 ## Release 1.1 in progress (22 Dec 2026, not yet reviewed)
+- **Switching a vendor group off now hides it in every run at once**, older and locked runs included (it did not for runs made before the groups took SAP codes, such as Internal Group). The PCH report ranks without it. Its scores stay; Score off applies to the next run.
+- **Show and Score for single suppliers.** Settings → Vendor groups → Single suppliers: find a supplier, switch Show or Score; it wins over its group. "Follow group" undoes it.
+- **Every supplier in scope gets a Price score.** No more "too few purchases": an item bought only this month gets full points, and POs in USD, CNY… are compared at SAP's IDR amount. The supplier page shows the PO currency and SAP's rate.
+- **Currency follows SAP.** The PO value counts every PO at SAP's IDR amount; the rate table is gone from Settings.
+- **SAP data straight from n8n.** n8n writes the six SAP queries into SAP tables in the app's database; Master data → Data sources → **Load all SAP tables** brings them in (or each "SAP table" source every night). GRPO returns count per receipt line; a revised ETA keeps SAP's first ETA as the original.
+- The database is about 80% smaller: the duplicate copies of loaded SAP rows were removed.
 - **Nothing the feed sends is lost any more.** Every row loaded is also kept as it arrived, with all its fields, including those the app has no column for (confirm date, close date, returns…). When a row changes, the old version is kept too, so a PO line shows its first and its latest ETA. Contact persons, phone numbers, emails, addresses and tax IDs are never kept.
 - PO lines now hold the **ETA and ETD from SAP** (first and latest), the ETD on the PO header, the **PR number, PR date and PR required date**, and SAP's own **IDR amount**. MRReg lines and GRPOs keep their SAP status; GRPO lines keep the MRReg number they book.
 - **One bad optional value no longer throws a row away**: an ETD with year 0202 is left empty with a warning, and the rest of the line is saved. Warnings are listed in the preview and the upload log.

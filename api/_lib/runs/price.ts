@@ -4,18 +4,21 @@
 //   * item key = item + UoM; unit price = line total ÷ qty;
 //   * non-standard = more than 20% above or below the item median (all suppliers). Exactly 20% is
 //     standard. Non-standard lines go to the review list and are not scored;
-//   * an item is scored only with more than 5 standard purchases in the period (all suppliers);
+//   * an item is scored only with more than N standard purchases in the period (all suppliers);
+//     N = 0 since 24 Dec 2026 (no gate: the scope test is the gate, SPEC Q-56);
 //   * base price = average unit price of the item's standard lines (all suppliers) in the nearest
 //     earlier month that has any, up to 6 months back. The same month is never a base;
 //   * allowance = 0.5% × months back; points: above the allowance 0, from 0% to the allowance 1,
 //     cheaper than the base 2;
+//   * no earlier-month base (the item was only bought in this month): full points since
+//     24 Dec 2026 (SPEC Q-56), when the run's settings say so (noBaseFullPoints);
 //   * score: the formula variant chosen in the approved settings (OPEN-1).
 //
 // Interim readings (SPEC Q-36), until the owner confirms:
 //   * the median window is the period plus the 6 months before it (Q-14), so a re-run gives the
 //     same list even after more history is loaded;
-//   * only IDR lines of non-cancelled POs take part (Q-05); lines with no quantity or value are
-//     shown as not scored;
+//   * lines of non-cancelled POs take part at SAP's IDR amount (LineTotal), in any currency
+//     (decision 24 Dec 2026, Q-05); lines with no quantity or value are shown as not scored;
 //   * the base is a plain average of the unit prices of those lines.
 import type pg from "pg";
 import type { Parameters } from "../settings/parameters.js";
@@ -33,7 +36,10 @@ export interface PriceLine {
   lineNo: number;
   poDate: string; // YYYY-MM-DD
   qty: number;
-  lineTotal: number;
+  lineTotal: number; // IDR (SAP's IDR amount)
+  /** PO currency, and SAP's rate (IDR for 1 unit) for a PO in another currency, for the screens. */
+  currency?: string;
+  sapRate?: number | null;
 }
 
 export interface PriceResult {
@@ -109,10 +115,14 @@ export function evaluatePrices(lines: PriceLine[], start: string, end: string, p
     if (l.poDate >= start && l.poDate <= end) periodStandard.set(key(l), (periodStandard.get(key(l)) ?? 0) + 1);
   }
 
+  const top = Math.max(p.points.above, p.points.within, p.points.cheaper, 1);
   const out: PriceResult[] = [];
   for (const l of lines) {
     if (l.poDate < start || l.poDate > end) continue;
-    const base = { itemCode: l.itemCode, uom: l.uom, poNo: l.poNo, lineNo: l.lineNo, poDate: l.poDate, qty: l.qty };
+    const base = {
+      itemCode: l.itemCode, uom: l.uom, poNo: l.poNo, lineNo: l.lineNo, poDate: l.poDate, qty: l.qty,
+      ...(l.currency && l.currency !== "IDR" ? { currency: l.currency, sapRate: l.sapRate ?? null } : {}),
+    };
     if (!unit.has(l)) {
       out.push({ line: l, status: "not_scored", points: null, detail: { ...base, why: "no_value", reason: "No quantity or no value on the PO line" } });
       continue;
@@ -124,7 +134,7 @@ export function evaluatePrices(lines: PriceLine[], start: string, end: string, p
     // case the evaluator marks it as a real price change (slice 8, SPEC 3.7).
     const count = periodStandard.get(key(l)) ?? 0;
     const scoreAgainstBase = (): { why: string; reason: string } | { points: number; detail: Record<string, unknown> } => {
-      if (count <= p.minStandardPurchasesMoreThan) {
+      if (p.minStandardPurchasesMoreThan > 0 && count <= p.minStandardPurchasesMoreThan) {
         return { why: "few_purchases", reason: `Item has ${count} standard purchases in the period; more than ${p.minStandardPurchasesMoreThan} needed` };
       }
       const m = monthIndex(l.poDate);
@@ -132,6 +142,10 @@ export function evaluatePrices(lines: PriceLine[], start: string, end: string, p
       for (let k = 1; k <= p.baseLookbackMonths && !found; k++) {
         const s = monthSums.get(`${key(l)}|${m - k}`);
         if (s) found = { monthsBack: k, price: s.sum / s.n, lines: s.n };
+      }
+      if (!found && p.noBaseFullPoints) {
+        // Only bought in this month (or not in the months before): full points (SPEC Q-56).
+        return { points: top, detail: { noBase: true, changePct: 0, allowancePct: 0, baseNote: `No purchase in the ${p.baseLookbackMonths} months before: full points` } };
       }
       if (!found) return { why: "no_base", reason: `No standard purchase of this item in the ${p.baseLookbackMonths} months before` };
       const change = ((u - found.price) / found.price) * 100;
@@ -178,7 +192,7 @@ export function priceScore(counted: { points: number; detail: Record<string, unk
 
 /** Why a supplier has no Price score, from its lines in the period. */
 export function priceNaReason(results: { detail: Record<string, unknown> }[]): string {
-  if (results.length === 0) return "No IDR PO line in the period";
+  if (results.length === 0) return "No PO line in the period";
   const n = (why: string) => results.filter((r) => r.detail.why === why).length;
   const lines = (c: number) => `${c} line${c === 1 ? "" : "s"}`;
   const parts = ([
@@ -206,17 +220,22 @@ export async function computePrice(client: pg.ClientBase, ctx: PriceContext) {
   const windowStart = monthsBefore(ctx.start, ctx.params.baseLookbackMonths);
   const rows = (await client.query(
     `select l.id, o.supplier_id, l.item_id, i.item_code, l.uom, o.po_no, l.line_no, to_char(o.po_date, 'YYYY-MM-DD') as po_date,
-            l.qty::float8 as qty, l.line_total::float8 as line_total
+            l.qty::float8 as qty, upper(o.currency) as currency,
+            -- SAP's IDR amount in any currency (decision 24 Dec 2026); an IDR PO without it uses its own amount.
+            coalesce(l.line_total_idr, case when upper(o.currency) = 'IDR' then l.line_total end, 0)::float8 as line_total,
+            case when upper(o.currency) <> 'IDR' and l.line_total_idr is not null and l.line_total > 0 and l.line_total <> l.line_total_idr
+                 then (l.line_total_idr / l.line_total)::float8 end as sap_rate
        from po_line l
        join purchase_order o on o.id = l.purchase_order_id
        join item i on i.id = l.item_id
-      where l.deleted_at is null and o.deleted_at is null and o.doc_status <> 'Cancelled' and o.currency = 'IDR'
+      where l.deleted_at is null and o.deleted_at is null and o.doc_status <> 'Cancelled'
         and o.po_date between $1 and $2`,
     [windowStart, ctx.end],
   )).rows;
   const lines: PriceLine[] = rows.map((r) => ({
     poLineId: Number(r.id), supplierId: Number(r.supplier_id), itemId: Number(r.item_id), itemCode: r.item_code, uom: r.uom,
     poNo: r.po_no, lineNo: r.line_no, poDate: r.po_date, qty: r.qty, lineTotal: r.line_total,
+    currency: r.currency, sapRate: r.sap_rate === null ? null : round(r.sap_rate, 6),
   }));
   const results = evaluatePrices(lines, ctx.start, ctx.end, ctx.params).filter((r) => ctx.scored.has(r.line.supplierId));
 

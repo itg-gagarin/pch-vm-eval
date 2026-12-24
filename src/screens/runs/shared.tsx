@@ -78,6 +78,10 @@ export interface PriceLine extends Partial<LineReview> {
   itemCode: string; uom: string; poNo: string; lineNo: number; poDate: string; qty: number;
   unitPrice?: number; medianPrice?: number; diffFromMedianPct?: number;
   baseMonth?: string; monthsBack?: number; basePrice?: number; baseLines?: number; changePct?: number; allowancePct?: number;
+  /** No earlier-month base: full points (24 Dec 2026). */
+  noBase?: boolean; baseNote?: string;
+  /** PO currency and SAP's rate, for a PO not in IDR; the unit price is in IDR (SAP's amount). */
+  currency?: string; sapRate?: number | null;
   reason?: string; why?: string; vendorCode?: string; name?: string; supplierId?: number;
   /** The item's name from master data (not part of the score). */
   itemName?: string | null;

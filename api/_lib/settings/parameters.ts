@@ -59,8 +59,13 @@ export interface Parameters {
   /** Price (SPEC 3.7). */
   price: {
     nonStandardPct: number;
-    /** An item is scored only with MORE than this many standard purchases in the period. */
+    /** An item is scored only with MORE than this many standard purchases in the period. 0 = no gate (24 Dec 2026). */
     minStandardPurchasesMoreThan: number;
+    /**
+     * A standard line with no earlier-month base gets full points (decision 24 Dec 2026, SPEC Q-56).
+     * Runs frozen before have no such key: there such a line stays not scored ("no base").
+     */
+    noBaseFullPoints?: boolean;
     baseLookbackMonths: number;
     allowancePctPerMonth: number;
     points: { above: number; within: number; cheaper: number };
@@ -113,7 +118,7 @@ export const DEFAULT_PARAMETERS: Parameters = {
     aboveScore: 0,
   },
   responsiveness: { points: [{ upToDays: 2, points: 3 }, { upToDays: 4, points: 2 }, { upToDays: 7, points: 1 }], slowOrNoReplyPoints: 0, noReplyZeroAfterDays: 7 },
-  price: { nonStandardPct: 20, minStandardPurchasesMoreThan: 5, baseLookbackMonths: 6, allowancePctPerMonth: 0.5, points: { above: 0, within: 1, cheaper: 2 } },
+  price: { nonStandardPct: 20, minStandardPurchasesMoreThan: 0, noBaseFullPoints: true, baseLookbackMonths: 6, allowancePctPerMonth: 0.5, points: { above: 0, within: 1, cheaper: 2 } },
   calendar: { workingWeek: null },
 };
 
@@ -237,6 +242,7 @@ export function checkParameters(input: unknown): { value: Parameters; problems: 
   const price: Parameters["price"] = {
     nonStandardPct: num("price.nonStandardPct", pr.nonStandardPct, 1, 100),
     minStandardPurchasesMoreThan: num("price.minStandardPurchasesMoreThan", pr.minStandardPurchasesMoreThan, 0, 1000, { int: true }),
+    noBaseFullPoints: pr.noBaseFullPoints === undefined ? true : bool("price.noBaseFullPoints", pr.noBaseFullPoints),
     baseLookbackMonths: num("price.baseLookbackMonths", pr.baseLookbackMonths, 1, 24, { int: true }),
     allowancePctPerMonth: num("price.allowancePctPerMonth", pr.allowancePctPerMonth, 0, 10),
     points: {

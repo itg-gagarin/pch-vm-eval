@@ -28,7 +28,7 @@ import { MAX_NCF_RECORDS, checkNcfRecords, saveNcfRecords } from "./_lib/ncf/syn
 import { endShowcase } from "./_lib/uploads/end-showcase.js";
 import { removeUploaded } from "./_lib/uploads/remove-uploaded.js";
 import { can } from "./_lib/permissions.js";
-import { fetchSource } from "./_lib/sources/fetch.js";
+import { fetchSource, isSapAddress } from "./_lib/sources/fetch.js";
 import { checkMapping, guessMapping, toCsv, type MappedFile, type Mapping } from "./_lib/sources/mapping.js";
 import { recordFetch, saveMapping, sourceForFetch, type SourceView } from "./_lib/sources/store.js";
 import { timingSafeEqual } from "node:crypto";
@@ -87,6 +87,13 @@ export const POST = handle(async (request) => {
     case "sourceLoad": return sourceLoad(adminOnly(user), body);
     // The nightly load, started by hand: every mapped kind of data at once, in the Admin's name.
     case "sourceLoadAll": return json(await loadSourcesInOrder([Number(body.sourceId)], adminOnly(user)));
+    // Every SAP table source (migration 0021) in one go, in load order across them: suppliers, items, PO, MRReg, GRPO.
+    case "sapLoadAll": {
+      const admin = adminOnly(user);
+      const ids = (await getPool().query("select id from data_source where url like 'sap:%' and deleted_at is null order by id")).rows.map((r) => Number(r.id));
+      if (ids.length === 0) throw new HttpError(404, "There is no SAP table data source.");
+      return json(await loadSourcesInOrder(ids, admin));
+    }
     case "sourcePreviewAll": return sourcePreviewAll(adminOnly(user), body);
     case "sourceSaveAll": return sourceSaveAll(adminOnly(user), body);
     default: throw new HttpError(400, 'Say what to do: action "preview", "save", "discard" or "ncfSync".');
@@ -103,6 +110,8 @@ interface FileInput {
   sourceId?: number;
   /** For a data source: the records behind each mapped row, kept as original records (A1). */
   sourceRows?: Record<string, string>[][];
+  /** No original-record copy (source_record): the rows come from an SAP table, which is the original (migration 0021). */
+  noRaw?: boolean;
 }
 
 function readFile(body: Record<string, unknown>): FileInput {
@@ -191,6 +200,7 @@ async function saveProblems(db: pg.ClientBase, batchId: number, check: CheckResu
 async function preview(user: CurrentUser, file: FileInput) {
   const out = await inTransaction(async (db) => {
     const check = await checkFile(db, file.dataType, file.content, file.numberFormat, file.sourceRows);
+    if (file.noRaw) check.raw = null;
     const failed = check.missingColumns.length > 0 || check.rows.length === 0;
     const b = await db.query(
       `insert into import_batch (channel, data_type, file_name, status, rows_total, rows_ok, rows_error, file_sha256, finished_at, created_by, updated_by, data_source_id)
@@ -248,6 +258,7 @@ async function save(user: CurrentUser, file: FileInput, batchId: number) {
 
     // Check again: the database may have changed since the preview (another upload, a feed).
     const check = await checkFile(db, file.dataType, file.content, file.numberFormat, file.sourceRows);
+    if (file.noRaw) check.raw = null;
     if (check.rows.length !== batch.rows_ok || check.rowsError !== batch.rows_error) {
       throw new HttpError(409, "The data in the app changed since this preview, so the result would differ. Preview the file again.");
     }
@@ -361,7 +372,9 @@ async function mappedFile(sourceId: unknown, dataType: DataType, mappingFrom: "b
   }
   const file: FileInput = {
     dataType, fileName: `${source.name} · ${TEMPLATES[dataType].label}`.slice(0, 200), content: mapped.content,
-    numberFormat: source.numberFormat, sha256: mapped.sha256, sourceId: source.id, sourceRows: mapped.sourceRows,
+    numberFormat: source.numberFormat, sha256: mapped.sha256, sourceId: source.id,
+    // An SAP table is itself the original record (migration 0021): no second copy in source_record.
+    sourceRows: mapped.sourceRows, noRaw: isSapAddress(source.url),
   };
   return { file, mapped };
 }
@@ -421,10 +434,11 @@ async function fetchOnce(source: { id: number; url: string; headerName: string |
 }
 
 /** One kind of data from a fetched feed, checked as a file would be (inside the caller's transaction). */
-async function checkKind(db: pg.ClientBase, source: { mapping: Partial<Record<DataType, Mapping>>; numberFormat: "en" | "id" }, got: Fetched, t: DataType) {
+async function checkKind(db: pg.ClientBase, source: { url: string; mapping: Partial<Record<DataType, Mapping>>; numberFormat: "en" | "id" }, got: Fetched, t: DataType) {
   const mapped = toCsv(t, got.fields, got.rows, source.mapping[t]!, source.numberFormat);
   const tooBig = mapped.content.length > MAX_SOURCE_CHARS;
   const check = await checkFile(db, t, tooBig ? "" : mapped.content, source.numberFormat, mapped.sourceRows);
+  if (isSapAddress(source.url)) check.raw = null; // the SAP table is the original record (migration 0021)
   if (tooBig) check.errors.unshift({ rowNo: 1, column: null, message: "The mapped data is larger than 24 MB; ask for a smaller feed (for example one year at a time)." });
   const failed = check.missingColumns.length > 0 || check.rows.length === 0;
   return { mapped, check, failed };
@@ -577,6 +591,8 @@ async function loadSourcesInOrder(ids: number[], byHand?: CurrentUser) {
   for (const t of LOAD_ORDER) {
     for (const r of ready) {
       if (!r.source.mapping[t] || Object.keys(r.source.mapping[t]!).length === 0) continue;
+      // An SAP table n8n has not written yet is skipped, not logged as a failed load.
+      if (isSapAddress(r.source.url) && r.got.rows.length === 0) continue;
       if (Date.now() - started > NIGHTLY_BUDGET_MS) { left.push({ sourceId: r.source.id, dataType: t }); continue; }
       loaded.push(await loadKind(r.source, r.user, r.got, t, !byHand));
     }
@@ -584,7 +600,7 @@ async function loadSourcesInOrder(ids: number[], byHand?: CurrentUser) {
   for (const r of ready) {
     const mine = loaded.filter((l) => l.sourceId === r.source.id);
     const rest = left.filter((l) => l.sourceId === r.source.id);
-    const text = mine.length
+    const text = isSapAddress(r.source.url) && r.got.rows.length === 0 ? "nothing: the SAP table is empty (n8n has not written it yet)" : mine.length
       ? mine.map((l) => `${TEMPLATES[l.dataType].label} ${l.rowsOk.toLocaleString("en")}${l.rowsError ? ` (${l.rowsError.toLocaleString("en")} with errors)` : ""}`).join(", ")
       : "nothing mapped yet";
     await finishSource(r.source.id, `${label}: ${r.got.rows.length.toLocaleString("en")} records; saved ${text}${rest.length ? `; not reached in time: ${rest.map((l) => TEMPLATES[l.dataType].label).join(", ")}` : ""}`, !byHand);

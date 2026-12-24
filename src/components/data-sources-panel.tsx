@@ -59,6 +59,19 @@ export function DataSourcesPanel() {
   }
 
   const open = sources?.find((s) => s.id === openId) ?? null;
+  const sapSources = (sources ?? []).filter((s) => s.url.startsWith("sap:"));
+  const [sapBusy, setSapBusy] = useState(false);
+  // Every SAP table in one go, in load order (suppliers, items, PO lines, MRReg, GRPO).
+  async function loadSap() {
+    setError(""); setNotice(""); setSapBusy(true);
+    try {
+      const r = await api<{ loaded: { dataType: DataType; rowsOk: number; rowsError: number }[]; problems: { error: string }[]; leftForTomorrow: unknown[] }>("/api/uploads", { method: "POST", body: { action: "sapLoadAll" } });
+      const text = r.loaded.map((l) => `${TEMPLATES[l.dataType].label} ${l.rowsOk.toLocaleString("en")}${l.rowsError ? ` (${l.rowsError.toLocaleString("en")} with errors, see the upload log)` : ""}`).join(", ");
+      if (r.problems.length) setError(r.problems.map((p) => p.error).join(" "));
+      setNotice(`SAP tables loaded: ${text || "nothing"}.${r.leftForTomorrow.length ? " Some tables were not reached in time: press again." : ""}`);
+      await load();
+    } catch (e) { setError((e as Error).message); } finally { setSapBusy(false); }
+  }
   return (
     <div className="space-y-4">
       <Alert>
@@ -73,6 +86,21 @@ export function DataSourcesPanel() {
       <Message kind="error">{error}</Message>
       <Message kind="success">{notice}</Message>
 
+      {sapSources.length > 0 && (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+            <div className="space-y-1.5">
+              <CardTitle>SAP tables (written by n8n)</CardTitle>
+              <CardDescription>
+                n8n runs the [VMS-EVAL] SAP Service Layer queries and writes the answers into the SAP tables of this app's database (schema sap). This loads them into the app,
+                with the same checks as a file, in order: suppliers, items, PO lines, MRReg, GRPO. Switch "Every night" on per source to load them every night.
+              </CardDescription>
+            </div>
+            <Button onClick={() => void loadSap()} disabled={sapBusy}><CloudDownload /> {sapBusy ? "Loading…" : "Load all SAP tables"}</Button>
+          </CardHeader>
+        </Card>
+      )}
+
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
           <div className="space-y-1.5">
@@ -86,7 +114,7 @@ export function DataSourcesPanel() {
             <DataTable dense rows={sources} rowKey={(s) => s.id} label="Data sources" empty="No data source yet. Add the address and key from the other system."
               columns={[
                 { id: "name", header: "Source", cell: (s) => <button className="text-left font-medium underline-offset-4 hover:underline" onClick={() => setOpenId(s.id)}>{s.name}</button> },
-                { id: "url", header: "Address", filter: false, wrap: true, cell: (s) => <span className="leading-tight"><span className="block font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]"><span className="font-semibold text-foreground">GET</span> {s.url}</span>
+                { id: "url", header: "Address", filter: false, wrap: true, cell: (s) => <span className="leading-tight"><span className="block font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{s.url.startsWith("sap:") ? <>SAP table <span className="font-semibold text-foreground">{s.url.slice(4)}</span></> : <><span className="font-semibold text-foreground">GET</span> {s.url}</>}</span>
                   {isN8nTestUrl(s.url) && <Pill tone="warn" className="mt-1" title="n8n test address: answers only while the workflow is listening in the n8n editor. Use the /webhook/ address of the active workflow."><TriangleAlert className="size-3.5" /> Test address</Pill>}</span> },
                 { id: "key", header: "Key", nowrap: true, filter: (s) => (s.hasKey ? "Stored" : "None"), cell: (s) => s.hasKey
                   ? <span className="inline-flex items-center gap-1 text-xs"><KeyRound className="size-3.5 text-muted-foreground" /><span className="font-mono">{s.headerName}</span> <span className="text-muted-foreground">…{s.keyHint || "••••"}</span></span>
@@ -326,7 +354,7 @@ function SourceWorkbench({ source, onChanged }: { source: Source; onChanged: () 
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
         <div className="space-y-1.5">
           <CardTitle className="flex items-center gap-2"><CloudDownload className="size-4 text-muted-foreground" />{source.name}</CardTitle>
-          <CardDescription className="font-mono text-xs [overflow-wrap:anywhere]">GET {source.url}{source.hasKey && <> · {source.headerName}: …{source.keyHint || "••••"}</>}</CardDescription>
+          <CardDescription className="font-mono text-xs [overflow-wrap:anywhere]">{source.url.startsWith("sap:") ? `SAP table sap.${source.url.slice(4)} (written by n8n)` : `GET ${source.url}`}{source.hasKey && <> · {source.headerName}: …{source.keyHint || "••••"}</>}</CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void previewAll()} disabled={busy !== "" || passed.length === 0} title={passed.length ? "Fetch once and preview every kind of data whose mapping passed a preview, together, in load order; then save them all at once" : noneYet}>

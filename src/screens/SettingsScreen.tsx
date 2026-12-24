@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Eye, Pencil, Plus, Save, Trash2, TriangleAlert, X } from "lucide-react";
 import { api, ApiError } from "../api";
 import { can, type Role } from "../../api/_lib/permissions";
-import { ACTUAL_DATE_LABELS, DUE_DATE_LABELS, FORMULA_METRICS, GRADES, METRICS, METRIC_LABELS, type FormulaMetric, type Parameters, PO_VALUE_CURRENCIES, PO_VALUE_CURRENCY_LABELS } from "../../api/_lib/settings/parameters";
+import { ACTUAL_DATE_LABELS, DUE_DATE_LABELS, FORMULA_METRICS, GRADES, METRICS, METRIC_LABELS, type FormulaMetric, type Parameters, PO_VALUE_CURRENCY_LABELS } from "../../api/_lib/settings/parameters";
 import { describeFormula } from "../../api/_lib/settings/formula-text";
 import {
   ACTION_LABELS, CONDITION_LABELS, CONDITION_TARGET, CONDITION_TYPES, TARGET_LABELS, describeCondition, isListed,
@@ -32,13 +32,14 @@ import { Textarea } from "@/components/ui/textarea";
 // ---- what the API sends ----
 interface Variant { id: number; code: string; metric: FormulaMetric; name: string; description: string | null }
 interface VendorGroup { vendorGroupId: number; code: string; name: string; countryType: string; suppliers: number; show: boolean; score: boolean }
+interface SupplierSwitch { supplierId: number; vendorCode: string; name: string; groupCode: string; groupName: string; show: boolean; score: boolean; updatedBy: string; updatedAt: string }
 interface FlagRule { id: number; name: string; target: string; condition: Condition; action: FlagAction; active: boolean; updatedAt: string; updatedBy: string }
 interface SetDetail {
   id: number; status: "draft" | "approved";
   period: { id: number; code: string; startDate: string; endDate: string; trialRound: boolean } | null;
   parameters: Parameters;
   variants: Partial<Record<FormulaMetric, { id: number; code: string; name: string }>>;
-  vendorGroups: VendorGroup[]; flagRules: FlagRule[];
+  vendorGroups: VendorGroup[]; supplierSwitches?: SupplierSwitch[]; flagRules: FlagRule[];
   copiedFromId: number | null; approvedBy: string | null; approvedAt: string | null; updatedAt: string; updatedBy: string;
   problems: Problem[]; missing: string[];
 }
@@ -100,7 +101,6 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
   const mayEdit = can(role, "settings.edit");
 
   const [variants, setVariants] = useState<Variant[]>([]);
-  const [currenciesInUse, setCurrenciesInUse] = useState<{ currency: string; pos: number; latestPo: string | null }[]>([]);
   const [detail, setDetail] = useState<SetDetail | null>(null);
   const [form, setForm] = useState<Parameters | null>(null);
   const [problems, setProblems] = useState<Problem[]>([]);
@@ -122,8 +122,8 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
   }
 
   useEffect(() => {
-    api<{ general: SetDetail; variants: Variant[]; currenciesInUse?: { currency: string; pos: number; latestPo: string | null }[] }>("/api/settings")
-      .then((r) => { setVariants(r.variants); setCurrenciesInUse(r.currenciesInUse ?? []); show(r.general); })
+    api<{ general: SetDetail; variants: Variant[] }>("/api/settings")
+      .then((r) => { setVariants(r.variants); show(r.general); })
       .catch((e) => setError(e.message));
   }, []);
   // A new section starts without the last section's messages.
@@ -324,9 +324,11 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
                   <SwitchRow id="s-po" label="PO value in the period" checked={form.scope.poValue.on} disabled={!editable} onChange={(v) => change("scope.poValue.on", v)} />
                   <NumberField id="s-po-min" label="At least (Rp)" value={form.scope.poValue.minIdr} disabled={!editable || !form.scope.poValue.on}
                     onChange={(v) => change("scope.poValue.minIdr", v)} hint={form.scope.poValue.minIdr ? `Rp ${num(form.scope.poValue.minIdr)}` : undefined} {...field("scope.poValue.minIdr")} />
-                  <ChoiceField id="s-po-cur" label="Which POs count" value={form.scope.poValue.currency ?? "idr_only"} disabled={!editable || !form.scope.poValue.on}
-                    onChange={(v) => change("scope.poValue.currency", v)} options={PO_VALUE_CURRENCIES.map((k) => [k, PO_VALUE_CURRENCY_LABELS[k]])} {...field("scope.poValue.currency")} />
-                  <p className="text-xs text-muted-foreground">"Converted at our rates": a PO in USD, CNY… counts at the rate below; a currency without a rate counts at the IDR amount SAP gives (PO Line Total (LC)) and the run lists it. "IDR only" leaves Import suppliers without a PO value.</p>
+                  {/* Decision 24 Dec 2026 (SPEC Q-05): currency follows SAP. Every PO counts at the IDR amount SAP gives per line. */}
+                  <p className="text-xs text-muted-foreground">
+                    Every PO counts, in any currency, at the IDR amount SAP gives per line (LineTotal). A PO in USD, CNY… is converted by SAP at its own rate; the app keeps no rates.
+                    {form.scope.poValue.currency && form.scope.poValue.currency !== "sap_idr" && <> These settings still say "{PO_VALUE_CURRENCY_LABELS[form.scope.poValue.currency]}": <button type="button" className="underline" disabled={!editable} onClick={() => change("scope.poValue.currency", "sap_idr")}>switch to SAP's IDR amount</button>.</>}
+                  </p>
                 </div>
                 <div className="space-y-3">
                   <SwitchRow id="s-grpo" label="GRPO receipt lines in the period" checked={form.scope.grpoLines.on} disabled={!editable} onChange={(v) => change("scope.grpoLines.on", v)} />
@@ -334,13 +336,6 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
                     onChange={(v) => change("scope.grpoLines.min", v)} {...field("scope.grpoLines.min")} />
                 </div>
                 <div className="sm:col-span-2"><FieldProblems messages={problems.filter((p) => p.field === "scope").map((p) => p.message)} /></div>
-                <div className="space-y-2 sm:col-span-2">
-                  <Label>Currency rates (IDR for 1 unit)</Label>
-                  <p className="text-xs text-muted-foreground">SAP sends the amounts of USD, CNY… POs already in IDR; those count at SAP's IDR amount as sent (SPEC Q-54). A rate is only used for a line whose amount is not in IDR (no IDR amount from SAP). Each run keeps the rates it was made with.</p>
-                  <CurrencyRates rates={form.currencyRates ?? []} inUse={currenciesInUse} disabled={!editable || form.scope.poValue.currency !== "own_rate"}
-                    onChange={(rates) => change("currencyRates", rates)} />
-                  <FieldProblems messages={problemFor("currencyRates")} />
-                </div>
               </CardContent>
             </Card>
 
@@ -352,8 +347,10 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
               <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <NumberField id="p-ns" label="Non-standard when the quantity differs by more than" suffix="%" value={form.price.nonStandardPct} disabled={!editable}
                   onChange={(v) => change("price.nonStandardPct", v)} {...field("price.nonStandardPct")} />
-                <NumberField id="p-min" label="Score an item with more than … standard purchases" value={form.price.minStandardPurchasesMoreThan} disabled={!editable}
-                  onChange={(v) => change("price.minStandardPurchasesMoreThan", v)} {...field("price.minStandardPurchasesMoreThan")} />
+                {form.price.minStandardPurchasesMoreThan > 0 && (
+                  <NumberField id="p-min" label="Score an item with more than … standard purchases (0 = no limit)" value={form.price.minStandardPurchasesMoreThan} disabled={!editable}
+                    onChange={(v) => change("price.minStandardPurchasesMoreThan", v)} {...field("price.minStandardPurchasesMoreThan")} />
+                )}
                 <NumberField id="p-look" label="Base price looks back" suffix="months" value={form.price.baseLookbackMonths} disabled={!editable}
                   onChange={(v) => change("price.baseLookbackMonths", v)} {...field("price.baseLookbackMonths")} />
                 <NumberField id="p-allow" label="Allowance per month" suffix="%" value={form.price.allowancePctPerMonth} disabled={!editable}
@@ -457,6 +454,9 @@ function ScoringSettings({ role, section }: { role: Role; section: string }) {
                 )}
               </CardContent>
             </Card>
+            <SupplierSwitches switches={detail.supplierSwitches ?? []} groups={detail.vendorGroups} editable={editable} busy={busy}
+              onSet={(x, show, score) => void act({ action: "setSupplier", supplierId: x.supplierId, show, score }, `${x.vendorCode}: Show ${show ? "on" : "off"}, Score ${score ? "on" : "off"}.`)}
+              onReset={(x) => void act({ action: "setSupplier", supplierId: x.supplierId, reset: true }, `${x.vendorCode} follows its vendor group again.`)} />
           </TabsContent>
 
           {/* ---------- Flag rules ---------- */}
@@ -595,56 +595,6 @@ function SwitchRow({ id, label, checked, disabled, onChange }: { id: string; lab
     <div className="flex items-center gap-2">
       <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} />
       <Label htmlFor={id}>{label}</Label>
-    </div>
-  );
-}
-
-/**
- * The rate per foreign currency (user request 22 Dec 2026). Lists the currencies of the loaded POs
- * that still have no rate, each with a button to add it.
- */
-function CurrencyRates({ rates, inUse, disabled, onChange }: {
-  rates: { currency: string; idrPerUnit: number | null }[]; inUse: { currency: string; pos: number; latestPo: string | null }[];
-  disabled: boolean; onChange: (rates: { currency: string; idrPerUnit: number | null }[]) => void;
-}) {
-  const set = (i: number, patch: Partial<{ currency: string; idrPerUnit: number | null }>) => onChange(rates.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const missing = inUse.filter((c) => !rates.some((r) => r.currency.trim().toUpperCase() === c.currency));
-  return (
-    <div className="max-w-xl space-y-2">
-      <Table aria-label="Currency rates">
-        <TableHeader><TableRow><TableHead className="w-32">Currency</TableHead><TableHead>IDR for 1 unit</TableHead><TableHead className="w-40">POs loaded</TableHead>{!disabled && <TableHead className="w-10" />}</TableRow></TableHeader>
-        <TableBody>
-          {rates.map((r, i) => {
-            const used = inUse.find((c) => c.currency === r.currency.trim().toUpperCase());
-            return (
-              <TableRow key={i}>
-                <TableCell className="py-1"><Input aria-label={`Currency, row ${i + 1}`} className="h-8 font-mono uppercase" maxLength={3} value={r.currency} disabled={disabled}
-                  onChange={(e) => set(i, { currency: e.target.value.toUpperCase() })} /></TableCell>
-                <TableCell className="py-1"><Input aria-label={`IDR for 1 ${r.currency || "unit"}`} inputMode="decimal" className="h-8 tabular-nums" value={r.idrPerUnit ?? ""} disabled={disabled}
-                  onChange={(e) => set(i, { idrPerUnit: toNumber(e.target.value) })} />
-                  {/* Shown as read, so "16.250" typed as a thousands separator (read 16,25) is seen at once. */}
-                  {r.idrPerUnit !== null && Number.isFinite(r.idrPerUnit) && (
-                    <span className={cn("mt-0.5 block text-[11px] tabular-nums", r.idrPerUnit < 100 ? "text-tone-warn" : "text-muted-foreground")}>
-                      1 {r.currency || "unit"} = Rp {r.idrPerUnit.toLocaleString("id-ID", { maximumFractionDigits: 4 })}{r.idrPerUnit < 100 ? " — check: type 16250, not 16.250" : ""}
-                    </span>
-                  )}</TableCell>
-                <TableCell className="py-1 text-xs text-muted-foreground">{used ? `${num(used.pos)} POs, newest ${used.latestPo ?? "–"}` : "none loaded"}</TableCell>
-                {!disabled && <TableCell className="py-1"><Button variant="ghost" size="icon-sm" aria-label={`Remove rate ${i + 1}`} onClick={() => onChange(rates.filter((_, j) => j !== i))}><X /></Button></TableCell>}
-              </TableRow>
-            );
-          })}
-          {rates.length === 0 && <TableRow><TableCell colSpan={4} className="py-2 text-xs text-muted-foreground">No rate yet: POs in other currencies count at SAP's IDR amount.</TableCell></TableRow>}
-        </TableBody>
-      </Table>
-      {missing.length > 0 && (
-        <p className="flex flex-wrap items-center gap-1.5 text-xs text-tone-warn">
-          No rate yet for: {missing.map((c) => (
-            <Button key={c.currency} variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={disabled}
-              onClick={() => onChange([...rates, { currency: c.currency, idrPerUnit: null }])}><Plus /> {c.currency} ({num(c.pos)} POs)</Button>
-          ))}
-        </p>
-      )}
-      {!disabled && <Button variant="outline" size="sm" onClick={() => onChange([...rates, { currency: "", idrPerUnit: null }])}><Plus /> Add a currency</Button>}
     </div>
   );
 }
@@ -790,5 +740,85 @@ function PreviewText({ preview }: { preview: Preview }): ReactNode {
         <p className="text-tone-warn">Not loaded yet (check the code or upload the master data): {preview.unknown!.join(", ")}</p>
       )}
     </div>
+  );
+}
+
+/**
+ * Show and Score for single suppliers (user request 24 Dec 2026). A supplier's own switches win over
+ * its vendor group's; "Follow group" removes them. Show applies at once to every run; Score to runs
+ * made from now on.
+ */
+function SupplierSwitches({ switches, groups, editable, busy, onSet, onReset }: {
+  switches: SupplierSwitch[]; groups: VendorGroup[]; editable: boolean; busy: boolean;
+  onSet: (x: { supplierId: number; vendorCode: string }, show: boolean, score: boolean) => void;
+  onReset: (x: { supplierId: number; vendorCode: string }) => void;
+}) {
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<{ id: number; vendorCode: string; name: string; groupCode: string; groupName: string }[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const text = q.trim();
+    if (text.length < 2) { setFound(null); return; }
+    const t = setTimeout(() => {
+      api<{ rows: { id: number; vendorCode: string; name: string; groupCode: string; groupName: string }[] }>(`/api/master?type=suppliers&q=${encodeURIComponent(text)}&limit=20`)
+        .then((r) => { setFound(r.rows); setError(null); }).catch((e) => setError((e as Error).message));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [q]);
+  const groupOf = (code: string) => groups.find((g) => g.code === code);
+  const own = new Map(switches.map((x) => [x.supplierId, x]));
+  const rows = [
+    ...switches.map((x) => ({ supplierId: x.supplierId, vendorCode: x.vendorCode, name: x.name, groupCode: x.groupCode, groupName: x.groupName })),
+    ...(found ?? []).filter((f) => !own.has(Number(f.id))).map((f) => ({ supplierId: Number(f.id), vendorCode: f.vendorCode, name: f.name, groupCode: f.groupCode, groupName: f.groupName })),
+  ];
+  return (
+    <Card className="mt-4">
+      <CardHeader>
+        <CardTitle>Single suppliers</CardTitle>
+        <CardDescription>
+          A supplier's own Show and Score win over its vendor group's. Show applies at once, in every run; Score applies to runs made from now on.
+          "Follow group" removes the supplier's own switches.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Input aria-label="Find a supplier" placeholder="Find a supplier by vendor code or name (2 letters or more)" value={q} onChange={(e) => setQ(e.target.value)} className="max-w-md" />
+        {error && <Message kind="error">{error}</Message>}
+        {rows.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{q.trim().length >= 2 && found ? "No supplier found." : "No supplier has its own switches. Every supplier follows its vendor group."}</p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow><TableHead>Vendor code</TableHead><TableHead>Name</TableHead><TableHead>Vendor group</TableHead><TableHead>Show</TableHead><TableHead>Score</TableHead><TableHead /></TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((x) => {
+                const mine = own.get(x.supplierId);
+                const g = groupOf(x.groupCode);
+                const show = mine?.show ?? g?.show ?? true;
+                const score = mine?.score ?? g?.score ?? true;
+                return (
+                  <TableRow key={x.supplierId}>
+                    <TableCell className="font-mono text-xs">{x.vendorCode}</TableCell>
+                    <TableCell>{x.name}</TableCell>
+                    <TableCell className="text-sm">{x.groupName} <span className="text-xs text-muted-foreground">({x.groupCode})</span></TableCell>
+                    {(["show", "score"] as const).map((k) => (
+                      <TableCell key={k}>
+                        <Switch aria-label={`${k === "show" ? "Show" : "Score"} ${x.vendorCode}`} checked={k === "show" ? show : score} disabled={!editable || busy}
+                          onCheckedChange={(v) => onSet(x, k === "show" ? v : show, k === "score" ? v : score)} />
+                      </TableCell>
+                    ))}
+                    <TableCell className="text-right">
+                      {mine
+                        ? <Button size="xs" variant="outline" disabled={!editable || busy} onClick={() => onReset(x)}>Follow group</Button>
+                        : <span className="text-xs text-muted-foreground">Follows group</span>}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
   );
 }

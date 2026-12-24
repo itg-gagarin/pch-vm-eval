@@ -10,7 +10,7 @@ Claude Code keeps this file current.
 - **Database changes on deploy:** every Vercel build runs the migrations first (`npm run vercel-build`) against that environment's `DATABASE_URL`, and skips them when none is set
 - **How to run it on your computer:** see below.
 - **Sign-in:** dummy login (made-up users, one per role) on preview and local copies only; the company login (SPEC Q-02) replaces it before go-live
-- **Scheduled jobs (planned):** NCF platform sync daily; Delivery Google Sheet sync on change; SAP pull monthly (via n8n, pending approval); long scoring runs as background jobs. All on GitHub Actions.
+- **Scheduled jobs (planned):** NCF platform sync daily; Delivery Google Sheet sync on change; SAP data written by n8n into schema `sap` (24 Dec 2026), loaded nightly by the app; long scoring runs as background jobs.
 - **Secrets it needs:** see `.env.example` (names only)
 - **Last session:** see `HANDOFF.md`
 
@@ -46,6 +46,19 @@ Open http://localhost:5173 and sign in with a dummy user (one per role). The men
 **Saved views** (17 Dec 2026): a table gets a "Views" chip row with `views={{ screen: "<name>" }}` on `DataTable` (`src/components/saved-views.tsx`); a table with its own toolbar filters passes them as `extra` / `onExtra` so a view keeps them too (see the PCH report). Views are stored per person in `saved_view` through `api/views.ts`. The app now has 10 API functions; Vercel's Hobby plan allows 12.
 
 **MRReg** (17 Dec 2026): upload template "MRReg lines" (`mrreg`), Master data → MRReg. Kept and shown only; not used in scores (SPEC Q-43).
+
+**SAP tables written by n8n** (since 24 Dec 2026, DECISIONS): n8n runs the six [VMS-EVAL] SAP Service Layer queries and writes each answer with the Postgres node, "Insert or update", into the app's database, schema `sap`:
+
+| SAP query | Table | Match on (key) |
+|---|---|---|
+| vms_suppliers | `sap.vms_suppliers` | `vendor_code` |
+| vms_items | `sap.vms_items` | `item_code` |
+| vms_po_lines_v2 | `sap.vms_po_lines` | `po_doc_entry` + `line_no` |
+| vms_mrreg_lines | `sap.vms_mrreg_lines` | `sap_doc_entry` + `line_no` |
+| vms_grpo_lines | `sap.vms_grpo_lines` | `sap_doc_entry` + `line_no` |
+| vms_grpo_returns | `sap.vms_grpo_returns` | `return_doc_entry` + `return_line_no` |
+
+The columns are the query's aliases (plus n8n's `batch` and `batch_rows`), so "Map automatically" works. Never write the app's own tables in schema `public` (for example `public.mrreg_line`): they need the app's ids and checks. The tables join on the SAP keys (indexes on vendor, item, PO number and line, PO DocEntry and line, MRReg number, GRPO DocEntry and line); they have no foreign keys, so n8n can fill them in any order. Master data → Data sources → **Load all SAP tables** loads them into the app (suppliers, items, PO lines, MRReg, GRPO, with returns summed per GRPO line), or switch "Every night" on per "SAP table" source. NCF data keeps coming from the NCF platform's API.
 
 **Receiving data with an API key** (the app receives data from the NCF platform, n8n, an SAP export job): Admin makes a key under Master data → Data sources → "Other way round". While production is behind Vercel Authentication, outside systems cannot reach it. It is shown once; store it in the sending system's secret settings, never in code or chat. The system sends `POST /api/uploads` with the header `Authorization: Bearer <key>` and a JSON body: `{ "action": "ncfSync", "records": [...] }` for NCF records, or `{ "action": "preview", "dataType": "po", "fileName": "po.csv", "content": "<CSV text>" }` then `{ "action": "save", "batchId": <id> }` for SAP CSV data. A key can only send data; revoke it in the same tab.
 

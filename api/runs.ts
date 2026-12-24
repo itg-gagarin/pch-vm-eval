@@ -44,6 +44,7 @@ import type { CurrentUser } from "./_lib/auth.js";
 import type pg from "pg";
 import { compare, decideScope, loadActivity, loadNonIdrPos, type ScopeRule } from "./_lib/runs/scope.js";
 import { buildSnapshot, freezeForRun } from "./_lib/settings/store.js";
+import { frozenScore, loadLiveSwitches, shownNow, type LiveSwitches } from "./_lib/runs/switches.js";
 
 type Snapshot = Awaited<ReturnType<typeof buildSnapshot>>;
 
@@ -94,7 +95,8 @@ export const GET = handle(async (request) => {
   // A run a role may not see answers like a run that does not exist.
   if (!run || !canSeeRun(user.role, run.status)) throw new HttpError(404, "This run does not exist.");
   const snapshot = run.settings_snapshot as Snapshot;
-  const groups = new Map(snapshot.vendorGroups.map((g) => [g.code, g]));
+  // Show follows the current settings, Score the run's frozen copy (switches.ts).
+  const groups: Switches = { snapshot, live: await loadLiveSwitches(db) };
 
   // Drill-down: one supplier's lines.
   if (params.get("supplier") !== null) {
@@ -149,7 +151,7 @@ export const GET = handle(async (request) => {
   // The non-standard price review list (SPEC 3.7, REQ-014), at most 5,000 lines.
   if (params.get("lines") === "non_standard") {
     const lines = (await db.query(
-      `select l.id, x.id as supplier_id, x.vendor_code, x.name, vg.code as group_code, l.detail,
+      `select l.id, x.id as supplier_id, x.vendor_code, x.name, vg.code as group_code, x.vendor_group_id, l.detail,
               (select i.description from item i where i.item_code = l.detail->>'itemCode' and i.deleted_at is null limit 1) as item_name,
               (select jsonb_build_object('reason', e.reason, 'by', u.name, 'at', e.excluded_at)
                  from line_exclusion e join app_user u on u.id = e.excluded_by where e.line_result_id = l.id and e.deleted_at is null) as exclusion,
@@ -160,7 +162,7 @@ export const GET = handle(async (request) => {
         where l.score_run_id = $1 and l.metric = 'price' and l.status = 'non_standard' and l.deleted_at is null
         order by l.detail->>'itemCode', l.detail->>'uom', l.detail->>'poDate', l.detail->>'poNo' limit 5000`,
       [runId],
-    )).rows.filter((l) => groups.get(l.group_code)?.show ?? true);
+    )).rows.filter((l) => shownNow(groups.live, Number(l.supplier_id), Number(l.vendor_group_id)));
     return json({ lines: lines.map((l) => ({ supplierId: Number(l.supplier_id), vendorCode: l.vendor_code, name: l.name, metric: "price", status: "non_standard", points: null, ...l.detail, itemName: l.item_name ?? null, id: Number(l.id), exclusion: l.exclusion, flags: l.flags })) });
   }
 
@@ -321,12 +323,15 @@ export const POST = handle(async (request) => {
 async function computeScope(
   client: import("pg").PoolClient, runId: number, snapshot: Snapshot, rule: ScopeRule, start: string, end: string, by: string,
 ) {
-  const scored = new Map(snapshot.vendorGroups.map((g) => [g.code, g.score]));
   // Runs frozen before slice 19 have no currency choice: they kept Release 1's rule (IDR only).
   const currency = snapshot.parameters.scope.poValue.currency ?? "idr_only";
   const rates = snapshot.parameters.currencyRates ?? [];
   const activity = await loadActivity(client, start, end, currency, rates);
-  const decided = activity.map((a) => ({ a, d: decideScope(a, snapshot.parameters.scope, scored.get(a.groupCode) ?? true) }));
+  // Score switches as frozen in the run: the supplier's own, else its vendor group's (switches.ts).
+  const decided = activity.map((a) => {
+    const sw = frozenScore(snapshot, a.supplierId, { id: a.groupId, code: a.groupCode, name: a.groupName });
+    return { a, d: decideScope(a, snapshot.parameters.scope, sw.score, sw.why) };
+  });
   if (decided.length) {
     // One insert for every supplier (about 600 a period).
     await client.query(
@@ -363,11 +368,15 @@ function toId(value: unknown, name: string): number {
   return n;
 }
 
-type GroupSwitch = { code: string; name: string; show: boolean; score: boolean };
-/** One row per supplier of a run (or just one supplier), with its scope and scores. */
-async function supplierRows(runId: number, groups: Map<string, GroupSwitch>, supplierId: number | null = null) {
+type Switches = { snapshot: Snapshot; live: LiveSwitches };
+/**
+ * One row per supplier of a run (or just one supplier), with its scope and scores. groupShown: listed
+ * now (current Show switches); groupScored: scored in this run (frozen Score switches). Both take the
+ * supplier's own switch first, then its vendor group's.
+ */
+async function supplierRows(runId: number, groups: Switches, supplierId: number | null = null) {
   return (await getPool().query(
-    `select s.supplier_id, x.vendor_code, x.name, vg.code as group_code, vg.name as group_name, vg.country_type,
+    `select s.supplier_id, x.vendor_code, x.name, vg.id as group_id, vg.code as group_code, vg.name as group_name, vg.country_type,
             s.po_value::float8 as po_value, s.grpo_line_count, s.in_scope_and, s.in_scope_or, s.in_scope, s.scope_reason,
             s.delivery::float8 as delivery, s.quality::float8 as quality, s.responsiveness::float8 as responsiveness, s.price::float8 as price, s.na_reasons,
             s.total::float8 as total, s.grade, s.action,
@@ -384,12 +393,13 @@ async function supplierRows(runId: number, groups: Map<string, GroupSwitch>, sup
       order by s.po_value desc, x.vendor_code`,
     [runId, supplierId],
   )).rows.map((r) => {
-    const g = groups.get(r.group_code);
+    const sid = Number(r.supplier_id);
+    const scored = frozenScore(groups.snapshot, sid, { id: Number(r.group_id), code: r.group_code, name: r.group_name });
     return {
       supplierId: Number(r.supplier_id), vendorCode: r.vendor_code, name: r.name, groupCode: r.group_code, groupName: r.group_name,
       localImport: r.country_type as "Local" | "Import",
       poValue: Number(r.po_value), grpoLines: r.grpo_line_count, inAnd: r.in_scope_and, inOr: r.in_scope_or, inScope: r.in_scope,
-      reason: r.scope_reason, groupShown: g?.show ?? true, groupScored: g?.score ?? true,
+      reason: r.scope_reason, groupShown: shownNow(groups.live, sid, Number(r.group_id)), groupScored: scored.score, scoreOffWhy: scored.why,
       delivery: r.delivery, quality: r.quality, responsiveness: r.responsiveness, price: r.price, priceNonStandard: r.price_non_standard, deliveryCounted: r.delivery_counted, deliveryWaiting: r.delivery_waiting, naReasons: r.na_reasons,
       total: r.total as number | null, grade: r.grade as string | null, action: r.action as string | null, openFlags: r.open_flags, openHolds: r.open_holds, exclusions: r.exclusions,
     };
@@ -830,9 +840,10 @@ async function dashboard(user: CurrentUser, params: URLSearchParams) {
     (groupFilter.length === 0 || groupFilter.includes(x.groupCode)) && (!liParam || x.localImport === liParam);
   // The vendor groups of the chosen run, for the filter (before the filter is applied).
   let groupOptions: { code: string; name: string; localImport: string; suppliers: number }[] = [];
+  const live = await loadLiveSwitches(getPool());
   const summary = async (r: typeof latest, withOptions = false) => {
     const snap = r.settings_snapshot as Snapshot;
-    const rows = await supplierRows(Number(r.id), new Map(snap.vendorGroups.map((g) => [g.code, g])));
+    const rows = await supplierRows(Number(r.id), { snapshot: snap, live });
     if (withOptions) {
       const m = new Map<string, { code: string; name: string; localImport: string; suppliers: number }>();
       for (const x of rows.filter((y) => y.groupShown && y.inScope)) {

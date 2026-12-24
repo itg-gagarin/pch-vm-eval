@@ -215,7 +215,7 @@ describe.skipIf(!TEST_DATABASE_URL)("settings (/api/settings)", () => {
       expect(snap.period.trialRound).toBe(true);
       expect(snap.approvedBy).toBe("Dummy Evaluator");
       expect(snap.variants.price).toBe("PRICE_POINTS_DIV_2");
-      expect(snap.vendorGroups.find((g) => g.code === "G20")).toEqual({ code: "G20", name: "V. Import Timber", show: true, score: false });
+      expect(snap.vendorGroups.find((g) => g.code === "G20")).toMatchObject({ code: "G20", name: "V. Import Timber", show: true, score: false });
       expect(snap.flagRules.map((r) => r.name)).toEqual(["SAP return with no NCF"]); // inactive rules are not copied
 
       // The frozen copy refuses changes, through the app and the database.

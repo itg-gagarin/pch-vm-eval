@@ -53,7 +53,7 @@ export function describeFormula(metric: FormulaMetric, code: string | null | und
     case "PRICE_POINTS_DIV_2":
     case "PRICE_WITHIN_ALLOWANCE_100": {
       const pr = p.price;
-      const base = `Unit price per PO line; a price more than ${fmt(pr.nonStandardPct)}% above or below the item's median is non-standard (review list, not scored); an item needs more than ${pr.minStandardPurchasesMoreThan} standard purchases. Base = average standard price in the nearest earlier month with purchases, up to ${pr.baseLookbackMonths} months back; allowance ${fmt(pr.allowancePctPerMonth)}% per month back.`;
+      const base = `Unit price per PO line; a price more than ${fmt(pr.nonStandardPct)}% above or below the item's median is non-standard (review list, not scored); ${pr.minStandardPurchasesMoreThan > 0 ? `an item needs more than ${pr.minStandardPurchasesMoreThan} standard purchases. ` : ""}Base = average standard price in the nearest earlier month with purchases, up to ${pr.baseLookbackMonths} months back; allowance ${fmt(pr.allowancePctPerMonth)}% per month back.${pr.noBaseFullPoints ? " A line with no purchase in those months gets full points." : ""} Amounts are SAP's IDR amounts, in any PO currency.`;
       return code === "PRICE_POINTS_DIV_2"
         ? [base, `Points per line: above the allowance ${pr.points.above}, within ${pr.points.within}, cheaper ${pr.points.cheaper}.`, "Price = points ÷ (2 × lines scored) × 100."]
         : [base, "A line within the allowance or cheaper scores 100, above it 0. Price = average."];

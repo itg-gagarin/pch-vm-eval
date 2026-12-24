@@ -33,7 +33,7 @@ export async function saveRows(db: pg.ClientBase, check: CheckResult, batchId: n
   const writers: Record<DataType, () => Promise<TableCounts>> = {
     supplier: () => saveSuppliers(ctx, rows),
     item: () => saveItems(ctx, rows),
-    po: () => savePurchaseOrders(ctx, rows),
+    po: () => savePurchaseOrders(ctx, rows, check.presentColumns.includes("eta_original")),
     mrreg: () => saveMrreg(ctx, rows, check.presentColumns),
     grpo: () => saveReceipts(ctx, rows, check.presentColumns.includes("returned_qty")),
     p1: () => saveP1(ctx, rows),
@@ -184,7 +184,7 @@ async function saveItems(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
   return { item };
 }
 
-async function savePurchaseOrders(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
+async function savePurchaseOrders(ctx: Ctx, rows: Row[], hasEtaOriginal = false): Promise<TableCounts> {
   const docs = firstPer(rows, "po_no");
   // etd_header: latest in etd_header, the first value ever seen in etd_header_first (Release 1.1, A2).
   const purchase_order = await upsert(ctx, `
@@ -210,16 +210,21 @@ async function savePurchaseOrders(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
       col(docs, "etd_header"), ctx.batchId, ctx.user],
     docs.length);
 
+  // The original ETA: SAP's first ETA when the feed has it (SAP tables, migration 0021), else the
+  // first ETA ever loaded here.
+  const etaFirst = hasEtaOriginal
+    ? "coalesce(excluded.eta_first, po_line.eta_first)"
+    : "coalesce(po_line.eta_first, excluded.eta)";
   // Optional values: an empty cell keeps the saved value. Dates with a "first" column keep the first
   // value ever loaded there and the latest in the plain column (A2), so a revised ETA keeps its original.
   const po_line = await upsert(ctx, `
     insert into po_line (purchase_order_id, line_no, item_id, qty, uom, line_total, required_date, required_date_first, line_status,
                          eta, eta_first, etd, etd_first, pr_no, pr_date, pr_required_date, line_total_idr, import_batch_id, created_by, updated_by)
     select po.id, t.line_no, i.id, t.qty, t.uom, t.line_total, t.required_date, t.required_date, t.line_status,
-           t.eta, t.eta, t.etd, t.etd, t.pr_no, t.pr_date, t.pr_required_date, t.line_total_idr, $15, $16, $16
+           t.eta, coalesce(t.eta_original, t.eta), t.etd, t.etd, t.pr_no, t.pr_date, t.pr_required_date, t.line_total_idr, $15, $16, $16
       from unnest($1::text[], $2::int[], $3::text[], $4::numeric[], $5::text[], $6::numeric[], $7::date[], $8::text[],
-                  $9::date[], $10::date[], $11::text[], $12::date[], $13::date[], $14::numeric[])
-           as t(po_no, line_no, item_code, qty, uom, line_total, required_date, line_status, eta, etd, pr_no, pr_date, pr_required_date, line_total_idr)
+                  $9::date[], $10::date[], $11::text[], $12::date[], $13::date[], $14::numeric[], $17::date[])
+           as t(po_no, line_no, item_code, qty, uom, line_total, required_date, line_status, eta, etd, pr_no, pr_date, pr_required_date, line_total_idr, eta_original)
       join purchase_order po on po.po_no = t.po_no and po.deleted_at is null
       join item i on i.item_code = t.item_code and i.deleted_at is null
     on conflict (purchase_order_id, line_no) where deleted_at is null do update
@@ -227,7 +232,7 @@ async function savePurchaseOrders(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
           required_date = coalesce(excluded.required_date, po_line.required_date),
           required_date_first = coalesce(po_line.required_date_first, excluded.required_date),
           line_status = coalesce(excluded.line_status, po_line.line_status),
-          eta = coalesce(excluded.eta, po_line.eta), eta_first = coalesce(po_line.eta_first, excluded.eta),
+          eta = coalesce(excluded.eta, po_line.eta), eta_first = ${etaFirst},
           etd = coalesce(excluded.etd, po_line.etd), etd_first = coalesce(po_line.etd_first, excluded.etd),
           pr_no = coalesce(excluded.pr_no, po_line.pr_no), pr_date = coalesce(excluded.pr_date, po_line.pr_date),
           pr_required_date = coalesce(excluded.pr_required_date, po_line.pr_required_date),
@@ -239,7 +244,7 @@ async function savePurchaseOrders(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
             (excluded.item_id, excluded.qty, excluded.uom, excluded.line_total,
              coalesce(excluded.required_date, po_line.required_date), coalesce(po_line.required_date_first, excluded.required_date),
              coalesce(excluded.line_status, po_line.line_status),
-             coalesce(excluded.eta, po_line.eta), coalesce(po_line.eta_first, excluded.eta),
+             coalesce(excluded.eta, po_line.eta), ${etaFirst},
              coalesce(excluded.etd, po_line.etd), coalesce(po_line.etd_first, excluded.etd),
              coalesce(excluded.pr_no, po_line.pr_no), coalesce(excluded.pr_date, po_line.pr_date),
              coalesce(excluded.pr_required_date, po_line.pr_required_date), coalesce(excluded.line_total_idr, po_line.line_total_idr))
@@ -247,7 +252,7 @@ async function savePurchaseOrders(ctx: Ctx, rows: Row[]): Promise<TableCounts> {
     [col(rows, "po_no"), col(rows, "line_no"), col(rows, "item_code"), col(rows, "qty"), col(rows, "uom"),
       col(rows, "line_total"), col(rows, "required_date"), col(rows, "line_status"),
       col(rows, "eta"), col(rows, "etd"), col(rows, "pr_no"), col(rows, "pr_date"), col(rows, "pr_required_date"), col(rows, "line_total_idr"),
-      ctx.batchId, ctx.user],
+      ctx.batchId, ctx.user, col(rows, "eta_original")],
     rows.length);
   return { purchase_order, po_line };
 }

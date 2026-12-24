@@ -6,8 +6,14 @@ import { HttpError } from "../http.js";
 import { DEFAULT_FLAG_RULE, type Condition } from "./flags.js";
 import { DEFAULT_PARAMETERS, FORMULA_METRICS, checkParameters, missingForApproval, type FormulaMetric, type Parameters } from "./parameters.js";
 import { describeFormula } from "./formula-text.js";
+import type { GroupSnap, SupplierSnap } from "../runs/switches.js";
 
 type Db = pg.Pool | pg.PoolClient;
+
+export interface SupplierSwitch {
+  supplierId: number; vendorCode: string; name: string; groupCode: string; groupName: string;
+  show: boolean; score: boolean; updatedBy: string; updatedAt: string;
+}
 
 export interface VendorGroupSwitch {
   vendorGroupId: number;
@@ -38,6 +44,8 @@ export interface SetDetail {
   parameters: Parameters;
   variants: Partial<Record<FormulaMetric, { id: number; code: string; name: string }>>;
   vendorGroups: VendorGroupSwitch[];
+  /** Suppliers with their own Show / Score switch (24 Dec 2026); the others follow their vendor group. */
+  supplierSwitches: SupplierSwitch[];
   flagRules: FlagRuleRow[];
   copiedFromId: number | null;
   approvedBy: string | null;
@@ -81,6 +89,15 @@ export async function loadSet(db: Db, setId: number): Promise<SetDetail> {
       order by g.code`,
     [setId],
   )).rows;
+  const supplierSwitches = (await db.query(
+    `select v.supplier_id, x.vendor_code, x.name, g.code as group_code, g.name as group_name, v.show, v.score, v.updated_by, v.updated_at
+       from supplier_setting v
+       join supplier x on x.id = v.supplier_id
+       join vendor_group g on g.id = x.vendor_group_id
+      where v.setting_set_id = $1 and v.deleted_at is null
+      order by x.vendor_code`,
+    [setId],
+  )).rows;
   const rules = (await db.query(
     `select id, name, target, condition, action, active, updated_at, updated_by
        from flag_rule where setting_set_id = $1 and deleted_at is null order by id`,
@@ -97,6 +114,10 @@ export async function loadSet(db: Db, setId: number): Promise<SetDetail> {
     variants: chosen,
     vendorGroups: vendorGroups.map((g) => ({
       vendorGroupId: Number(g.id), code: g.code, name: g.name, countryType: g.country_type, suppliers: g.suppliers, show: g.show, score: g.score,
+    })),
+    supplierSwitches: supplierSwitches.map((r) => ({
+      supplierId: Number(r.supplier_id), vendorCode: r.vendor_code, name: r.name, groupCode: r.group_code, groupName: r.group_name,
+      show: r.show, score: r.score, updatedBy: r.updated_by, updatedAt: r.updated_at,
     })),
     flagRules: rules.map((r) => ({
       id: Number(r.id), name: r.name, target: r.target, condition: r.condition, action: r.action, active: r.active,
@@ -129,7 +150,9 @@ export async function buildSnapshot(db: Db, setId: number) {
     variants: Object.fromEntries(FORMULA_METRICS.map((m) => [m, d.variants[m]?.code ?? null])),
     // Each formula in plain sentences, frozen with the run (slice 18): the run shows what it computed.
     formulaText: Object.fromEntries(FORMULA_METRICS.map((m) => [m, describeFormula(m, d.variants[m]?.code, d.parameters)])) as Record<string, string[]>,
-    vendorGroups: d.vendorGroups.map((g) => ({ code: g.code, name: g.name, show: g.show, score: g.score })),
+    // vendorGroupId since 24 Dec 2026: a run then finds its groups even when a code changes (switches.ts).
+    vendorGroups: d.vendorGroups.map((g) => ({ vendorGroupId: g.vendorGroupId, code: g.code, name: g.name, show: g.show, score: g.score })) as GroupSnap[],
+    suppliers: d.supplierSwitches.map((x) => ({ supplierId: x.supplierId, vendorCode: x.vendorCode, show: x.show, score: x.score })) as SupplierSnap[],
     flagRules: d.flagRules.filter((r) => r.active).map((r) => ({ id: r.id, name: r.name, target: r.target, condition: r.condition, action: r.action })),
   };
 }
@@ -180,6 +203,11 @@ export async function copyToDraft(client: pg.PoolClient, fromId: number, periodI
   await client.query(
     `insert into vendor_group_setting (setting_set_id, vendor_group_id, show, score, created_by, updated_by)
      select $2, vendor_group_id, show, score, $3, $3 from vendor_group_setting where setting_set_id = $1 and deleted_at is null`,
+    [fromId, id, by],
+  );
+  await client.query(
+    `insert into supplier_setting (setting_set_id, supplier_id, show, score, created_by, updated_by)
+     select $2, supplier_id, show, score, $3, $3 from supplier_setting where setting_set_id = $1 and deleted_at is null`,
     [fromId, id, by],
   );
   await client.query(
